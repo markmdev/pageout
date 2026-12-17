@@ -1,0 +1,215 @@
+import type { Blocker, Config, ProbeWindow, ProposalView, Role, Snapshot, Stage } from "./api.ts";
+import { clock, ms, pct, plural } from "./format.ts";
+import { liveCall, REFUSAL_COPY, type CallView, type Feed } from "./model.ts";
+
+export type ProposalState = "none" | "pending" | "accepted" | "expired";
+export type CallState = "none" | "primary" | "secondary" | "ended";
+
+export type WindowRow = { index: number; state: "waiting" | "measuring" | "clean" | "failed"; requests: number; errors: number; sequence: string; p99Ms: number | null };
+
+export type View = {
+  stage: Stage | null;
+  stageIndex: number;
+  call: CallState;
+  activeCall: CallView | null;
+  applied: boolean;
+  verified: boolean;
+  verifyFailed: boolean;
+  handoff: 0 | 1 | 2;
+  nextRole: Role;
+  locks: { blocker: Blocker; waiting: number } | null;
+  proposal: ProposalState;
+  proposalView: ProposalView | null;
+  ttlMs: number;
+  appliedMs: number | null;
+  terminatedPids: number[];
+  baseline: ProbeWindow | null;
+  baselineProgress: { requests: number; errors: number } | null;
+  windows: WindowRow[];
+  verifyTotals: { requests: number; errors: number; worstP99Ms: number | null };
+  hero: { big: string; caption: string; kicker: string; title: string; sub: string; severity: string; failed: string; p99: string; release: string };
+  card: { tag: string; tone: "idle" | "pending" | "refused" | "applied" | "expired"; rows: { label: string; value: string; kind?: "state" | "ttl" }[] };
+  pad: { head: string; note: string; refused: boolean };
+  canRestage: boolean;
+};
+
+const APPLIED_STAGES: Stage[] = ["verifying", "resolved", "verify_failed", "handed_off"];
+const VERIFY_WINDOWS = 3;
+const NOTE_LIFETIME_MS = 6000;
+
+function stageIndex(stage: Stage, locksRead: boolean): number {
+  switch (stage) {
+    case "ingested":
+      return 1;
+    case "diagnosing":
+      return locksRead ? 2 : 1;
+    case "proposed":
+      return 3;
+    case "confirmed":
+    case "applying":
+    case "apply_failed":
+      return 4;
+    case "verifying":
+    case "verify_failed":
+      return 5;
+    case "resolved":
+      return 6;
+    case "handed_off":
+      return 7;
+  }
+}
+
+function proposalState(proposal: ProposalView | null, now: number): ProposalState {
+  if (!proposal) return "none";
+  if (proposal.status === "pending") return Date.parse(proposal.expiresAt) > now ? "pending" : "expired";
+  if (proposal.status === "consumed") return "accepted";
+  if (proposal.status === "expired") return "expired";
+  return "none";
+}
+
+function verifyRows(feed: Feed, snapshot: Snapshot, applied: boolean): WindowRow[] {
+  const recorded = snapshot.receipts.findLast((r) => r.kind === "verify")?.receipt.windows ?? [];
+  const done = feed.verify.windows.length || feed.verify.progress ? feed.verify.windows : recorded;
+  const progress = feed.verify.progress;
+  return Array.from({ length: VERIFY_WINDOWS }, (_, i) => {
+    const index = i + 1;
+    const window = done.find((w) => w.index === index);
+    if (window) return { index, state: window.passed ? "clean" : "failed", requests: window.requests, errors: window.errors, sequence: window.sequence, p99Ms: window.p99Ms };
+    if (progress?.index === index) return { index, state: "measuring", requests: progress.requests, errors: progress.errors, sequence: "", p99Ms: null };
+    const measuring = applied && snapshot.incident?.stage === "verifying" && !progress && done.length === i;
+    return { index, state: measuring ? "measuring" : "waiting", requests: 0, errors: 0, sequence: "", p99Ms: null };
+  });
+}
+
+export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: number): View {
+  const incident = snapshot.incident;
+  const stage = incident?.stage ?? null;
+  const applied = stage !== null && APPLIED_STAGES.includes(stage);
+  const verified = stage === "resolved" || stage === "handed_off";
+  const verifyFailed = stage === "verify_failed";
+  const diagnostic = snapshot.timeline.findLast((t) => t.kind === "diagnostic" && ((t.detail.snapshot as { blockers?: Blocker[] } | undefined)?.blockers?.length ?? 0) > 0);
+  const lockSnapshot = diagnostic?.detail.snapshot as { blockers: Blocker[]; waitingTotal: number } | undefined;
+  const locks = lockSnapshot ? { blocker: lockSnapshot.blockers[0]!, waiting: lockSnapshot.waitingTotal } : null;
+  const proposalView = snapshot.proposals.at(-1) ?? null;
+  const proposal = proposalState(proposalView, now);
+  const activeCall = liveCall(feed);
+  const call: CallState = activeCall ? (activeCall.role === "primary-oncall" ? "primary" : "secondary") : feed.calls.length ? "ended" : "none";
+  const handoff = stage === "handed_off" ? 2 : verified && snapshot.timeline.some((t) => t.kind === "handoff_prepared") ? 1 : 0;
+
+  const appliedEntry = snapshot.timeline.findLast((t) => t.kind === "rollback_applied");
+  const appliedMs = feed.applied?.appliedMs ?? (typeof appliedEntry?.detail.appliedMs === "number" ? appliedEntry.detail.appliedMs : null);
+  const terminatedPids = feed.applied?.terminatedPids ?? ((appliedEntry?.detail.terminatedPids as number[] | undefined) ?? []);
+
+  const baseline = snapshot.receipts.findLast((r) => r.kind === "baseline")?.receipt.windows[0] ?? null;
+  const baselineProgress = baseline ? null : feed.baseline.progress;
+  const windows = verifyRows(feed, snapshot, applied);
+  const measured = windows.filter((w) => w.state !== "waiting");
+  const finished = windows.filter((w) => w.p99Ms !== null);
+  const verifyTotals = {
+    requests: measured.reduce((n, w) => n + w.requests, 0),
+    errors: measured.reduce((n, w) => n + w.errors, 0),
+    worstP99Ms: finished.length ? Math.max(...finished.map((w) => w.p99Ms!)) : null,
+  };
+
+  const traffic = snapshot.traffic;
+  const failedWindows = windows.filter((w) => w.state === "failed");
+  const firstFailure = snapshot.receipts.findLast((r) => r.kind === "verify")?.receipt.windows.find((w) => !w.passed)?.failures[0];
+  const hero = {
+    big: applied ? (verifyTotals.requests ? pct(verifyTotals.errors / verifyTotals.requests) : "—") : baseline ? pct(baseline.errorRate) : pct(traffic.errorRate),
+    caption: applied ? "of probe checkouts fail since the rollback" : baseline ? "of checkouts return 503" : "of storefront checkouts fail · last 10 s",
+    kicker: verified
+      ? `Independent probe · ${VERIFY_WINDOWS} × ${Math.round(config.probe.windowMs / 1000)} s · uncached`
+      : verifyFailed
+        ? "Independent probe · missed the bar"
+        : applied
+          ? "Independent probe · measuring"
+          : baseline
+            ? "No-action baseline · independent probe"
+            : `Baseline probe measuring${baselineProgress ? ` · ${baselineProgress.requests} requests` : ""}`,
+    title: verified ? "Recovered, verified from outside" : verifyFailed ? "Rolled back, not verified yet" : applied ? "Rolled back, verifying from outside" : "Checkout is failing",
+    sub: !incident
+      ? ""
+      : verified
+        ? `${plural(verifyTotals.errors, "failure")} in ${verifyTotals.requests} checkouts across ${VERIFY_WINDOWS} probe windows, after one keypad-confirmed sandbox rollback.`
+        : verifyFailed
+          ? `${plural(failedWindows.length, "probe window")} missed the bar${firstFailure ? ` (${firstFailure})` : ""}. Say “verify” on the call to probe again.`
+          : applied
+            ? `Release switched ${appliedMs ?? "—"} ms after the keypad confirmation. Probe window ${Math.min(VERIFY_WINDOWS, finished.length + 1)} of ${VERIFY_WINDOWS} is measuring.`
+            : `Since ${incident.suspectRelease ?? "the last release"} went out. Alert ingested ${clock(incident.openedAt)} by signed webhook.`,
+    severity: `${(incident?.severity ?? "").toUpperCase()}${verified ? " · Resolved" : applied ? " · Verifying" : ""}`,
+    failed: applied ? `${verifyTotals.errors}/${verifyTotals.requests}` : baseline ? `${baseline.errors}/${baseline.requests}` : `${traffic.errors}/${traffic.requests}`,
+    p99: applied ? (finished.length ? ms(finished.at(-1)!.p99Ms!) : "measuring") : baseline ? ms(baseline.p99Ms) : ms(traffic.p99Ms),
+    release: snapshot.liveRelease.release,
+  };
+
+  const recentNote = feed.keypad && now - feed.keypad.at < NOTE_LIFETIME_MS ? feed.keypad : null;
+  const refusedNote = feed.keypad?.outcome === "rejected" ? feed.keypad : null;
+  const bound = proposalView ? `${proposalView.callSid} · single use` : "";
+  const ttlMs = proposal === "pending" && proposalView ? Math.max(0, Date.parse(proposalView.expiresAt) - now) : 0;
+  const expiresIn = `${Math.ceil(ttlMs / 1000)} s`;
+  const card: View["card"] = applied
+    ? {
+        tag: "applied",
+        tone: "applied",
+        rows: [
+          { label: "Confirmation", value: `accepted once · applied ${appliedMs ?? "—"} ms after #`, kind: "state" },
+          { label: "Actuations", value: `exactly ${snapshot.actuations}${terminatedPids.length ? ` · PID ${terminatedPids.join(", ")} terminated` : ""}` },
+        ],
+      }
+    : proposal === "accepted"
+      ? { tag: "confirmed", tone: "applied", rows: [{ label: "Confirmation", value: "accepted on the call · applying", kind: "state" }, { label: "Bound to", value: bound }] }
+      : proposal === "pending"
+        ? {
+            tag: "awaiting keypad",
+            tone: refusedNote ? "refused" : "pending",
+            rows: [
+              refusedNote
+                ? { label: "Confirmation", value: `refused: ${refusedNote.reason} · nothing changed`, kind: "state" }
+                : { label: "Confirmation", value: `awaiting keypad · ${Math.min(feed.entry.length, config.codeLength)} of ${config.codeLength} keyed`, kind: "state" },
+              { label: "Bound to", value: bound },
+              { label: "Expires in", value: expiresIn, kind: "ttl" },
+            ],
+          }
+        : proposal === "expired"
+          ? { tag: "expired", tone: "expired", rows: [{ label: "Confirmation", value: "expired unconfirmed · nothing changed", kind: "state" }, { label: "To retry", value: "say “roll back” for a new code" }] }
+          : { tag: "sandbox", tone: "idle", rows: [{ label: "Confirmation", value: "not proposed", kind: "state" }, { label: "Applies only by", value: "keypad digits on the live call" }] };
+
+  const pad: View["pad"] = {
+    head: proposal === "pending" ? "Confirm the rollback" : proposal === "accepted" ? "Accepted once · consumed" : "Out-of-band keypad confirmation",
+    note:
+      recentNote?.outcome === "rejected"
+        ? (REFUSAL_COPY[recentNote.reason] ?? `${recentNote.reason} · nothing changed`)
+        : proposal === "pending"
+          ? "Confirms this one proposal on this call. Not identity, not a second factor."
+          : proposal === "accepted"
+            ? "Single use. A replayed code is refused."
+            : "Digits change nothing without a pending proposal.",
+    refused: recentNote?.outcome === "rejected",
+  };
+
+  return {
+    stage,
+    stageIndex: stage ? stageIndex(stage, locks !== null) : 0,
+    call,
+    activeCall,
+    applied,
+    verified,
+    verifyFailed,
+    handoff,
+    nextRole: handoff === 1 ? "secondary-responder" : "primary-oncall",
+    locks,
+    proposal,
+    proposalView,
+    ttlMs,
+    appliedMs,
+    terminatedPids,
+    baseline,
+    baselineProgress,
+    windows,
+    verifyTotals,
+    hero,
+    card,
+    pad,
+    canRestage: !activeCall && stage !== null && ["resolved", "handed_off", "verify_failed", "apply_failed"].includes(stage),
+  };
+}
