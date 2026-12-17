@@ -1,0 +1,78 @@
+# PageOut
+
+PageOut answers the page by phone. When checkout starts failing, the on-call picks up a call, interrupts the briefing mid-sentence, asks for the Postgres locks, and approves one rollback on the phone keypad. An independent probe then proves the recovery from outside, and the next responder gets the verified briefing on a fresh call.
+
+Built for the Twilio Voice AI Hackathon on Twilio Conversation Relay and the Twilio Voice JS SDK.
+
+## What is real
+
+- **The fault.** `checkout-service` release `v2.14.2-bad` ships a reconciler that takes a table lock in Postgres 16. Real checkouts time out behind it and return 503.
+- **The diagnosis.** The bridge reads `pg_stat_activity`, `pg_locks` and `pg_blocking_pids()` live when the caller asks.
+- **The one allowed change.** An allowlisted, idempotent `rollback_checkout`. It applies only after an out-of-band keypad confirmation: a 4-digit code keyed on the live call, bound to that call and that proposal, single use, expiring after 60 seconds. Spoken digits, a spoken yes, caller ID, a prompt injection and an HTTP POST from the web page are all refused and logged.
+- **The verification.** A separate probe service sends real `POST /checkout` requests at a fixed rate with no caching and reads `GET /version` before and after each window. Recovery needs three clean 10-second windows.
+- **Call control.** Twilio signatures on every webhook and on the WebSocket upgrade, spend reserved in Postgres before a call is answered, `<Reject/>` as the first verb when there is no room, and a hard call time limit.
+
+Keypad confirmation is a signal on one call for one proposal. It is not identity and not a second factor.
+
+## Two transports
+
+| | Local Sandbox Bridge | Twilio |
+|---|---|---|
+| When | No `TWILIO_*` values set | All seven values set |
+| Voice | Simulated: typed Conversation Relay frames over a real WebSocket, signed TwiML webhooks, no audio | Conversation Relay over the phone network or the Voice JS SDK |
+| Cost | $0 | Twilio usage |
+
+The page always shows which one is running. A half-filled Twilio configuration refuses to start.
+
+## Run it locally
+
+Needs Node 24.2 or newer and Docker.
+
+```sh
+npm install
+npm run setup     # writes .env with fresh local secrets
+npm run db:up     # Postgres 16 on 127.0.0.1:55432
+npm start         # builds the page, starts four services, stages the fault
+```
+
+Open http://127.0.0.1:4100/. Click **Call from this browser**, then walk it:
+
+1. **Barge in** while the bridge is still talking. It stops and checks the locks.
+2. Say **“OK, roll back.”** The hazard-striped card shows the one proposal and its countdown.
+3. Try the refusals: say the digits, say yes, key a wrong code. Nothing changes.
+4. Key the code, then `#`. The release switches and three probe windows run.
+5. Hand off, then **Call in as Secondary Responder** for the briefing.
+6. Open **Receipts** for the probe numbers, the refusal matrix, latency and cost.
+
+**Restage the fault** opens a new incident so the walk can be repeated. `npm run db:down` removes the database.
+
+## Run on Twilio
+
+Fill the seven values at the bottom of `.env` (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `PUBLIC_BASE_URL`), then point the Twilio number's voice webhook at `PUBLIC_BASE_URL/twilio/voice` and the TwiML App at `PUBLIC_BASE_URL/twilio/voice/sdk`. Every service listens on `127.0.0.1`, so `PUBLIC_BASE_URL` must be an HTTPS tunnel or proxy to port 4100.
+
+## Tests
+
+```sh
+npm run typecheck
+npm test          # server suite on real Postgres 16, then the page's unit tests
+npm run e2e       # headless walk of the whole incident at desktop and phone size
+npm run verify    # scripted end-to-end run; rewrites the recorded receipt
+```
+
+`npm test` and `npm run verify` reset the database, so stop `npm start` first. `npm run verify` needs a clean stack: `npm run stack:clean -w @pageout/server`.
+
+## Layout
+
+```
+packages/server   checkout service, probe, storefront traffic, the bridge, the local call simulator
+packages/web      the Incident Bridge page and the Receipts page (React, TypeScript, Vite)
+```
+
+## Not proven yet
+
+- Real phone audio, speech recognition and a handset keypad. The local sandbox proves the protocol and the control logic, not the phone network.
+- Caller-heard latency.
+- The planner is deterministic intent routing with no language model. Approvals never depend on it.
+- Scope is one isolated checkout service and one Postgres. No customer systems, no claim of production safety.
+
+MIT licensed.
