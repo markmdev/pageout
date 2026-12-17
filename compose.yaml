@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: pageout-pg
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run npm run setup first}
+      POSTGRES_DB: pageout
+    ports:
+      - "127.0.0.1:55432:5432"
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d pageout"]
+      interval: 1s
+      timeout: 3s
+      retries: 30

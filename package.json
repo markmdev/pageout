@@ -1,0 +1,24 @@
+{
+  "name": "pageout",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.2"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "setup": "node scripts/setup.ts",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down -v",
+    "build": "npm run build -w @pageout/web",
+    "typecheck": "npm run typecheck -ws",
+    "test": "npm run test -w @pageout/server && npm run test -w @pageout/web",
+    "start": "npm run build && npm run stack -w @pageout/server",
+    "verify": "npm run verify -w @pageout/server",
+    "e2e": "npm run e2e -w @pageout/web"
+  }
+}
