@@ -1,0 +1,116 @@
+import type { RunReceipt } from "../probe/runs.ts";
+import { RATES_MICROS_PER_MIN, type Admissions } from "./admission.ts";
+import type { RollbackActuator } from "./actuator.ts";
+import type { Transport } from "./config.ts";
+import type { LockSnapshot } from "./diagnostics.ts";
+import type { KeypadConfirmations } from "./keypad.ts";
+import type { Ledger } from "./ledger.ts";
+import type { ProbeSettings } from "./probe-client.ts";
+import { redactSid } from "./twilio.ts";
+
+export type CallReceipt = {
+  callSid: string;
+  role: string;
+  route: string;
+  pool: string;
+  status: string;
+  admittedAt: string;
+  endedAt: string | null;
+  endReason: string | null;
+  seconds: number | null;
+  reservedMicros: number;
+  publishedRateMicros: number | null;
+};
+
+export type Receipt = {
+  generatedAt: string;
+  transport: Transport["kind"];
+  incident: { id: string; service: string; title: string; stage: string; suspectRelease: string | null; targetRelease: string | null; openedAt: string; resolvedAt: string | null };
+  probe: ProbeSettings;
+  baseline: RunReceipt | null;
+  verify: RunReceipt | null;
+  diagnosis: { at: string; summary: string; snapshot: LockSnapshot } | null;
+  rollback: { targetRelease: string; terminatedPids: number[]; keypadToAppliedMs: number | null; keypadToVerifiedMs: number | null; actuations: number } | null;
+  refusals: { at: string; channel: string; reason: string; callSid: string | null }[];
+  acceptedConfirmations: number;
+  voice: {
+    interrupts: { cancelMs: number | null; tokensSentBefore: number; activeReply: boolean }[];
+    turns: { intent: string; firstTokenMs: number }[];
+  };
+  calls: CallReceipt[];
+  pools: { pool: string; capMicros: number; reservedMicros: number; maxConcurrent: number; active: number }[];
+  liveRelease: string | null;
+  openQuestions: string[];
+};
+
+export type ReceiptSources = { ledger: Ledger; keypad: KeypadConfirmations; actuator: RollbackActuator; admissions: Admissions; transport: Transport; probe: ProbeSettings; liveRelease: string | null };
+
+const NOTE_WITH_CODE = /\b\d{4}\b/g;
+
+export async function buildReceipt(sources: ReceiptSources, incidentId: string): Promise<Receipt> {
+  const incident = await sources.ledger.incident(incidentId);
+  if (!incident) throw new Error(`no incident ${incidentId}`);
+  const [timeline, receipts, attempts, actuations, admissions, pools] = await Promise.all([
+    sources.ledger.timeline(incidentId),
+    sources.ledger.probeReceipts(incidentId),
+    sources.keypad.attempts(incidentId),
+    sources.actuator.count(incidentId),
+    sources.admissions.since(incident.openedAt),
+    sources.admissions.pools(),
+  ]);
+  const last = (kind: string) => timeline.filter((t) => t.kind === kind).at(-1);
+  const diagnostic = timeline.filter((t) => t.kind === "diagnostic" && (t.detail.snapshot as LockSnapshot | undefined)?.blockers.length).at(-1) ?? last("diagnostic");
+  const confirmed = last("keypad_confirmed");
+  const applied = last("rollback_applied");
+  const verified = last("verified");
+  const between = (from: string, to: string) => new Date(to).getTime() - new Date(from).getTime();
+  return {
+    generatedAt: new Date().toISOString(),
+    transport: sources.transport.kind,
+    incident: { id: incident.id, service: incident.service, title: incident.title, stage: incident.stage, suspectRelease: incident.suspectRelease, targetRelease: incident.targetRelease, openedAt: incident.openedAt, resolvedAt: incident.resolvedAt },
+    probe: sources.probe,
+    baseline: (receipts.filter((r) => r.kind === "baseline").at(-1)?.receipt as RunReceipt | undefined) ?? null,
+    verify: (receipts.filter((r) => r.kind === "verify").at(-1)?.receipt as RunReceipt | undefined) ?? null,
+    diagnosis: diagnostic ? { at: diagnostic.at, summary: diagnostic.summary, snapshot: diagnostic.detail.snapshot as LockSnapshot } : null,
+    rollback: applied
+      ? {
+          targetRelease: String(applied.detail.targetRelease),
+          terminatedPids: (applied.detail.terminatedPids as number[]) ?? [],
+          keypadToAppliedMs: typeof applied.detail.appliedMs === "number" ? applied.detail.appliedMs : null,
+          keypadToVerifiedMs: confirmed && verified ? between(confirmed.at, verified.at) : null,
+          actuations,
+        }
+      : null,
+    refusals: attempts
+      .filter((a) => a.outcome === "rejected")
+      .map((a) => ({ at: a.at, channel: a.channel, reason: a.channel === "relay_dtmf" ? a.reason : a.reason.replace(NOTE_WITH_CODE, "••••"), callSid: a.callSid ? redactSid(a.callSid) : null })),
+    acceptedConfirmations: attempts.filter((a) => a.outcome === "accepted").length,
+    voice: {
+      interrupts: timeline
+        .filter((t) => t.kind === "interrupt")
+        .map((t) => ({ cancelMs: (t.detail.cancelMs as number | null) ?? null, tokensSentBefore: Number(t.detail.tokensSentBefore ?? 0), activeReply: Boolean(t.detail.activeReply) })),
+      turns: timeline.filter((t) => t.kind === "turn").map((t) => ({ intent: String(t.detail.intent), firstTokenMs: Number(t.detail.firstTokenMs) })),
+    },
+    calls: admissions
+      .filter((a) => a.callSid)
+      .map((a) => {
+        const seconds = a.endedAt ? Math.max(0, Math.round(between(a.admittedAt, a.endedAt) / 1000)) : null;
+        return {
+          callSid: redactSid(a.callSid!),
+          role: a.role,
+          route: a.route,
+          pool: a.pool,
+          status: a.status,
+          admittedAt: a.admittedAt,
+          endedAt: a.endedAt,
+          endReason: a.endReason,
+          seconds,
+          reservedMicros: a.reservedMicros,
+          publishedRateMicros: seconds === null ? null : Math.max(1, Math.ceil(seconds / 60)) * (RATES_MICROS_PER_MIN[a.route] + RATES_MICROS_PER_MIN.relay),
+        };
+      }),
+    pools,
+    liveRelease: sources.liveRelease,
+    openQuestions: incident.openQuestions,
+  };
+}

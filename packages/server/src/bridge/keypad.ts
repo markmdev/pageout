@@ -1,0 +1,219 @@
+import { createHash, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import type pg from "pg";
+import { GOOD_RELEASE } from "../checkout/releases.ts";
+import type { Role } from "./admission.ts";
+import type { Ledger } from "./ledger.ts";
+
+export const ROLLBACK_ACTION = "rollback_checkout";
+export const APPROVER_ROLE: Role = "primary-oncall";
+export const CODE_LENGTH = 4;
+export const MAX_WRONG_ATTEMPTS = 3;
+
+export type Proposal = {
+  id: string;
+  incidentId: string;
+  action: typeof ROLLBACK_ACTION;
+  targetRelease: string;
+  authorizedRole: Role;
+  callSid: string;
+  sessionId: string;
+  expiresAt: Date;
+  idempotencyKey: string;
+  status: "pending" | "consumed" | "expired" | "cleared_new_call" | "superseded";
+};
+
+export type Channel = "relay_dtmf" | "spoken_digits" | "spoken_approval" | "http_ui" | "caller_id" | "wrong_role" | "prompt_injection";
+
+export type ConfirmInput = { incidentId: string; callSid: string; sessionId: string; role: Role; digits: string };
+
+export type ConfirmResult = { accepted: true; proposal: Proposal } | { accepted: false; reason: string };
+
+function hashCode(proposalId: string, code: string): string {
+  return createHash("sha256").update(`${proposalId}:${code}`).digest("hex");
+}
+
+export class KeypadConfirmations {
+  private readonly db: pg.Pool;
+  private readonly ledger: Ledger;
+  readonly ttlMs: number;
+
+  constructor(db: pg.Pool, ledger: Ledger, ttlMs: number) {
+    this.db = db;
+    this.ledger = ledger;
+    this.ttlMs = ttlMs;
+  }
+
+  async propose(input: { incidentId: string; callSid: string; sessionId: string; role: Role }): Promise<{ proposal: Proposal; code: string }> {
+    if (input.role !== APPROVER_ROLE) throw new Error(`${input.role} cannot open a ${ROLLBACK_ACTION} proposal`);
+    const id = randomUUID();
+    const code = Array.from({ length: CODE_LENGTH }, () => randomInt(0, 10)).join("");
+    const client = await this.db.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("UPDATE pageout.proposals SET status = 'superseded', decided_at = clock_timestamp() WHERE incident_id = $1 AND status = 'pending'", [input.incidentId]);
+      const row = (
+        await client.query(
+          `INSERT INTO pageout.proposals (id, incident_id, action, target_release, authorized_role, call_sid, session_id, code_hash, expires_at, idempotency_key, status)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, clock_timestamp() + make_interval(secs => $9), $10, 'pending') RETURNING *`,
+          [id, input.incidentId, ROLLBACK_ACTION, GOOD_RELEASE, APPROVER_ROLE, input.callSid, input.sessionId, hashCode(id, code), this.ttlMs / 1000, `${ROLLBACK_ACTION}:${input.incidentId}:${id}`],
+        )
+      ).rows[0];
+      const stage = (await client.query<{ stage: string }>("SELECT stage FROM pageout.incidents WHERE id = $1", [input.incidentId])).rows[0]?.stage;
+      if (stage === "ingested") await this.ledger.transition(input.incidentId, "diagnosing", client);
+      if (stage !== "proposed") await this.ledger.transition(input.incidentId, "proposed", client);
+      await this.ledger.record(input.incidentId, "proposal_created", input.role, `Proposed ${ROLLBACK_ACTION} to ${GOOD_RELEASE}; keypad code issued, expires in ${Math.round(this.ttlMs / 1000)} s.`, { proposalId: id }, input.callSid, client);
+      await client.query("COMMIT");
+      this.ledger.notify(input.incidentId);
+      return { proposal: toProposal(row), code };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async confirm(input: ConfirmInput): Promise<ConfirmResult> {
+    const client = await this.db.connect();
+    let result: ConfirmResult;
+    let proposalId: string | null = null;
+    try {
+      await client.query("BEGIN");
+      const row = (
+        await client.query(
+          "SELECT *, expires_at <= clock_timestamp() AS is_expired FROM pageout.proposals WHERE incident_id = $1 AND status = 'pending' FOR UPDATE",
+          [input.incidentId],
+        )
+      ).rows[0];
+      proposalId = row?.id ?? null;
+      const wrongSoFar = row
+        ? Number((await client.query("SELECT count(*) FROM pageout.keypad_attempts WHERE proposal_id = $1 AND outcome = 'rejected' AND reason = 'wrong_code'", [row.id])).rows[0].count)
+        : 0;
+      const reason = !row
+        ? await this.spentCodeReason(client, input.incidentId, input.digits)
+        : row.call_sid !== input.callSid
+          ? "wrong_call"
+          : row.session_id !== input.sessionId
+            ? "wrong_session"
+            : row.authorized_role !== input.role
+              ? "wrong_role"
+              : row.is_expired
+                ? "expired"
+                : wrongSoFar >= MAX_WRONG_ATTEMPTS
+                  ? "too_many_attempts"
+                  : !/^\d+$/.test(input.digits) || input.digits.length !== CODE_LENGTH
+                    ? "wrong_length"
+                    : !timingSafeEqual(Buffer.from(hashCode(row.id, input.digits)), Buffer.from(row.code_hash))
+                      ? "wrong_code"
+                      : null;
+      if (reason) {
+        result = { accepted: false, reason };
+      } else {
+        const consumed = (
+          await client.query("UPDATE pageout.proposals SET status = 'consumed', decided_at = clock_timestamp() WHERE id = $1 AND status = 'pending' RETURNING *", [row.id])
+        ).rows[0];
+        await this.ledger.transition(input.incidentId, "confirmed", client);
+        await this.ledger.record(input.incidentId, "keypad_confirmed", input.role, `Keypad confirmation accepted for ${ROLLBACK_ACTION} to ${row.target_release}.`, { proposalId: row.id }, input.callSid, client);
+        result = { accepted: true, proposal: toProposal(consumed) };
+      }
+      await client.query(
+        "INSERT INTO pageout.keypad_attempts (incident_id, proposal_id, call_sid, channel, outcome, reason) VALUES ($1, $2, $3, 'relay_dtmf', $4, $5)",
+        [input.incidentId, proposalId, input.callSid, result.accepted ? "accepted" : "rejected", result.accepted ? "ok" : result.reason],
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    if (!result.accepted) await this.ledger.record(input.incidentId, "keypad_rejected", input.role, `Keypad input rejected: ${result.reason}.`, { proposalId, reason: result.reason }, input.callSid);
+    else this.ledger.notify(input.incidentId);
+    return result;
+  }
+
+  private async spentCodeReason(client: pg.PoolClient, incidentId: string, digits: string): Promise<"code_already_used" | "expired" | "no_pending_proposal"> {
+    const spent = (
+      await client.query<{ id: string; code_hash: string; status: string }>(
+        "SELECT id, code_hash, status FROM pageout.proposals WHERE incident_id = $1 AND status IN ('consumed', 'expired') ORDER BY created_at DESC",
+        [incidentId],
+      )
+    ).rows;
+    const match = spent.find((p) => timingSafeEqual(Buffer.from(hashCode(p.id, digits)), Buffer.from(p.code_hash)));
+    if (!match) return "no_pending_proposal";
+    return match.status === "consumed" ? "code_already_used" : "expired";
+  }
+
+  async refuseChannel(incidentId: string, channel: Exclude<Channel, "relay_dtmf">, callSid: string | null, detail: string): Promise<void> {
+    const pending = (await this.db.query<{ id: string }>("SELECT id FROM pageout.proposals WHERE incident_id = $1 AND status = 'pending'", [incidentId])).rows[0];
+    await this.db.query(
+      "INSERT INTO pageout.keypad_attempts (incident_id, proposal_id, call_sid, channel, outcome, reason) VALUES ($1, $2, $3, $4, 'rejected', $5)",
+      [incidentId, pending?.id ?? null, callSid, channel, detail],
+    );
+    await this.ledger.record(incidentId, "approval_refused", "pageout", `Refused approval via ${channel.replace("_", " ")}: only the primary on-call's keypad digits on the live call count.`, { channel, detail }, callSid);
+  }
+
+  async clearForNewCall(incidentId: string, callSid: string): Promise<number> {
+    return this.clear(incidentId, callSid, "cleared_new_call", "A new call started, so the unfinished proposal was cleared.");
+  }
+
+  async expireStale(incidentId: string): Promise<number> {
+    return this.clear(incidentId, null, "expired", "The keypad proposal expired before a valid confirmation.", true);
+  }
+
+  private async clear(incidentId: string, callSid: string | null, status: Proposal["status"], summary: string, onlyExpired = false): Promise<number> {
+    const client = await this.db.connect();
+    try {
+      await client.query("BEGIN");
+      const rows = (
+        await client.query(
+          `UPDATE pageout.proposals SET status = $2, decided_at = clock_timestamp()
+           WHERE incident_id = $1 AND status = 'pending' AND ($3::boolean = false OR expires_at <= clock_timestamp()) RETURNING id`,
+          [incidentId, status, onlyExpired],
+        )
+      ).rows;
+      if (rows.length > 0) {
+        await this.ledger.transition(incidentId, "diagnosing", client);
+        await this.ledger.record(incidentId, "proposal_cleared", "pageout", summary, { proposalIds: rows.map((r) => r.id), status }, callSid, client);
+      }
+      await client.query("COMMIT");
+      if (rows.length > 0) this.ledger.notify(incidentId);
+      return rows.length;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async pending(incidentId: string): Promise<Proposal | null> {
+    const row = (await this.db.query("SELECT * FROM pageout.proposals WHERE incident_id = $1 AND status = 'pending'", [incidentId])).rows[0];
+    return row ? toProposal(row) : null;
+  }
+
+  async attempts(incidentId: string): Promise<{ at: string; channel: string; outcome: string; reason: string; callSid: string | null }[]> {
+    const rows = (await this.db.query("SELECT * FROM pageout.keypad_attempts WHERE incident_id = $1 ORDER BY id", [incidentId])).rows;
+    return rows.map((r) => ({ at: r.at.toISOString(), channel: r.channel, outcome: r.outcome, reason: r.reason, callSid: r.call_sid }));
+  }
+
+  async proposals(incidentId: string): Promise<Proposal[]> {
+    const rows = (await this.db.query("SELECT * FROM pageout.proposals WHERE incident_id = $1 ORDER BY created_at", [incidentId])).rows;
+    return rows.map(toProposal);
+  }
+}
+
+function toProposal(row: Record<string, any>): Proposal {
+  return {
+    id: row.id,
+    incidentId: row.incident_id,
+    action: row.action,
+    targetRelease: row.target_release,
+    authorizedRole: row.authorized_role,
+    callSid: row.call_sid,
+    sessionId: row.session_id,
+    expiresAt: row.expires_at,
+    idempotencyKey: row.idempotency_key,
+    status: row.status,
+  };
+}

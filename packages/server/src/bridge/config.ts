@@ -1,0 +1,84 @@
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { intEnv, optionalEnv, requireEnv } from "../shared/env.ts";
+import type { BridgeConfig } from "./app.ts";
+import type { TwilioConfig } from "./twilio.ts";
+
+export type Transport = { kind: "twilio"; phoneNumber: string } | { kind: "local" };
+
+const TWILIO_ENV = [
+  "TWILIO_ACCOUNT_SID",
+  "TWILIO_AUTH_TOKEN",
+  "TWILIO_API_KEY_SID",
+  "TWILIO_API_KEY_SECRET",
+  "TWILIO_TWIML_APP_SID",
+  "TWILIO_PHONE_NUMBER",
+  "PUBLIC_BASE_URL",
+] as const;
+
+export const LOCAL_PUBLIC_BASE_URL = "https://local-sandbox.invalid";
+
+export function localSandboxCredentials(publicBaseUrl = LOCAL_PUBLIC_BASE_URL): TwilioConfig {
+  const hex = (bytes: number) => randomBytes(bytes).toString("hex");
+  return {
+    accountSid: `AC${hex(16)}`,
+    authToken: hex(16),
+    apiKeySid: `SK${hex(16)}`,
+    apiKeySecret: hex(16),
+    twimlAppSid: `AP${hex(16)}`,
+    apiBase: "",
+    publicBaseUrl,
+  };
+}
+
+export function voiceFromEnv(env: NodeJS.ProcessEnv = process.env): { transport: Transport; twilio: TwilioConfig } {
+  const missing = TWILIO_ENV.filter((name) => optionalEnv(name, env) === null);
+  if (missing.length === TWILIO_ENV.length) return { transport: { kind: "local" }, twilio: localSandboxCredentials() };
+  if (missing.length > 0) throw new Error(`Twilio is half configured. Set ${missing.join(", ")} or clear every TWILIO_* value and PUBLIC_BASE_URL to run the local sandbox.`);
+  return {
+    transport: { kind: "twilio", phoneNumber: requireEnv("TWILIO_PHONE_NUMBER", env) },
+    twilio: {
+      accountSid: requireEnv("TWILIO_ACCOUNT_SID", env),
+      authToken: requireEnv("TWILIO_AUTH_TOKEN", env),
+      apiKeySid: requireEnv("TWILIO_API_KEY_SID", env),
+      apiKeySecret: requireEnv("TWILIO_API_KEY_SECRET", env),
+      twimlAppSid: requireEnv("TWILIO_TWIML_APP_SID", env),
+      apiBase: "https://api.twilio.com",
+      publicBaseUrl: requireEnv("PUBLIC_BASE_URL", env).replace(/\/+$/, ""),
+    },
+  };
+}
+
+export function bridgeConfigFromEnv(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
+  const dollars = (name: string, fallback: number) => Math.round(Number(optionalEnv(name, env) ?? fallback) * 1_000_000);
+  const voice = voiceFromEnv(env);
+  const inbound = voice.transport.kind === "twilio" ? voice.transport.phoneNumber : "+15005550100";
+  return {
+    databaseUrl: requireEnv("BRIDGE_DATABASE_URL", env),
+    checkoutUrl: requireEnv("CHECKOUT_URL", env),
+    probeUrl: requireEnv("PROBE_URL", env),
+    trafficUrl: requireEnv("TRAFFIC_URL", env),
+    checkoutAdminSecret: requireEnv("CHECKOUT_ADMIN_SECRET", env),
+    alertSecret: requireEnv("ALERT_HMAC_SECRET", env),
+    transport: voice.transport,
+    twilio: voice.twilio,
+    maxCallSeconds: intEnv("PAGEOUT_MAX_CALL_SECONDS", 240, env),
+    softCutoffMs: intEnv("PAGEOUT_SOFT_CUTOFF_MS", 15_000, env),
+    watchdogGraceSeconds: intEnv("PAGEOUT_WATCHDOG_GRACE_SECONDS", 5, env),
+    proposalTtlMs: intEnv("PAGEOUT_PROPOSAL_TTL_MS", 60_000, env),
+    tokenDelayMs: intEnv("PAGEOUT_TOKEN_DELAY_MS", voice.transport.kind === "local" ? 110 : 45, env),
+    tokenTtlSeconds: intEnv("PAGEOUT_TOKEN_TTL_SECONDS", 120, env),
+    pools: [
+      { pool: "judge", capMicros: dollars("PAGEOUT_JUDGE_POOL_USD", 13.02), maxConcurrent: intEnv("PAGEOUT_JUDGE_CONCURRENCY", 3, env) },
+      { pool: "public", capMicros: dollars("PAGEOUT_PUBLIC_POOL_USD", 6.51), maxConcurrent: intEnv("PAGEOUT_PUBLIC_CONCURRENCY", 2, env) },
+    ],
+    judgeNumbers: (optionalEnv("PAGEOUT_JUDGE_NUMBERS", env) ?? inbound).split(",").filter(Boolean),
+    roster: {
+      "primary-oncall": optionalEnv("PAGEOUT_PRIMARY_NUMBER", env) ?? "+15005550101",
+      "secondary-responder": optionalEnv("PAGEOUT_SECONDARY_NUMBER", env) ?? "+15005550102",
+    },
+    judgeCode: optionalEnv("PAGEOUT_JUDGE_CODE", env),
+    webDir: fileURLToPath(new URL("../../../web/dist/", import.meta.url)),
+    receiptsDir: fileURLToPath(new URL("../../receipts/", import.meta.url)),
+  };
+}

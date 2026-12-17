@@ -1,0 +1,28 @@
+{
+  "name": "@pageout/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "start:checkout": "node --env-file=../../.env src/checkout/main.ts",
+    "start:probe": "node --env-file=../../.env src/probe/main.ts",
+    "start:traffic": "node --env-file=../../.env src/traffic/main.ts",
+    "start:bridge": "node --env-file=../../.env src/bridge/main.ts",
+    "stack": "node --env-file=../../.env scripts/stack.ts --stage-incident",
+    "stack:clean": "node --env-file=../../.env scripts/stack.ts",
+    "verify": "node --env-file=../../.env scripts/verify.ts",
+    "test": "node --env-file=../../.env --test --test-concurrency=1 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/test-reporter.ts --test-reporter-destination=receipts/tests.json 'test/**/*.test.ts'"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "twilio": "^6.4.0",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.0.2"
+  }
+}
