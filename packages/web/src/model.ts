@@ -38,6 +38,7 @@ export type Feed = {
 export const ROLE_NAME: Record<Role, string> = { "primary-oncall": "Primary On-Call", "secondary-responder": "Secondary Responder" };
 const CALLER_LABEL: Record<Role, string> = { "primary-oncall": "On-call", "secondary-responder": "Secondary" };
 const ENTRY_LIMIT = 8;
+export const CLEAR_KEY = "*";
 const TOK_LIMIT = 6000;
 const MARK_LIMIT = 600;
 
@@ -128,7 +129,7 @@ function onFrame(feed: Feed, event: Extract<BridgeEvent, { type: "frame" }>): vo
   } else if (frame.type === "dtmf") {
     const digit = frame.digit ?? "";
     mark(feed, at, "dtmf", digit);
-    feed.entry = digit === "#" ? "" : (feed.entry + digit).slice(-ENTRY_LIMIT);
+    feed.entry = digit === "#" || digit === CLEAR_KEY ? "" : (feed.entry + digit).slice(-ENTRY_LIMIT);
     if (digit !== "#" && feed.keypad?.outcome === "rejected") feed.keypad = null;
   }
 }

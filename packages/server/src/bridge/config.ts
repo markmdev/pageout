@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { intEnv, optionalEnv, requireEnv } from "../shared/env.ts";
 import type { BridgeConfig } from "./app.ts";
+import type { LlmConfig } from "./planner/anthropic.ts";
 import type { TwilioConfig } from "./twilio.ts";
 
 export type Transport = { kind: "twilio"; phoneNumber: string } | { kind: "local" };
@@ -35,6 +36,9 @@ export function voiceFromEnv(env: NodeJS.ProcessEnv = process.env): { transport:
   const missing = TWILIO_ENV.filter((name) => optionalEnv(name, env) === null);
   if (missing.length === TWILIO_ENV.length) return { transport: { kind: "local" }, twilio: localSandboxCredentials() };
   if (missing.length > 0) throw new Error(`Twilio is half configured. Set ${missing.join(", ")} or clear every TWILIO_* value and PUBLIC_BASE_URL to run the local sandbox.`);
+  const publicBaseUrl = requireEnv("PUBLIC_BASE_URL", env).replace(/\/+$/, "");
+  // WHY: Twilio only connects Conversation Relay over wss://, and the signed webhook URLs are rebuilt from this value, so anything but https would silently fail every signature check.
+  if (!/^https:\/\/[^/]+/.test(publicBaseUrl)) throw new Error("PUBLIC_BASE_URL must be an https:// URL: Twilio needs TLS for webhooks and for the wss:// Conversation Relay socket.");
   return {
     transport: { kind: "twilio", phoneNumber: requireEnv("TWILIO_PHONE_NUMBER", env) },
     twilio: {
@@ -44,8 +48,24 @@ export function voiceFromEnv(env: NodeJS.ProcessEnv = process.env): { transport:
       apiKeySecret: requireEnv("TWILIO_API_KEY_SECRET", env),
       twimlAppSid: requireEnv("TWILIO_TWIML_APP_SID", env),
       apiBase: "https://api.twilio.com",
-      publicBaseUrl: requireEnv("PUBLIC_BASE_URL", env).replace(/\/+$/, ""),
+      publicBaseUrl,
     },
+  };
+}
+
+export const DEFAULT_LLM_MODEL = "claude-haiku-4-5-20251001";
+
+export function llmFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig | null {
+  const apiKey = optionalEnv("ANTHROPIC_API_KEY", env);
+  if (apiKey === null) return null;
+  const usd = (name: string, fallback: number) => Number(optionalEnv(name, env) ?? fallback);
+  return {
+    apiKey,
+    model: optionalEnv("PAGEOUT_LLM_MODEL", env) ?? DEFAULT_LLM_MODEL,
+    baseUrl: (optionalEnv("PAGEOUT_ANTHROPIC_BASE_URL", env) ?? "https://api.anthropic.com").replace(/\/+$/, ""),
+    capMicros: Math.round(usd("PAGEOUT_LLM_CAP_USD", 10) * 1_000_000),
+    inputMicrosPerToken: usd("PAGEOUT_LLM_INPUT_USD_PER_MTOK", 1),
+    outputMicrosPerToken: usd("PAGEOUT_LLM_OUTPUT_USD_PER_MTOK", 5),
   };
 }
 
@@ -62,6 +82,7 @@ export function bridgeConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Bridg
     alertSecret: requireEnv("ALERT_HMAC_SECRET", env),
     transport: voice.transport,
     twilio: voice.twilio,
+    llm: llmFromEnv(env),
     maxCallSeconds: intEnv("PAGEOUT_MAX_CALL_SECONDS", 240, env),
     softCutoffMs: intEnv("PAGEOUT_SOFT_CUTOFF_MS", 15_000, env),
     watchdogGraceSeconds: intEnv("PAGEOUT_WATCHDOG_GRACE_SECONDS", 5, env),

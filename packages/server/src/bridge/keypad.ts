@@ -19,7 +19,7 @@ export type Proposal = {
   sessionId: string;
   expiresAt: Date;
   idempotencyKey: string;
-  status: "pending" | "consumed" | "expired" | "cleared_new_call" | "superseded";
+  status: "pending" | "consumed" | "expired" | "cleared_new_call" | "cleared_call_ended" | "superseded";
 };
 
 export type Channel = "relay_dtmf" | "spoken_digits" | "spoken_approval" | "http_ui" | "caller_id" | "wrong_role" | "prompt_injection";
@@ -154,22 +154,28 @@ export class KeypadConfirmations {
   }
 
   async clearForNewCall(incidentId: string, callSid: string): Promise<number> {
-    return this.clear(incidentId, callSid, "cleared_new_call", "A new call started, so the unfinished proposal was cleared.");
+    return this.clear(incidentId, callSid, "cleared_new_call", "A new call started, so the unfinished proposal was cleared.", "any");
+  }
+
+  async clearForCallEnded(incidentId: string, callSid: string): Promise<number> {
+    return this.clear(incidentId, callSid, "cleared_call_ended", "The call ended before a valid confirmation, so its proposal was cleared.", "bound_to_call");
   }
 
   async expireStale(incidentId: string): Promise<number> {
-    return this.clear(incidentId, null, "expired", "The keypad proposal expired before a valid confirmation.", true);
+    return this.clear(incidentId, null, "expired", "The keypad proposal expired before a valid confirmation.", "expired");
   }
 
-  private async clear(incidentId: string, callSid: string | null, status: Proposal["status"], summary: string, onlyExpired = false): Promise<number> {
+  private async clear(incidentId: string, callSid: string | null, status: Proposal["status"], summary: string, which: "any" | "bound_to_call" | "expired"): Promise<number> {
     const client = await this.db.connect();
     try {
       await client.query("BEGIN");
       const rows = (
         await client.query(
           `UPDATE pageout.proposals SET status = $2, decided_at = clock_timestamp()
-           WHERE incident_id = $1 AND status = 'pending' AND ($3::boolean = false OR expires_at <= clock_timestamp()) RETURNING id`,
-          [incidentId, status, onlyExpired],
+           WHERE incident_id = $1 AND status = 'pending'
+             AND ($3 <> 'expired' OR expires_at <= clock_timestamp())
+             AND ($3 <> 'bound_to_call' OR call_sid = $4) RETURNING id`,
+          [incidentId, status, which, callSid],
         )
       ).rows;
       if (rows.length > 0) {

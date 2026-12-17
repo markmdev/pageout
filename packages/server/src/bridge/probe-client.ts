@@ -3,6 +3,8 @@ import type { RunReceipt, Thresholds, WindowVerdict } from "../probe/runs.ts";
 
 export type ProbeSettings = { windowMs: number; rps: number; thresholds: Thresholds };
 
+export class ProbeSuperseded extends Error {}
+
 export class ProbeClient {
   private readonly probeUrl: string;
 
@@ -35,10 +37,12 @@ export class ProbeClient {
           | { type: "window"; window: WindowVerdict }
           | { type: "progress"; progress: WindowProgress }
           | { type: "done"; receipt: RunReceipt }
+          | { type: "superseded" }
           | { type: "failed"; error: string };
         if (event.type === "window") onWindow(event.window);
         else if (event.type === "progress") onProgress(event.progress);
         else if (event.type === "done") return event.receipt;
+        else if (event.type === "superseded") throw new ProbeSuperseded("a verify run superseded this baseline");
         else throw new Error(`probe run failed: ${event.error}`);
       }
     }

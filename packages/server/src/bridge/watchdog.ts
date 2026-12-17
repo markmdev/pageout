@@ -2,7 +2,7 @@ import type { Admissions } from "./admission.ts";
 import type { KeypadConfirmations } from "./keypad.ts";
 import type { Ledger } from "./ledger.ts";
 import type { RelayServer } from "./relay/server.ts";
-import type { CallControl } from "./twilio.ts";
+import { redactSid, type CallControl } from "./twilio.ts";
 
 export type SweepResult = { completed: string[]; failed: { callSid: string; error: string }[]; expiredTokens: number; expiredProposals: number };
 
@@ -42,18 +42,27 @@ export class Watchdog {
     const result: SweepResult = { completed: [], failed: [], expiredTokens: 0, expiredProposals: 0 };
     for (const admission of await this.deps.admissions.overdue(this.deps.graceSeconds)) {
       const callSid = admission.callSid!;
+      let alreadyEnded: boolean;
       try {
-        await this.deps.callControl.complete(callSid);
+        alreadyEnded = (await this.deps.callControl.complete(callSid)).alreadyEnded;
       } catch (error) {
         result.failed.push({ callSid, error: (error as Error).message });
-        this.deps.log(`watchdog could not complete ${callSid}: ${(error as Error).message}`);
+        this.deps.log(`watchdog could not complete ${redactSid(callSid)}: ${(error as Error).message}`);
         continue;
       }
-      await this.deps.admissions.end(callSid, "watchdog_completed");
+      await this.deps.admissions.end(callSid, alreadyEnded ? "watchdog_already_ended" : "watchdog_completed");
       this.deps.relay.endCall(callSid);
       const incidentId = await this.deps.currentIncidentId();
       if (incidentId) {
-        await this.deps.ledger.record(incidentId, "watchdog_completed", "watchdog", `Call passed its deadline; completed via the Calls REST API.`, { deadlineAt: admission.deadlineAt.toISOString() }, callSid);
+        await this.deps.keypad.clearForCallEnded(incidentId, callSid);
+        await this.deps.ledger.record(
+          incidentId,
+          "watchdog_completed",
+          "watchdog",
+          alreadyEnded ? "Call passed its deadline; Twilio reported it had already ended, so its line was released." : "Call passed its deadline; completed via the Calls REST API.",
+          { deadlineAt: admission.deadlineAt.toISOString(), alreadyEnded },
+          callSid,
+        );
       }
       result.completed.push(callSid);
     }

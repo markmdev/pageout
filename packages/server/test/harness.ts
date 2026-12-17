@@ -24,13 +24,15 @@ export type Stack = {
   config: BridgeConfig;
   probeThresholds: Thresholds;
   logs: string[];
+  probeServer: Server;
   injectFault(): Promise<void>;
   fireAlert(): Promise<{ status: number; body: { incidentId: string; created: boolean } }>;
   stop(): Promise<void>;
 };
 
-export type StackOptions = Partial<Pick<BridgeConfig, "maxCallSeconds" | "softCutoffMs" | "proposalTtlMs" | "tokenDelayMs" | "watchdogGraceSeconds" | "pools" | "tokenTtlSeconds">> & {
+export type StackOptions = Partial<Pick<BridgeConfig, "maxCallSeconds" | "softCutoffMs" | "proposalTtlMs" | "tokenDelayMs" | "watchdogGraceSeconds" | "pools" | "tokenTtlSeconds" | "llm">> & {
   transport?: BridgeConfig["transport"];
+  twilioApiBase?: string;
   probeWindowMs?: number;
   probeRps?: number;
   trafficRps?: number;
@@ -71,7 +73,8 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
   const config: BridgeConfig = {
     ...base,
     transport: options.transport ?? { kind: "local" },
-    twilio: localSandboxCredentials(PUBLIC_BASE_URL),
+    twilio: { ...localSandboxCredentials(PUBLIC_BASE_URL), apiBase: options.twilioApiBase ?? "" },
+    llm: options.llm ?? null,
     tokenDelayMs: options.tokenDelayMs ?? 8,
     proposalTtlMs: options.proposalTtlMs ?? 60_000,
     maxCallSeconds: options.maxCallSeconds ?? 240,
@@ -98,6 +101,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     config,
     probeThresholds,
     logs,
+    probeServer: probe.server,
     async injectFault() {
       const res = await fetch(`${checkoutUrl}/admin/release`, {
         method: "POST",
@@ -178,4 +182,37 @@ export async function waitForReconcilerLock(stack: Stack, timeoutMs = 15_000): P
     await timer(50);
   }
   throw new Error("the reconciler never took its lock");
+}
+
+export type ViewerEvents = { events: Record<string, unknown>[]; text(): string; close(): Promise<void> };
+
+export async function viewerEvents(stack: Stack): Promise<ViewerEvents> {
+  const abort = new AbortController();
+  const res = await fetch(`${stack.bridgeUrl}/api/events`, { signal: abort.signal });
+  const events: Record<string, unknown>[] = [];
+  let raw = "";
+  const reading = (async () => {
+    const decoder = new TextDecoder();
+    let buffered = "";
+    try {
+      for await (const chunk of res.body!) {
+        const text = decoder.decode(chunk, { stream: true });
+        raw += text;
+        buffered += text;
+        const blocks = buffered.split("\n\n");
+        buffered = blocks.pop()!;
+        for (const block of blocks) if (block.startsWith("data: ")) events.push(JSON.parse(block.slice(6)) as Record<string, unknown>);
+      }
+    } catch (error) {
+      if ((error as Error).name !== "AbortError") throw error;
+    }
+  })();
+  return {
+    events,
+    text: () => raw,
+    async close() {
+      abort.abort();
+      await reading;
+    },
+  };
 }

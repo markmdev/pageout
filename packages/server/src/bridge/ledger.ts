@@ -28,6 +28,7 @@ export type TimelineKind =
   | "fault_staged"
   | "alert_ingested"
   | "baseline_recorded"
+  | "baseline_superseded"
   | "call_started"
   | "call_reconnected"
   | "call_ended"

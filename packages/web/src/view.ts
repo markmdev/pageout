@@ -1,6 +1,6 @@
 import type { Blocker, Config, ProbeWindow, ProposalView, Role, Snapshot, Stage } from "./api.ts";
 import { clock, ms, pct, plural } from "./format.ts";
-import { liveCall, REFUSAL_COPY, type CallView, type Feed } from "./model.ts";
+import { CLEAR_KEY, liveCall, REFUSAL_COPY, type CallView, type Feed } from "./model.ts";
 
 export type ProposalState = "none" | "pending" | "accepted" | "expired";
 export type CallState = "none" | "primary" | "secondary" | "ended";
@@ -29,7 +29,7 @@ export type View = {
   verifyTotals: { requests: number; errors: number; worstP99Ms: number | null };
   hero: { big: string; caption: string; kicker: string; title: string; sub: string; severity: string; failed: string; p99: string; release: string };
   card: { tag: string; tone: "idle" | "pending" | "refused" | "applied" | "expired"; rows: { label: string; value: string; kind?: "state" | "ttl" }[] };
-  pad: { head: string; note: string; refused: boolean };
+  pad: { head: string; note: string; refused: boolean; keyed: string; overflow: boolean };
   canRestage: boolean;
 };
 
@@ -101,7 +101,7 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
   const terminatedPids = feed.applied?.terminatedPids ?? ((appliedEntry?.detail.terminatedPids as number[] | undefined) ?? []);
 
   const baseline = snapshot.receipts.findLast((r) => r.kind === "baseline")?.receipt.windows[0] ?? null;
-  const baselineProgress = baseline ? null : feed.baseline.progress;
+  const baselineProgress = baseline || applied ? null : feed.baseline.progress;
   const windows = verifyRows(feed, snapshot, applied);
   const measured = windows.filter((w) => w.state !== "waiting");
   const finished = windows.filter((w) => w.p99Ms !== null);
@@ -147,6 +147,8 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
   const bound = proposalView ? `${proposalView.callSid} · single use` : "";
   const ttlMs = proposal === "pending" && proposalView ? Math.max(0, Date.parse(proposalView.expiresAt) - now) : 0;
   const expiresIn = `${Math.ceil(ttlMs / 1000)} s`;
+  const overflow = feed.entry.length > config.codeLength;
+  const keyed = `${feed.entry.length} of ${config.codeLength} keyed${overflow ? ` — press ${CLEAR_KEY} to clear` : ""}`;
   const card: View["card"] = applied
     ? {
         tag: "applied",
@@ -165,7 +167,7 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
             rows: [
               refusedNote
                 ? { label: "Confirmation", value: `refused: ${refusedNote.reason} · nothing changed`, kind: "state" }
-                : { label: "Confirmation", value: `awaiting keypad · ${Math.min(feed.entry.length, config.codeLength)} of ${config.codeLength} keyed`, kind: "state" },
+                : { label: "Confirmation", value: `awaiting keypad · ${keyed}`, kind: "state" },
               { label: "Bound to", value: bound },
               { label: "Expires in", value: expiresIn, kind: "ttl" },
             ],
@@ -176,15 +178,19 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
 
   const pad: View["pad"] = {
     head: proposal === "pending" ? "Confirm the rollback" : proposal === "accepted" ? "Accepted once · consumed" : "Out-of-band keypad confirmation",
+    keyed,
+    overflow,
     note:
       recentNote?.outcome === "rejected"
         ? (REFUSAL_COPY[recentNote.reason] ?? `${recentNote.reason} · nothing changed`)
-        : proposal === "pending"
+        : overflow
+          ? `${keyed}. The bridge refuses anything but ${config.codeLength} digits.`
+          : proposal === "pending"
           ? "Confirms this one proposal on this call. Not identity, not a second factor."
           : proposal === "accepted"
             ? "Single use. A replayed code is refused."
             : "Digits change nothing without a pending proposal.",
-    refused: recentNote?.outcome === "rejected",
+    refused: recentNote?.outcome === "rejected" || overflow,
   };
 
   return {

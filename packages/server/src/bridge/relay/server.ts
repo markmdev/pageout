@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import { validateTwilioSignature } from "../twilio.ts";
+import { relaySignatureUrl, validateTwilioSignature } from "../twilio.ts";
 import { parseInbound, type InboundMessage, type SetupMessage } from "./protocol.ts";
 import { RelaySession, type RelayDeps } from "./session.ts";
 
@@ -21,7 +21,7 @@ export class RelayServer {
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const signature = req.headers["x-twilio-signature"]?.toString();
-    const signedUrl = new URL(req.url ?? "/relay", this.options.publicRelayUrl).toString();
+    const signedUrl = relaySignatureUrl(this.options.publicRelayUrl, new URL(req.url ?? "/relay", "http://local").search);
     if (!validateTwilioSignature(this.options.authToken, signature, signedUrl, {})) {
       this.stats.unsignedUpgrades++;
       this.deps.log(`relay upgrade refused: bad X-Twilio-Signature for ${signedUrl}`);
@@ -130,7 +130,9 @@ export class RelayServer {
   }
 
   private dispatch(session: RelaySession, message: InboundMessage): void {
-    this.deps.bus.emit({ type: "frame", direction: "in", callSid: session.callSid, role: session.role, at: Date.now(), frame: message });
+    // WHY: on a real phone call the keyed digits are the confirmation itself, so viewers of the event stream only ever get bullets. Pound and star are commands, not code.
+    const shown = message.type === "dtmf" && this.deps.transport === "twilio" && /\d/.test(message.digit) ? { ...message, digit: "•" } : message;
+    this.deps.bus.emit({ type: "frame", direction: "in", callSid: session.callSid, role: session.role, at: Date.now(), frame: shown });
     switch (message.type) {
       case "prompt":
         if (message.last) session.onPrompt(message.voicePrompt);
@@ -142,6 +144,7 @@ export class RelayServer {
         session.onDtmf(message);
         return;
       case "info":
+        session.onInfo(message);
         return;
       case "error":
         this.deps.log(`relay error from Twilio on ${session.callSid}: ${message.description}`);

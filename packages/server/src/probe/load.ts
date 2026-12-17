@@ -42,7 +42,7 @@ export async function readRelease(checkoutUrl: string): Promise<string> {
   return body.release;
 }
 
-async function oneCheckout(spec: LoadSpec): Promise<{ status: string; ms: number }> {
+async function oneCheckout(spec: LoadSpec, stop: AbortSignal): Promise<{ status: string; ms: number }> {
   const started = performance.now();
   try {
     const res = await fetch(`${spec.checkoutUrl}/checkout`, {
@@ -50,7 +50,7 @@ async function oneCheckout(spec: LoadSpec): Promise<{ status: string; ms: number
       headers: { "content-type": "application/json", "cache-control": "no-cache" },
       body: JSON.stringify({}),
       cache: "no-store",
-      signal: AbortSignal.timeout(spec.requestTimeoutMs),
+      signal: AbortSignal.any([AbortSignal.timeout(spec.requestTimeoutMs), stop]),
     });
     await res.arrayBuffer();
     return { status: String(res.status), ms: performance.now() - started };
@@ -60,7 +60,7 @@ async function oneCheckout(spec: LoadSpec): Promise<{ status: string; ms: number
   }
 }
 
-export async function runWindow(spec: LoadSpec, index: number, onProgress: (progress: WindowProgress) => void = () => {}): Promise<WindowReceipt> {
+export async function runWindow(spec: LoadSpec, index: number, onProgress: (progress: WindowProgress) => void, stop: AbortSignal): Promise<WindowReceipt> {
   const releaseBefore = await readRelease(spec.checkoutUrl);
   const total = Math.round((spec.durationMs / 1000) * spec.rps);
   const interval = 1000 / spec.rps;
@@ -70,9 +70,10 @@ export async function runWindow(spec: LoadSpec, index: number, onProgress: (prog
   const progress: WindowProgress = { index, requests: 0, errors: 0 };
   for (let i = 0; i < total; i++) {
     const wait = start + i * interval - performance.now();
-    if (wait > 0) await delay(wait);
+    if (wait > 0) await delay(wait, undefined, { signal: stop });
+    stop.throwIfAborted();
     inflight.push(
-      oneCheckout(spec).then((result) => {
+      oneCheckout(spec, stop).then((result) => {
         progress.requests++;
         if (!result.status.startsWith("2")) progress.errors++;
         if (progress.requests % spec.rps === 0 || progress.requests === total) onProgress({ ...progress });
@@ -81,6 +82,7 @@ export async function runWindow(spec: LoadSpec, index: number, onProgress: (prog
     );
   }
   const results = await Promise.all(inflight);
+  stop.throwIfAborted();
   const endedAt = new Date();
   const releaseAfter = await readRelease(spec.checkoutUrl);
   const latencies = results.map((r) => r.ms).sort((a, b) => a - b);

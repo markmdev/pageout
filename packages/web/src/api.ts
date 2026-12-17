@@ -17,6 +17,24 @@ export type Config = {
   maxCallSeconds: number;
 };
 
+export type PlannerReceipt =
+  | { mode: "deterministic" }
+  | {
+      mode: "llm";
+      model: string;
+      endpoint: string;
+      capMicros: number;
+      committedMicros: number;
+      requests: number;
+      inputTokens: number;
+      outputTokens: number;
+      costMicros: number;
+      ttftMs: number[];
+      interrupted: number;
+      failed: number;
+      turnsOverCap: number;
+    };
+
 export type ProbeWindow = {
   index: number;
   startedAt: string;
@@ -73,7 +91,7 @@ export type Incident = {
 };
 
 export type TimelineEntry = { id: number; at: string; kind: string; actor: string; summary: string; detail: Record<string, unknown>; callSid: string | null };
-export type ProposalView = { id: string; status: "pending" | "consumed" | "expired" | "superseded" | "cleared_new_call"; action: string; targetRelease: string; authorizedRole: Role; callSid: string; expiresAt: string };
+export type ProposalView = { id: string; status: "pending" | "consumed" | "expired" | "superseded" | "cleared_new_call" | "cleared_call_ended"; action: string; targetRelease: string; authorizedRole: Role; callSid: string; expiresAt: string };
 export type TrafficStats = { windowMs: number; rps: number; requests: number; ok: number; errors: number; errorRate: number; p50Ms: number; p99Ms: number; lastRelease: string | null; transportFailures: number };
 export type TrafficSample = { seq: number; sentAt: number; ok: boolean; ms: number };
 export type Pool = { pool: string; capMicros: number; reservedMicros: number; maxConcurrent: number; active: number };
@@ -116,6 +134,7 @@ export type Receipt = {
   refusals: { at: string; channel: string; reason: string; callSid: string | null }[];
   acceptedConfirmations: number;
   voice: { interrupts: { cancelMs: number | null; tokensSentBefore: number; activeReply: boolean }[]; turns: { intent: string; firstTokenMs: number }[] };
+  planner: PlannerReceipt;
   calls: CallReceipt[];
   pools: Pool[];
   liveRelease: string | null;

@@ -136,10 +136,12 @@ export class Admissions {
       const rows = (
         await client.query(
           `UPDATE pageout.admissions SET status = 'ended', ended_at = clock_timestamp(), end_reason = 'token_unused'
-           WHERE status = 'token_issued' AND deadline_at <= clock_timestamp() RETURNING pool`,
+           WHERE status = 'token_issued' AND deadline_at <= clock_timestamp() RETURNING pool, reserved_micros`,
         )
       ).rows;
-      for (const r of rows) await client.query("UPDATE pageout.budget_pools SET active = active - 1 WHERE pool = $1", [r.pool]);
+      for (const r of rows) {
+        await client.query("UPDATE pageout.budget_pools SET active = active - 1, reserved_micros = GREATEST(0, reserved_micros - $2) WHERE pool = $1", [r.pool, r.reserved_micros]);
+      }
       await client.query("COMMIT");
       return rows.length;
     } catch (error) {

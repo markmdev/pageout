@@ -23,7 +23,7 @@ function Locks({ view }: { view: View }) {
     <div className="ev locks">
       <div className="eh">
         <span>Postgres locks</span>
-        <em>{view.applied && view.terminatedPids.length ? `PID ${view.terminatedPids.join(", ")} terminated` : locks ? "read live · blocking" : "not read yet"}</em>
+        <em>{view.applied ? (view.terminatedPids.length ? `PID ${view.terminatedPids.join(", ")} terminated` : "reconciler stopped · nothing left to terminate") : locks ? "read live · blocking" : "not read yet"}</em>
       </div>
       {locks ? (
         <div className="lockbody" data-testid="locks">
@@ -97,7 +97,7 @@ function Probe({ view, config }: { view: View; config: Config }) {
         <span className="pl">No action</span>
         <Strip total={total} sequence={base?.sequence ?? ""} count={base?.requests ?? view.baselineProgress?.requests ?? 0} good={false} />
         <b>{base ? `${base.errors}/${base.requests}` : view.baselineProgress ? `${view.baselineProgress.errors}/${view.baselineProgress.requests}` : "—"}</b>
-        <span>{base ? ms(base.p99Ms) : "measuring"}</span>
+        <span>{base ? ms(base.p99Ms) : view.applied ? "not measured" : "measuring"}</span>
       </div>
       {view.windows.map((w) => (
         <div key={w.index} className={`prow ${w.state}`} data-testid={`window-${w.index}`}>
@@ -135,7 +135,7 @@ function Handoff({ view, snapshot }: { view: View; snapshot: Snapshot }) {
       <Leaders
         rows={[
           { label: "Briefs", value: "Secondary Responder · fresh CallSid · from the ledger" },
-          { label: "Before", value: base ? `${base.errors}/${base.requests} failed (${pct(base.errorRate)}%) · p99 ${ms(base.p99Ms)}` : "—" },
+          { label: "Before", value: base ? `${base.errors}/${base.requests} failed (${pct(base.errorRate)}%) · p99 ${ms(base.p99Ms)}` : view.applied ? "not measured · rollback confirmed before the baseline window finished" : "—" },
           { label: "After", value: `${totals.errors}/${totals.requests} failed · ${view.windows.length}/${view.windows.length} windows clean${totals.worstP99Ms !== null ? ` · worst p99 ${ms(totals.worstP99Ms)}` : ""}` },
           ...open.map((question) => ({ label: "Still open", value: question, kind: "open" })),
         ]}

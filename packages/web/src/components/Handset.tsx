@@ -35,7 +35,7 @@ function Keypad({ view, feed, config, controls, now }: Omit<HandsetProps, "onRes
   }, []);
 
   const accepted = view.proposal === "accepted";
-  const cells = accepted ? [..."•".repeat(config.codeLength)] : [...feed.entry.slice(-config.codeLength).padEnd(config.codeLength, " ")];
+  const cells = accepted ? [..."•".repeat(config.codeLength)] : [...feed.entry.padEnd(config.codeLength, " ")];
   const note = localNote && now - localNote.at < 6000 ? localNote.text : view.pad.note;
   const refused = view.pad.refused || note === localNote?.text;
   return (
@@ -44,7 +44,12 @@ function Keypad({ view, feed, config, controls, now }: Omit<HandsetProps, "onRes
         <span>{view.pad.head}</span>
         <em>{view.proposal === "pending" ? `expires in ${Math.ceil(view.ttlMs / 1000)} s` : ""}</em>
       </div>
-      <div className={`entry${view.proposal === "pending" ? " pend" : ""}${accepted ? " acc" : ""}${refused ? " err" : ""}`} key={refused ? `err-${feed.keypad?.at ?? localNote?.at}` : "entry"} data-testid="entry" aria-label="Digits keyed">
+      <div
+        className={`entry${view.proposal === "pending" ? " pend" : ""}${accepted ? " acc" : ""}${refused ? " err" : ""}${view.pad.overflow ? " over" : ""}`}
+        key={view.pad.overflow ? "over" : refused ? `err-${feed.keypad?.at ?? localNote?.at}` : "entry"}
+        data-testid="entry"
+        aria-label={`Digits keyed: ${view.pad.keyed}`}
+      >
         {cells.map((c, i) => (
           <span key={i} className={c === " " ? "" : "f"}>
             {c === " " ? "" : c}

@@ -85,6 +85,7 @@ await test("the receipt for a walked incident carries real probe sequences, timi
   assert.equal(receipt.voice.interrupts[0]!.activeReply, true);
   assert.deepEqual(receipt.voice.turns.map((t) => t.intent), ["check_locks", "rollback"]);
   assert.ok(receipt.voice.turns.every((t) => t.firstTokenMs >= 0 && t.firstTokenMs < 2000));
+  assert.deepEqual(receipt.planner, { mode: "deterministic" }, "with no model key the planner is the deterministic router");
   assert.equal(receipt.calls.length, 1);
   assert.deepEqual([receipt.calls[0]!.route, receipt.calls[0]!.pool, receipt.calls[0]!.reservedMicros], ["pstn", "judge", 542_500]);
   assert.ok(!body.includes(dial.callSid), "no full CallSid in the receipt");

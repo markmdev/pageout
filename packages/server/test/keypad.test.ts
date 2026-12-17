@@ -150,6 +150,40 @@ await test("a new call clears the unfinished proposal, so the old code no longer
   await stack.sim.connectAction(other.callSid, secondary.setup.sessionId, "completed");
 });
 
+await test("hanging up with a code still pending clears that proposal at once, so the incident is not left waiting on a dead call", async () => {
+  const other = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const caller = await stack.sim.openRelay(other);
+  await caller.waitForText("tell me what to check first.");
+  const code = await proposal(caller);
+  assert.deepEqual([(await incidentState(stack)).stage, (await incidentState(stack)).proposals.at(-1)], ["proposed", "pending"]);
+  await caller.close();
+  await stack.sim.connectAction(other.callSid, caller.setup.sessionId, "completed");
+  const state = await incidentState(stack);
+  assert.deepEqual([state.stage, state.proposals.at(-1), state.actuations], ["diagnosing", "cleared_call_ended", 0]);
+  const cleared = (await stack.bridge.ledger.timeline("INC-409")).findLast((t) => t.kind === "proposal_cleared")!;
+  assert.deepEqual([cleared.detail.status, cleared.callSid], ["cleared_call_ended", other.callSid]);
+  await reply(primary, () => primary.dtmf(code + "#"), "Nothing is waiting for a code");
+  assert.equal((await incidentState(stack)).actuations, 0);
+});
+
+await test("a call ending does not clear a proposal that belongs to another live call", async () => {
+  const code = await proposal(primary);
+  const other = await stack.sim.dialPstn(stack.config.roster["secondary-responder"], stack.config.judgeNumbers[0]!);
+  await stack.sim.connectAction(other.callSid, "VX-never-connected", "failed");
+  assert.equal((await incidentState(stack)).proposals.at(-1), "pending");
+  await reply(primary, () => primary.dtmf(wrongCode(code) + "#"), "That code doesn't match");
+});
+
+await test("star clears the digits keyed so far, and more than four digits is refused rather than trimmed to the last four", async () => {
+  const code = await proposal(primary);
+  await reply(primary, () => primary.dtmf(`9${code}#`), "That wasn't four digits");
+  assert.equal((await attempts()).at(-1)!.reason, "wrong_length");
+  assert.equal((await incidentState(stack)).proposals.at(-1), "pending");
+  await reply(primary, () => primary.dtmf(`90*7*${wrongCode(code)}#`), "That code doesn't match");
+  assert.equal((await attempts()).at(-1)!.reason, "wrong_code", "after star only the digits keyed since count");
+  assert.deepEqual([(await incidentState(stack)).stage, (await incidentState(stack)).actuations], ["proposed", 0]);
+});
+
 await test("the valid code confirms once: premature digits don't leak in, replays and actuator retries never mutate twice", async () => {
   primary.dtmf("9");
   const code = await proposal(primary);

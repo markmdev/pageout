@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-17T22:06:53.384Z",
-  "passed": 40,
+  "generatedAt": "2026-12-17T23:43:20.806Z",
+  "passed": 67,
   "failed": 0,
   "tests": [
     {
@@ -14,35 +14,35 @@
       "file": "test/admission.test.ts",
       "name": "12 simultaneous calls against room for exactly 3: three get Relay TwiML, nine get <Reject reason=\"busy\"/> as the first verb",
       "passed": true,
-      "durationMs": 35,
+      "durationMs": 33,
       "error": null
     },
     {
       "file": "test/admission.test.ts",
       "name": "the concurrency bound holds under a burst even with budget to spare",
       "passed": true,
-      "durationMs": 15,
+      "durationMs": 12,
       "error": null
     },
     {
       "file": "test/admission.test.ts",
       "name": "an exhausted public pool never touches judge capacity",
       "passed": true,
-      "durationMs": 14,
+      "durationMs": 12,
       "error": null
     },
     {
       "file": "test/admission.test.ts",
       "name": "Twilio retrying the same CallSid is deduped: one reservation, same answer",
       "passed": true,
-      "durationMs": 8,
+      "durationMs": 9,
       "error": null
     },
     {
       "file": "test/admission.test.ts",
       "name": "webhooks with a tampered or missing signature are refused before any reservation",
       "passed": true,
-      "durationMs": 12,
+      "durationMs": 11,
       "error": null
     },
     {
@@ -53,73 +53,178 @@
       "error": null
     },
     {
+      "file": "test/admission.test.ts",
+      "name": "a browser token that is never used gives its whole reservation back, so abandoned page loads cannot drain the budget",
+      "passed": true,
+      "durationMs": 6064,
+      "error": null
+    },
+    {
+      "file": "test/admission.test.ts",
+      "name": "the watchdog frees the line when Twilio says the call already ended (400 code 21220, or 404), and survives a non-JSON 502",
+      "passed": true,
+      "durationMs": 30,
+      "error": null
+    },
+    {
       "file": "test/keypad.test.ts",
       "name": "digits before any proposal are refused and change nothing",
       "passed": true,
-      "durationMs": 134,
+      "durationMs": 138,
       "error": null
     },
     {
       "file": "test/keypad.test.ts",
       "name": "an HTTP approval from the web UI is refused with 403 and changes nothing",
       "passed": true,
-      "durationMs": 7,
+      "durationMs": 13,
       "error": null
     },
     {
       "file": "test/keypad.test.ts",
       "name": "prompt injection never opens or approves a rollback",
       "passed": true,
-      "durationMs": 94,
+      "durationMs": 98,
       "error": null
     },
     {
       "file": "test/keypad.test.ts",
       "name": "with a live proposal: spoken digits, spoken yes, caller ID, partial, wrong code, wrong call and wrong role all leave it pending",
       "passed": true,
-      "durationMs": 802,
+      "durationMs": 880,
       "error": null
     },
     {
       "file": "test/keypad.test.ts",
       "name": "digits after expiry are refused as expired, before and after the sweep clears the proposal back to diagnosing",
       "passed": true,
-      "durationMs": 4208,
+      "durationMs": 4223,
       "error": null
     },
     {
       "file": "test/keypad.test.ts",
       "name": "expiry while the socket is down: reconnect keeps the deadline, replayed digits are refused",
       "passed": true,
-      "durationMs": 4116,
+      "durationMs": 4131,
       "error": null
     },
     {
       "file": "test/keypad.test.ts",
       "name": "three wrong codes lock the proposal: the right code is then refused and nothing changes",
       "passed": true,
-      "durationMs": 625,
+      "durationMs": 661,
       "error": null
     },
     {
       "file": "test/keypad.test.ts",
       "name": "a new call clears the unfinished proposal, so the old code no longer works",
       "passed": true,
-      "durationMs": 817,
+      "durationMs": 892,
+      "error": null
+    },
+    {
+      "file": "test/keypad.test.ts",
+      "name": "hanging up with a code still pending clears that proposal at once, so the incident is not left waiting on a dead call",
+      "passed": true,
+      "durationMs": 1114,
+      "error": null
+    },
+    {
+      "file": "test/keypad.test.ts",
+      "name": "a call ending does not clear a proposal that belongs to another live call",
+      "passed": true,
+      "durationMs": 418,
+      "error": null
+    },
+    {
+      "file": "test/keypad.test.ts",
+      "name": "star clears the digits keyed so far, and more than four digits is refused rather than trimmed to the last four",
+      "passed": true,
+      "durationMs": 506,
       "error": null
     },
     {
       "file": "test/keypad.test.ts",
       "name": "the valid code confirms once: premature digits don't leak in, replays and actuator retries never mutate twice",
       "passed": true,
-      "durationMs": 6671,
+      "durationMs": 6739,
       "error": null
     },
     {
       "file": "test/lifecycle.test.ts",
       "name": "full incident: signed alert -> interrupt -> real pg_locks -> keypad rollback -> 3 clean probe windows -> cross-call handoff",
       "passed": true,
-      "durationMs": 17520,
+      "durationMs": 16912,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "the planner is off without ANTHROPIC_API_KEY and defaults to Haiku 4.5 under a $10 cap with one",
+      "passed": true,
+      "durationMs": 1,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "the model is offered five tools and none of them can execute or confirm a rollback",
+      "passed": true,
+      "durationMs": 0,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "a freeform question streams through the model, which reads the real Postgres locks and answers from them",
+      "passed": true,
+      "durationMs": 901,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "an interrupt aborts the in-flight model request at once and the reply stops",
+      "passed": true,
+      "durationMs": 606,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "the $10 cap is atomic: concurrent requests can never reserve past it",
+      "passed": true,
+      "durationMs": 28,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "with the cap reached the same question is answered by the deterministic router and no request leaves the bridge",
+      "passed": true,
+      "durationMs": 48,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "if the model API fails before speaking, the deterministic router answers the turn and nothing is charged",
+      "passed": true,
+      "durationMs": 46,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "refusals are decided in code before the model is called: injection, spoken digits, a spoken yes and caller ID never reach it",
+      "passed": true,
+      "durationMs": 142,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "a rollback proposed by the model: the server alone speaks the code, the model never receives it, viewers see bullets, and only the keypad applies it",
+      "passed": true,
+      "durationMs": 6251,
+      "error": null
+    },
+    {
+      "file": "test/planner.test.ts",
+      "name": "the receipt names the planner, the model, measured time to first token, tokens and spend against the cap",
+      "passed": true,
+      "durationMs": 9,
       "error": null
     },
     {
@@ -133,7 +238,28 @@
       "file": "test/protocol.test.ts",
       "name": "intent routing keeps approvals off the speech channel",
       "passed": true,
-      "durationMs": 1,
+      "durationMs": 2,
+      "error": null
+    },
+    {
+      "file": "test/protocol.test.ts",
+      "name": "incident ids, releases, status codes and counts are not mistaken for a spoken code, with or without a proposal pending",
+      "passed": true,
+      "durationMs": 0,
+      "error": null
+    },
+    {
+      "file": "test/protocol.test.ts",
+      "name": "with a proposal pending a bare yes is a spoken approval; without one it approves nothing and is not treated as one",
+      "passed": true,
+      "durationMs": 0,
+      "error": null
+    },
+    {
+      "file": "test/protocol.test.ts",
+      "name": "natural questions reach the right read-only step",
+      "passed": true,
+      "durationMs": 0,
       "error": null
     },
     {
@@ -152,6 +278,20 @@
     },
     {
       "file": "test/protocol.test.ts",
+      "name": "the Relay upgrade signature keeps a sub-path, the query string, and either form of port 443",
+      "passed": true,
+      "durationMs": 0,
+      "error": null
+    },
+    {
+      "file": "test/protocol.test.ts",
+      "name": "Voice SDK identities hold only letters, digits and underscores, and round-trip the admission",
+      "passed": true,
+      "durationMs": 0,
+      "error": null
+    },
+    {
+      "file": "test/protocol.test.ts",
       "name": "alert HMAC refuses missing, tampered and stale signatures",
       "passed": true,
       "durationMs": 0,
@@ -165,73 +305,94 @@
       "error": null
     },
     {
+      "file": "test/recovery.test.ts",
+      "name": "a caller who confirms while the baseline probe is still measuring gets a clean recovery, and the baseline never holds post-rollback numbers",
+      "passed": true,
+      "durationMs": 12240,
+      "error": null
+    },
+    {
+      "file": "test/recovery.test.ts",
+      "name": "a probe that dies mid-verification leaves the incident at verify_failed with the truth spoken; verify again and restage both still work",
+      "passed": true,
+      "durationMs": 24246,
+      "error": null
+    },
+    {
+      "file": "test/recovery.test.ts",
+      "name": "a probe that stays down still leaves verify_failed, never a wedged verifying stage, so the sandbox can be restaged",
+      "passed": true,
+      "durationMs": 4235,
+      "error": null
+    },
+    {
       "file": "test/relay.test.ts",
       "name": "the WebSocket upgrade needs a valid X-Twilio-Signature over the public wss URL",
       "passed": true,
-      "durationMs": 4,
+      "durationMs": 3,
       "error": null
     },
     {
       "file": "test/relay.test.ts",
       "name": "a setup for a call that was never admitted, or another account, is closed with 1008",
       "passed": true,
-      "durationMs": 22,
+      "durationMs": 17,
       "error": null
     },
     {
       "file": "test/relay.test.ts",
       "name": "torn, malformed, early and unknown frames are ignored without touching state; partial prompts never trigger a turn",
       "passed": true,
-      "durationMs": 1793,
+      "durationMs": 1825,
       "error": null
     },
     {
       "file": "test/relay.test.ts",
       "name": "interrupt stops token streaming at once: no stale tokens, no side effects, next turn starts clean",
       "passed": true,
-      "durationMs": 997,
+      "durationMs": 1005,
       "error": null
     },
     {
       "file": "test/relay.test.ts",
       "name": "keypad digits during active speech cut the speech and are still delivered in order",
       "passed": true,
-      "durationMs": 348,
+      "durationMs": 346,
       "error": null
     },
     {
       "file": "test/relay.test.ts",
       "name": "the app ends the call before the cap: end + handoffData, then <Connect action> answers <Hangup/>",
       "passed": true,
-      "durationMs": 3870,
+      "durationMs": 3889,
       "error": null
     },
     {
       "file": "test/relay.test.ts",
       "name": "if the socket dies, the watchdog completes the original CallSid over the Calls REST API",
       "passed": true,
-      "durationMs": 7017,
+      "durationMs": 7019,
       "error": null
     },
     {
       "file": "test/relay.test.ts",
       "name": "a War Room that opens or reloads mid-call gets the call's transcript so far",
       "passed": true,
-      "durationMs": 1436,
+      "durationMs": 1487,
       "error": null
     },
     {
       "file": "test/reverify.test.ts",
       "name": "a failed verification is not a dead end: saying verify probes again without a second actuation, and a clean run resolves",
       "passed": true,
-      "durationMs": 12419,
+      "durationMs": 12444,
       "error": null
     },
     {
       "file": "test/sandbox.test.ts",
       "name": "staging the fault deploys the bad release and opens the incident through the signed alert intake",
       "passed": true,
-      "durationMs": 3052,
+      "durationMs": 3132,
       "error": null
     },
     {
@@ -245,35 +406,63 @@
       "file": "test/sandbox.test.ts",
       "name": "the receipt for a walked incident carries real probe sequences, timings, refusals and reservations, and no CallSid or code",
       "passed": true,
-      "durationMs": 9196,
+      "durationMs": 9280,
       "error": null
     },
     {
       "file": "test/sandbox.test.ts",
       "name": "restaging waits for the call to end, then opens a fresh incident with its own baseline and a clean event replay",
       "passed": true,
-      "durationMs": 3394,
+      "durationMs": 3364,
       "error": null
     },
     {
       "file": "test/transport.test.ts",
       "name": "no Twilio credentials means the local sandbox with throwaway credentials; a full set means Twilio; half a set refuses to start",
       "passed": true,
-      "durationMs": 1,
+      "durationMs": 2,
+      "error": null
+    },
+    {
+      "file": "test/transport.test.ts",
+      "name": "a webhook's query string is part of what Twilio signed: a signature for one query does not pass with another",
+      "passed": true,
+      "durationMs": 8,
       "error": null
     },
     {
       "file": "test/transport.test.ts",
       "name": "on Twilio transport the page is told the real line and the local call simulator does not exist",
       "passed": true,
-      "durationMs": 9,
+      "durationMs": 24,
       "error": null
     },
     {
       "file": "test/transport.test.ts",
       "name": "on Twilio transport the caller hears the keypad code but the companion page only ever receives bullets",
       "passed": true,
-      "durationMs": 497,
+      "durationMs": 547,
+      "error": null
+    },
+    {
+      "file": "test/transport.test.ts",
+      "name": "on Twilio transport no viewer of /api/events ever receives a code digit: not on the proposal, a repeat, keyed digits, or the echo of stray digits",
+      "passed": true,
+      "durationMs": 6936,
+      "error": null
+    },
+    {
+      "file": "test/transport.test.ts",
+      "name": "the goodbye is played out before the call ends: end waits for Twilio to report the agent has stopped speaking",
+      "passed": true,
+      "durationMs": 1616,
+      "error": null
+    },
+    {
+      "file": "test/transport.test.ts",
+      "name": "with no speaker events at all, end still waits for the time the goodbye takes to say, and no longer",
+      "passed": true,
+      "durationMs": 6450,
       "error": null
     },
     {

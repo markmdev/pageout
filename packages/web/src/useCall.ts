@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { api, ApiError, type Config, type Role, type Route, type Snapshot } from "./api.ts";
+import { placeBrowserCall, type VoiceCall } from "./browserCall.ts";
 import { redactSid } from "./format.ts";
 import type { CallView } from "./model.ts";
 
@@ -16,8 +17,6 @@ export type CallControls = {
   press(key: string): void;
   hangup(): void;
 };
-
-type BrowserCall = { sendDigits(digits: string): void; disconnect(): void };
 
 const REJECTED: Record<string, string> = {
   over_budget: "The bridge's spend reservation is full, so this call was rejected before it was answered.",
@@ -37,7 +36,7 @@ export function useCall(config: Config, snapshot: Snapshot, activeCall: CallView
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [browserLive, setBrowserLive] = useState(false);
-  const browserCall = useRef<BrowserCall | null>(null);
+  const browserCall = useRef<VoiceCall | null>(null);
 
   const recovered = activeCall ? snapshot.localCalls.find((c) => redactSid(c.callSid) === activeCall.callSid)?.callSid : undefined;
   const localSid = simulated ? (recovered ?? (activeCall && startedSid && redactSid(startedSid) === activeCall.callSid ? startedSid : null)) : null;
@@ -64,16 +63,17 @@ export function useCall(config: Config, snapshot: Snapshot, activeCall: CallView
         ? api.local.start(role, route).then(({ callSid }) => setStartedSid(callSid))
         : (async () => {
             const [{ Device }, { token }] = await Promise.all([import("@twilio/voice-sdk"), api.voiceToken(role, new URLSearchParams(location.search).get("judge"))]);
-            const device = new Device(token, { closeProtection: true });
-            const call = await device.connect();
-            call.on("disconnect", () => {
-              browserCall.current = null;
-              setBrowserLive(false);
-              device.destroy();
+            await placeBrowserCall(new Device(token, { closeProtection: true }), {
+              live(call) {
+                browserCall.current = call;
+                setBrowserLive(true);
+              },
+              ended() {
+                browserCall.current = null;
+                setBrowserLive(false);
+              },
+              failed: setError,
             });
-            call.on("error", (failure: Error) => setError(failure.message));
-            browserCall.current = call;
-            setBrowserLive(true);
           })();
       dial.then(onChange, (failure: unknown) => setError(explain(failure))).finally(() => setStarting(false));
     },

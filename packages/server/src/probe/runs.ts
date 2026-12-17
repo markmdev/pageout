@@ -40,12 +40,13 @@ export async function executeRun(
   spec: LoadSpec,
   thresholds: Thresholds,
   onWindow: (window: WindowVerdict) => void,
-  onProgress: (progress: WindowProgress) => void = () => {},
+  onProgress: (progress: WindowProgress) => void,
+  stop: AbortSignal,
 ): Promise<RunReceipt> {
   const startedAt = new Date().toISOString();
   const windows: WindowVerdict[] = [];
   for (let i = 1; i <= WINDOWS_BY_KIND[kind]; i++) {
-    const verdict = judgeWindow(await runWindow(spec, i, onProgress), thresholds, expectedRelease);
+    const verdict = judgeWindow(await runWindow(spec, i, onProgress, stop), thresholds, expectedRelease);
     windows.push(verdict);
     onWindow(verdict);
   }

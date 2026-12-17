@@ -72,6 +72,18 @@ describe("before any change", () => {
   });
 });
 
+describe("a rollback confirmed before the baseline finished", () => {
+  test("the unfinished baseline is dropped from the page instead of standing in as a before number", () => {
+    const feed = onCall();
+    applyEvent(feed, { type: "probe_progress", incidentId: "INC-409", kind: "baseline", at: NOW - 4000, progress: { index: 1, requests: 45, errors: 30 } });
+    const measuring = deriveView(snapshotAt("proposed", { receipts: [] }), feed, config, NOW);
+    expect(measuring.baselineProgress).toEqual({ index: 1, requests: 45, errors: 30 });
+    const applied = entry("rollback_applied", { appliedMs: 400, terminatedPids: [], targetRelease: "v2.14.1-good" });
+    const verifying = deriveView(snapshotAt("verifying", { receipts: [], timeline: [applied], actuations: 1 }), feed, config, NOW);
+    expect([verifying.baseline, verifying.baselineProgress]).toEqual([null, null]);
+  });
+});
+
 describe("the proposal card", () => {
   test("a pending proposal counts keyed digits and the seconds left", () => {
     const feed = onCall();
@@ -80,6 +92,20 @@ describe("the proposal card", () => {
     expect([view.proposal, view.ttlMs, view.stageIndex]).toEqual(["pending", 41_000, 3]);
     expect(view.card.rows.map((r) => r.value)).toEqual(["awaiting keypad · 2 of 4 keyed", "CA…2397 · single use", "41 s"]);
     expect(view.pad.head).toBe("Confirm the rollback");
+  });
+
+  test("a fifth digit is shown as a fifth digit, with the way out, instead of looking like four valid ones", () => {
+    const feed = onCall();
+    const key = (digit: string) => applyEvent(feed, { type: "frame", direction: "in", callSid: "CA…2397", role: "primary-oncall", at: NOW - 1000, frame: { type: "dtmf", digit } });
+    for (const digit of "99847") key(digit);
+    const over = deriveView(snapshotAt("proposed", { proposals: [pending] }), feed, config, NOW);
+    expect(over.card.rows[0]!.value).toBe("awaiting keypad · 5 of 4 keyed — press * to clear");
+    expect(over.pad).toMatchObject({ overflow: true, refused: true, keyed: "5 of 4 keyed — press * to clear", note: "5 of 4 keyed — press * to clear. The bridge refuses anything but 4 digits." });
+    key("*");
+    const cleared = deriveView(snapshotAt("proposed", { proposals: [pending] }), feed, config, NOW);
+    expect(feed.entry).toBe("");
+    expect(cleared.card.rows[0]!.value).toBe("awaiting keypad · 0 of 4 keyed");
+    expect(cleared.pad).toMatchObject({ overflow: false, refused: false });
   });
 
   test("a wrong code shows as refused with nothing changed, and the proposal stays pending", () => {

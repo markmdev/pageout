@@ -144,6 +144,11 @@ await test("the app ends the call before the cap: end + handoffData, then <Conne
 await test("if the socket dies, the watchdog completes the original CallSid over the Calls REST API", async () => {
   const { dial, client } = await primaryCall();
   await client.waitForText("Checkout is returning");
+  await client.waitForReplyEnd(0);
+  const asked = client.received.length;
+  client.prompt("roll back");
+  await client.waitForText("Saying it won't count.", 5_000, asked);
+  assert.equal((await stack.bridge.keypad.pending("INC-409"))!.callSid, dial.callSid);
   await client.drop();
   const admission = (await stack.bridge.admissions.byCallSid(dial.callSid))!;
   await waitUntil(new Date(admission.deadlineAt.getTime() + 1000));
@@ -152,6 +157,8 @@ await test("if the socket dies, the watchdog completes the original CallSid over
   const update = stack.sim.restUpdates.find((u) => u.callSid === dial.callSid)!;
   assert.deepEqual({ status: update.status, authorized: update.authorized, accountSid: update.accountSid }, { status: "completed", authorized: true, accountSid: stack.config.twilio.accountSid });
   assert.equal((await stack.bridge.admissions.byCallSid(dial.callSid))!.status, "ended");
+  assert.equal(await stack.bridge.keypad.pending("INC-409"), null, "the dead call's pending proposal is cleared with it");
+  assert.equal((await stack.bridge.keypad.proposals("INC-409")).at(-1)!.status, "cleared_call_ended");
   assert.equal((await stack.bridge.watchdog.sweep()).completed.length, 0);
 });
 

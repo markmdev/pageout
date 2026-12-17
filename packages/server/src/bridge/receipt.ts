@@ -5,6 +5,8 @@ import type { Transport } from "./config.ts";
 import type { LockSnapshot } from "./diagnostics.ts";
 import type { KeypadConfirmations } from "./keypad.ts";
 import type { Ledger } from "./ledger.ts";
+import type { LlmBudget } from "./planner/budget.ts";
+import type { PlannerInfo } from "./planner/planner.ts";
 import type { ProbeSettings } from "./probe-client.ts";
 import { redactSid } from "./twilio.ts";
 
@@ -22,6 +24,24 @@ export type CallReceipt = {
   publishedRateMicros: number | null;
 };
 
+export type PlannerReceipt =
+  | { mode: "deterministic" }
+  | {
+      mode: "llm";
+      model: string;
+      endpoint: string;
+      capMicros: number;
+      committedMicros: number;
+      requests: number;
+      inputTokens: number;
+      outputTokens: number;
+      costMicros: number;
+      ttftMs: number[];
+      interrupted: number;
+      failed: number;
+      turnsOverCap: number;
+    };
+
 export type Receipt = {
   generatedAt: string;
   transport: Transport["kind"];
@@ -37,26 +57,59 @@ export type Receipt = {
     interrupts: { cancelMs: number | null; tokensSentBefore: number; activeReply: boolean }[];
     turns: { intent: string; firstTokenMs: number }[];
   };
+  planner: PlannerReceipt;
   calls: CallReceipt[];
   pools: { pool: string; capMicros: number; reservedMicros: number; maxConcurrent: number; active: number }[];
   liveRelease: string | null;
   openQuestions: string[];
 };
 
-export type ReceiptSources = { ledger: Ledger; keypad: KeypadConfirmations; actuator: RollbackActuator; admissions: Admissions; transport: Transport; probe: ProbeSettings; liveRelease: string | null };
+export type ReceiptSources = {
+  ledger: Ledger;
+  keypad: KeypadConfirmations;
+  actuator: RollbackActuator;
+  admissions: Admissions;
+  transport: Transport;
+  probe: ProbeSettings;
+  liveRelease: string | null;
+  planner: PlannerInfo;
+  llmBudget: LlmBudget | null;
+};
+
+async function plannerReceipt(sources: ReceiptSources, incidentId: string): Promise<PlannerReceipt> {
+  if (sources.planner.mode === "deterministic" || !sources.llmBudget) return { mode: "deterministic" };
+  const spend = await sources.llmBudget.spend(incidentId);
+  const sent = spend.calls.filter((c) => c.outcome !== "not_sent");
+  return {
+    mode: "llm",
+    model: sources.planner.model,
+    endpoint: sources.planner.endpoint,
+    capMicros: spend.capMicros,
+    committedMicros: spend.committedMicros,
+    requests: sent.length,
+    inputTokens: sent.reduce((n, c) => n + (c.inputTokens ?? 0), 0),
+    outputTokens: sent.reduce((n, c) => n + (c.outputTokens ?? 0), 0),
+    costMicros: sent.reduce((n, c) => n + c.costMicros, 0),
+    ttftMs: sent.flatMap((c) => (c.ttftMs === null ? [] : [c.ttftMs])),
+    interrupted: sent.filter((c) => c.outcome === "aborted").length,
+    failed: sent.filter((c) => c.outcome === "failed").length,
+    turnsOverCap: spend.turnsOverCap,
+  };
+}
 
 const NOTE_WITH_CODE = /\b\d{4}\b/g;
 
 export async function buildReceipt(sources: ReceiptSources, incidentId: string): Promise<Receipt> {
   const incident = await sources.ledger.incident(incidentId);
   if (!incident) throw new Error(`no incident ${incidentId}`);
-  const [timeline, receipts, attempts, actuations, admissions, pools] = await Promise.all([
+  const [timeline, receipts, attempts, actuations, admissions, pools, planner] = await Promise.all([
     sources.ledger.timeline(incidentId),
     sources.ledger.probeReceipts(incidentId),
     sources.keypad.attempts(incidentId),
     sources.actuator.count(incidentId),
     sources.admissions.since(incident.openedAt),
     sources.admissions.pools(),
+    plannerReceipt(sources, incidentId),
   ]);
   const last = (kind: string) => timeline.filter((t) => t.kind === kind).at(-1);
   const diagnostic = timeline.filter((t) => t.kind === "diagnostic" && (t.detail.snapshot as LockSnapshot | undefined)?.blockers.length).at(-1) ?? last("diagnostic");
@@ -91,6 +144,7 @@ export async function buildReceipt(sources: ReceiptSources, incidentId: string):
         .map((t) => ({ cancelMs: (t.detail.cancelMs as number | null) ?? null, tokensSentBefore: Number(t.detail.tokensSentBefore ?? 0), activeReply: Boolean(t.detail.activeReply) })),
       turns: timeline.filter((t) => t.kind === "turn").map((t) => ({ intent: String(t.detail.intent), firstTokenMs: Number(t.detail.firstTokenMs) })),
     },
+    planner,
     calls: admissions
       .filter((a) => a.callSid)
       .map((a) => {

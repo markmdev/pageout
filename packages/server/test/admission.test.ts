@@ -3,12 +3,29 @@ import assert from "node:assert/strict";
 import { startStack, freshDatabase, waitUntil, type Stack } from "./harness.ts";
 import { reserveMicrosFor } from "../src/bridge/admission.ts";
 import { sid } from "../src/mock-relay/client.ts";
+import { createServer, type Server } from "node:http";
+import { close, listen, readBody } from "../src/shared/http.ts";
 
 let stack: Stack;
 const PER_CALL = reserveMicrosFor("pstn", 240);
 
+const twilioRest: { answer: { status: number; body: string }; requests: { method: string; path: string; status: string | null }[]; server: Server } = {
+  answer: { status: 200, body: "{}" },
+  requests: [],
+  server: createServer((req, res) => {
+    readBody(req)
+      .then((body) => {
+        twilioRest.requests.push({ method: req.method ?? "", path: req.url ?? "", status: new URLSearchParams(body).get("Status") });
+        res.writeHead(twilioRest.answer.status, { "content-type": twilioRest.answer.body.startsWith("{") ? "application/json" : "text/html" });
+        res.end(twilioRest.answer.body);
+      })
+      .catch((error: Error) => res.destroy(error));
+  }),
+};
+const twilioApiBase = `http://127.0.0.1:${await listen(twilioRest.server, 0)}`;
+
 await freshDatabase();
-stack = await startStack({ trafficRps: 0, tokenTtlSeconds: 2, transport: { kind: "twilio", phoneNumber: "+15005550100" } });
+stack = await startStack({ trafficRps: 0, tokenTtlSeconds: 2, transport: { kind: "twilio", phoneNumber: "+15005550100" }, twilioApiBase });
 await stack.fireAlert();
 await stack.bridge.settle();
 
@@ -99,19 +116,70 @@ await test("Voice SDK: the token is minted only after a reservation, binds to ex
   assert.match(first.twiml, /<Connect action=/);
   const reuse = await stack.sim.dialSdk(issued.identity);
   assert.equal(reuse.rejected, true);
-  const forged = await stack.sim.dialSdk("pageout:primary-oncall:00000000-0000-0000-0000-000000000000");
+  const forged = await stack.sim.dialSdk(`pageout_primary_${"0".repeat(32)}`);
   assert.equal(forged.rejected, true);
 
   const unused = (await (await fetch(`${stack.bridgeUrl}/api/voice-token`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "secondary-responder" }) })).json()) as { identity: string };
   const third = await fetch(`${stack.bridgeUrl}/api/voice-token`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "primary-oncall" }) });
   assert.equal(third.status, 429);
   assert.equal(((await third.json()) as { rejected: string }).rejected, "over_concurrency");
-  const admissionId = unused.identity.split(":").at(-1)!;
-  const row = (await stack.bridge.db.query("SELECT deadline_at FROM pageout.admissions WHERE admission_id = $1", [admissionId])).rows[0];
+  const row = (await stack.bridge.db.query("SELECT deadline_at FROM pageout.admissions WHERE replace(admission_id, '-', '') = $1", [unused.identity.split("_").at(-1)!])).rows[0];
   await waitUntil(row.deadline_at);
   assert.equal((await stack.bridge.watchdog.sweep()).expiredTokens, 1);
   assert.equal((await pool("public")).active, 1);
   assert.equal((await stack.sim.dialSdk(unused.identity)).rejected, true);
 });
 
+await test("a browser token that is never used gives its whole reservation back, so abandoned page loads cannot drain the budget", async () => {
+  const perToken = reserveMicrosFor("voice_sdk", 240);
+  await setPools({ cap: 0, max: 0 }, { cap: 2 * perToken, max: 2 });
+  const ask = () => fetch(`${stack.bridgeUrl}/api/voice-token`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "primary-oncall" }) });
+  for (let round = 1; round <= 3; round++) {
+    const [a, b] = await Promise.all([ask(), ask()]);
+    assert.deepEqual([a.status, b.status], [200, 200], `round ${round}: both tokens are issued`);
+    assert.equal((await pool("public")).reservedMicros, 2 * perToken);
+    const { rows } = await stack.bridge.db.query("SELECT max(deadline_at) AS at FROM pageout.admissions WHERE status = 'token_issued'");
+    await waitUntil(rows[0].at);
+    assert.equal((await stack.bridge.watchdog.sweep()).expiredTokens, 2);
+    assert.deepEqual([(await pool("public")).reservedMicros, (await pool("public")).active], [0, 0], `round ${round}: nothing stays reserved`);
+  }
+  const used = (await (await ask()).json()) as { identity: string };
+  const dial = await stack.sim.dialSdk(used.identity);
+  assert.equal(dial.rejected, false);
+  await stack.sim.connectAction(dial.callSid, "VX-used", "completed");
+  assert.deepEqual([(await pool("public")).reservedMicros, (await pool("public")).active], [perToken, 0], "a token that became a call keeps its reservation as spend");
+});
+
+await test("the watchdog frees the line when Twilio says the call already ended (400 code 21220, or 404), and survives a non-JSON 502", async () => {
+  await setPools({ cap: 10 * PER_CALL, max: 1 }, { cap: 0, max: 0 });
+  const dial = await stack.sim.dialPstn("+15005550199", stack.config.judgeNumbers[0]!);
+  assert.equal(dial.rejected, false);
+  assert.equal((await stack.sim.dialPstn("+15005550199", stack.config.judgeNumbers[0]!)).rejected, true, "the only line is taken");
+  await stack.bridge.db.query("UPDATE pageout.admissions SET deadline_at = clock_timestamp() - interval '1 minute' WHERE call_sid = $1", [dial.callSid]);
+
+  twilioRest.answer = { status: 502, body: "<html>Bad Gateway</html>" };
+  const outage = await stack.bridge.watchdog.sweep();
+  assert.deepEqual(outage.completed, []);
+  assert.equal(outage.failed.length, 1);
+  assert.match(outage.failed[0]!.error, /answered 502/);
+  assert.equal((await pool("judge")).active, 1, "a call Twilio could not confirm stays reserved for the next sweep");
+
+  twilioRest.answer = { status: 400, body: JSON.stringify({ code: 21220, message: "Call is not in-progress. Cannot redirect.", status: 400 }) };
+  const swept = await stack.bridge.watchdog.sweep();
+  assert.deepEqual([swept.completed, swept.failed], [[dial.callSid], []]);
+  const row = (await stack.bridge.db.query("SELECT status, end_reason FROM pageout.admissions WHERE call_sid = $1", [dial.callSid])).rows[0];
+  assert.deepEqual(row, { status: "ended", end_reason: "watchdog_already_ended" });
+  assert.equal((await pool("judge")).active, 0);
+  const next = await stack.sim.dialPstn("+15005550199", stack.config.judgeNumbers[0]!);
+  assert.equal(next.rejected, false, "the next caller is admitted");
+
+  await stack.bridge.db.query("UPDATE pageout.admissions SET deadline_at = clock_timestamp() - interval '1 minute' WHERE call_sid = $1", [next.callSid]);
+  twilioRest.answer = { status: 404, body: JSON.stringify({ code: 20404, message: "The requested resource was not found", status: 404 }) };
+  assert.deepEqual((await stack.bridge.watchdog.sweep()).completed, [next.callSid]);
+  assert.equal((await pool("judge")).active, 0);
+  assert.equal(twilioRest.requests.length, 3);
+  assert.ok(twilioRest.requests.every((r) => r.method === "POST" && r.status === "completed" && /\/Calls\/CA\w+\.json$/.test(r.path)));
+});
+
 await stack.stop();
+await close(twilioRest.server);

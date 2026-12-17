@@ -223,6 +223,9 @@ h1{font:600 26px/1.12 var(--sans);letter-spacing:-.012em;margin:7px 0 4px;text-w
 .entry .hash{border:0;color:var(--dim)}
 .entry.acc span,.entry.acc .hash{border-color:var(--ok);color:var(--ok)}
 .entry.err{animation:shake .3s var(--out)}
+.entry.over{gap:5px}
+.entry.over span{width:26px;font-size:17px}
+.entry.over span.f{border-color:var(--fault);color:var(--fault)}
 @keyframes shake{25%{transform:translateX(-5px)}60%{transform:translateX(4px)}}
 .pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .key{display:grid;place-items:center;align-content:center;gap:4px;height:52px;border-radius:9px;background:linear-gradient(#2c2620,#221d19);box-shadow:inset 0 1px 0 #ffffff17,0 2px 0 #090807,0 4px 7px #0009;text-align:center;transition:transform 90ms var(--out),box-shadow 90ms var(--out),background .2s;-webkit-tap-highlight-color:transparent;user-select:none}

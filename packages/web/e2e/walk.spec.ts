@@ -86,6 +86,15 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(page.getByTestId("padnote")).toHaveText("wrong_code · refused · nothing changed");
   await expect(release).toHaveText("v2.14.2-bad");
   await expect(transcript).toContainText("That code doesn't match. Nothing changed. Try again.", { timeout: 20_000 });
+  await press(`9${code}`);
+  await expect(card).toContainText("awaiting keypad · 5 of 4 keyed — press * to clear");
+  await expect(page.getByTestId("padnote")).toHaveText("5 of 4 keyed — press * to clear. The bridge refuses anything but 4 digits.");
+  await expect(page.getByTestId("entry")).toHaveText(`9${code}#`);
+  await shot("2c-keypad-overflow", { top: ".prop" });
+  await press("*");
+  await expect(card).toContainText("awaiting keypad · 0 of 4 keyed");
+  await expect(page.getByTestId("entry")).toHaveText("#");
+  await shot("2d-keypad-cleared", { top: ".prop" });
   await press(code.slice(0, 2));
   await expect(card).toContainText("awaiting keypad · 2 of 4 keyed");
   await expect(card).toContainText(/Expires in\s*\d+ s/);
@@ -140,6 +149,8 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   for (const attempt of ["HTTP POST from this web page", "Spoken digits", "Wrong digits", "Another call, or the secondary responder asking"]) {
     await expect(results.locator("tr", { hasText: attempt })).toContainText(/refused \d+×/);
   }
+  await expect(page.getByTestId("planner")).toContainText("Deterministic router · $0 local mode");
+  await expect(page.getByTestId("planner")).toContainText("keypad digits on the live call only");
   await expect(results).toContainText("1 actuation");
   await expect(results).toContainText("$0.00 · simulated");
   await expect(results).toContainText("unmeasured until the live call hour");

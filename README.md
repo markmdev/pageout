@@ -8,7 +8,7 @@ Built for the Twilio Voice AI Hackathon on Twilio Conversation Relay and the Twi
 
 - **The fault.** `checkout-service` release `v2.14.2-bad` ships a reconciler that takes a table lock in Postgres 16. Real checkouts time out behind it and return 503.
 - **The diagnosis.** The bridge reads `pg_stat_activity`, `pg_locks` and `pg_blocking_pids()` live when the caller asks.
-- **The one allowed change.** An allowlisted, idempotent `rollback_checkout`. It applies only after an out-of-band keypad confirmation: a 4-digit code keyed on the live call, bound to that call and that proposal, single use, expiring after 60 seconds. Spoken digits, a spoken yes, caller ID, a prompt injection and an HTTP POST from the web page are all refused and logged.
+- **The one allowed change.** An allowlisted, idempotent `rollback_checkout`. It applies only after an out-of-band keypad confirmation: a 4-digit code keyed on the live call, bound to that call and that proposal, single use, expiring after 60 seconds. Spoken digits, a spoken yes while a code is pending, caller ID, a prompt injection and an HTTP POST from the web page are all refused and logged. `*` clears the digits keyed so far.
 - **The verification.** A separate probe service sends real `POST /checkout` requests at a fixed rate with no caching and reads `GET /version` before and after each window. Recovery needs three clean 10-second windows.
 - **Call control.** Twilio signatures on every webhook and on the WebSocket upgrade, spend reserved in Postgres before a call is answered, `<Reject/>` as the first verb when there is no room, and a hard call time limit.
 
@@ -22,7 +22,19 @@ Keypad confirmation is a signal on one call for one proposal. It is not identity
 | Voice | Simulated: typed Conversation Relay frames over a real WebSocket, signed TwiML webhooks, no audio | Conversation Relay over the phone network or the Voice JS SDK |
 | Cost | $0 | Twilio usage |
 
-The page always shows which one is running. A half-filled Twilio configuration refuses to start.
+The page always shows which one is running. A half-filled Twilio configuration refuses to start. On Twilio the keypad code is spoken to the caller only: the page and its event stream get bullets for the code and for every keyed digit.
+
+## The planner
+
+| | Deterministic router | Language model |
+|---|---|---|
+| When | `ANTHROPIC_API_KEY` empty (the default) | `ANTHROPIC_API_KEY` set |
+| Turns | Fixed rules in code | Claude Haiku 4.5 by default, streamed, cut off by an interrupt |
+| Cost | $0 | Real tokens, under a hard `PAGEOUT_LLM_CAP_USD` cap (default $10) kept in Postgres |
+
+The model is optional and never holds the approval. Before it is called, code refuses prompt injection, spoken digits, a spoken yes and caller-ID claims. It gets five tools, all read or propose: `inspect_locks`, `get_incident_status`, `propose_rollback`, `reverify_recovery`, `prepare_handoff`. None can confirm or execute a rollback, and the keypad code is spoken by the server and never sent to the model. At the cap, or if the model API fails, the turn falls back to the deterministic router. Receipts show which planner ran, the model, the host that served it, its time to first token, tokens and spend.
+
+`PAGEOUT_LLM_MODEL` picks another model; set `PAGEOUT_LLM_INPUT_USD_PER_MTOK` and `PAGEOUT_LLM_OUTPUT_USD_PER_MTOK` to its prices so the cap stays honest.
 
 ## Run it locally
 
@@ -48,7 +60,7 @@ Open http://127.0.0.1:4100/. Click **Call from this browser**, then walk it:
 
 ## Run on Twilio
 
-Fill the seven values at the bottom of `.env` (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `PUBLIC_BASE_URL`), then point the Twilio number's voice webhook at `PUBLIC_BASE_URL/twilio/voice` and the TwiML App at `PUBLIC_BASE_URL/twilio/voice/sdk`. Every service listens on `127.0.0.1`, so `PUBLIC_BASE_URL` must be an HTTPS tunnel or proxy to port 4100.
+Fill the seven values at the bottom of `.env` (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `PUBLIC_BASE_URL`), then point the Twilio number's voice webhook at `PUBLIC_BASE_URL/twilio/voice` and the TwiML App at `PUBLIC_BASE_URL/twilio/voice/sdk`. Every service listens on `127.0.0.1`, so `PUBLIC_BASE_URL` must be an `https://` tunnel or proxy to port 4100; anything else refuses to start.
 
 ## Tests
 
@@ -72,7 +84,7 @@ packages/web      the Incident Bridge page and the Receipts page (React, TypeScr
 
 - Real phone audio, speech recognition and a handset keypad. The local sandbox proves the protocol and the control logic, not the phone network.
 - Caller-heard latency.
-- The planner is deterministic intent routing with no language model. Approvals never depend on it.
+- The language-model planner is tested against a local stand-in for the Messages API, not against a real model: answer quality and its latency on a live call are unmeasured. Approvals never depend on it.
 - Scope is one isolated checkout service and one Postgres. No customer systems, no claim of production safety.
 
 MIT licensed.

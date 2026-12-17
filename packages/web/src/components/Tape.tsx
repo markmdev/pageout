@@ -103,7 +103,7 @@ function draw(canvas: HTMLCanvasElement, colors: Palette, feed: Feed, ticks: Tra
     const width = cx.measureText(text).width;
     const start = Math.max(x + 6, labelEnd + 12);
     cx.fillStyle = color;
-    if (start + width > W - 4 && x - 6 - width > labelEnd + 12) {
+    if (start + width > nowX - 8 && x - 6 - width > labelEnd + 12) {
       cx.fillText(text, x - 6 - width, 8);
       labelEnd = x - 6;
       return;

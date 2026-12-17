@@ -14,11 +14,15 @@ import { Bus, type BusEvent } from "./bus.ts";
 import type { Transport } from "./config.ts";
 import { CODE_LENGTH, KeypadConfirmations } from "./keypad.ts";
 import { Ledger } from "./ledger.ts";
-import { ProbeClient } from "./probe-client.ts";
+import type { LlmConfig } from "./planner/anthropic.ts";
+import { LlmBudget } from "./planner/budget.ts";
+import { LlmPlanner } from "./planner/llm.ts";
+import { DeterministicPlanner, type Planner } from "./planner/planner.ts";
+import { ProbeClient, ProbeSuperseded } from "./probe-client.ts";
 import { buildReceipt } from "./receipt.ts";
 import { RelayServer } from "./relay/server.ts";
 import { stageFault } from "./sandbox.ts";
-import { CallControl, hangupTwiml, mintVoiceToken, redactSid, rejectTwiml, relayTwiml, validateTwilioSignature, type TwilioConfig } from "./twilio.ts";
+import { admissionIdFromClient, CallControl, clientIdentity, hangupTwiml, mintVoiceToken, redactSid, rejectTwiml, relayTwiml, validateTwilioSignature, type TwilioConfig } from "./twilio.ts";
 import { Watchdog } from "./watchdog.ts";
 
 export type BridgeConfig = {
@@ -30,6 +34,7 @@ export type BridgeConfig = {
   alertSecret: string;
   transport: Transport;
   twilio: TwilioConfig;
+  llm: LlmConfig | null;
   maxCallSeconds: number;
   softCutoffMs: number;
   watchdogGraceSeconds: number;
@@ -89,6 +94,11 @@ export async function createBridge(config: BridgeConfig) {
   await admissions.configurePools(config.pools);
   const probe = new ProbeClient(config.probeUrl);
   const callControl = new CallControl(config.twilio);
+  const llmBudget = config.llm ? new LlmBudget(db, config.llm) : null;
+  await llmBudget?.configure();
+  const planner: Planner = config.llm && llmBudget ? new LlmPlanner(config.llm, llmBudget, new DeterministicPlanner(), log) : new DeterministicPlanner();
+  const liveRelease = (): Promise<{ release: string; since: string }> =>
+    fetch(`${config.checkoutUrl}/version`, { cache: "no-store", signal: AbortSignal.timeout(2000) }).then((r) => r.json() as Promise<{ release: string; since: string }>);
   const publicRelayUrl = config.twilio.publicBaseUrl.replace(/^https:/, "wss:") + "/relay";
   const currentIncidentId = async () => (await ledger.latestIncident())?.id ?? null;
   const relay = new RelayServer(
@@ -100,10 +110,12 @@ export async function createBridge(config: BridgeConfig) {
       probe,
       diagDb: db,
       bus,
+      planner,
+      liveRelease: async () => (await liveRelease()).release,
       accountSid: config.twilio.accountSid,
       tokenDelayMs: config.tokenDelayMs,
       softCutoffMs: config.softCutoffMs,
-      maskCodeOnCompanion: config.transport.kind === "twilio",
+      transport: config.transport.kind,
       log,
     },
     { authToken: config.twilio.authToken, publicRelayUrl, currentIncidentId },
@@ -131,10 +143,10 @@ export async function createBridge(config: BridgeConfig) {
         })()
       : null;
 
-  const twilioParams = async (req: IncomingMessage, path: string): Promise<Record<string, string>> => {
+  const twilioParams = async (req: IncomingMessage, pathAndQuery: string): Promise<Record<string, string>> => {
     const params = Object.fromEntries(new URLSearchParams(await readBody(req)));
     const signature = req.headers["x-twilio-signature"]?.toString();
-    if (!validateTwilioSignature(config.twilio.authToken, signature, config.twilio.publicBaseUrl + path, params)) {
+    if (!validateTwilioSignature(config.twilio.authToken, signature, config.twilio.publicBaseUrl + pathAndQuery, params)) {
       throw new HttpError(403, "invalid_twilio_signature");
     }
     if (params.AccountSid !== config.twilio.accountSid) throw new HttpError(403, "wrong_account");
@@ -148,13 +160,11 @@ export async function createBridge(config: BridgeConfig) {
     const pool: Pool = config.judgeCode && judgeCode === config.judgeCode ? "judge" : "public";
     const admitted = await admissions.admit({ callSid: null, pool, route: "voice_sdk", role, holdSeconds: config.tokenTtlSeconds });
     if (!admitted.admitted) return { rejected: admitted.reason };
-    const identity = `pageout:${role}:${admitted.admission.admissionId}`;
+    const identity = clientIdentity(role, admitted.admission.admissionId);
     return { token: mintVoiceToken(config.twilio, identity, config.tokenTtlSeconds), identity, expiresIn: config.tokenTtlSeconds, pool };
   }
 
   const rosterByNumber = Object.fromEntries(Object.entries(config.roster).map(([role, number]) => [number, role as Role]));
-  const liveRelease = (): Promise<{ release: string; since: string }> =>
-    fetch(`${config.checkoutUrl}/version`, { cache: "no-store", signal: AbortSignal.timeout(2000) }).then((r) => r.json() as Promise<{ release: string; since: string }>);
   const trafficJson = (path: string): Promise<unknown> => fetch(`${config.trafficUrl}${path}`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json());
 
   async function snapshot() {
@@ -203,7 +213,7 @@ export async function createBridge(config: BridgeConfig) {
     const [live, recorded, tests] = await Promise.all([
       incident
         ? Promise.all([probe.settings(), liveRelease()]).then(([settings, release]) =>
-            buildReceipt({ ledger, keypad, actuator, admissions, transport: config.transport, probe: settings, liveRelease: release.release }, incident.id),
+            buildReceipt({ ledger, keypad, actuator, admissions, transport: config.transport, probe: settings, liveRelease: release.release, planner: planner.info, llmBudget }, incident.id),
           )
         : null,
       readReceiptFile("verification.json"),
@@ -267,7 +277,10 @@ export async function createBridge(config: BridgeConfig) {
             await ledger.addProbeReceipt(incident.id, receipt.id, "baseline", receipt.passed, receipt);
             await ledger.record(incident.id, "baseline_recorded", "probe", receipt.summary, { receiptId: receipt.id });
           })
-          .catch((error: Error) => log(`baseline probe failed: ${error.stack}`)),
+          .catch(async (error: Error) => {
+            if (!(error instanceof ProbeSuperseded)) return log(`baseline probe failed: ${error.stack}`);
+            await ledger.record(incident.id, "baseline_superseded", "probe", "The rollback was confirmed while the no-action baseline was still measuring, so the unfinished baseline was discarded instead of mixing in post-rollback checkouts.");
+          }),
       );
     }
     sendJson(res, created ? 201 : 200, { incidentId: incident.id, created });
@@ -343,7 +356,7 @@ export async function createBridge(config: BridgeConfig) {
     }
 
     if (method === "POST" && path === "/twilio/voice") {
-      const params = await twilioParams(req, path);
+      const params = await twilioParams(req, path + url.search);
       const pool: Pool = config.judgeNumbers.includes(params.To ?? "") ? "judge" : "public";
       const role = rosterByNumber[params.From ?? ""] ?? "primary-oncall";
       const admitted = await admissions.admit({ callSid: params.CallSid!, pool, route: "pstn", role });
@@ -354,19 +367,20 @@ export async function createBridge(config: BridgeConfig) {
       return sendXml(res, 200, connectTwiml(admitted.admission.role, admitted.admission.pool));
     }
     if (method === "POST" && path === "/twilio/voice/sdk") {
-      const params = await twilioParams(req, path);
-      const identity = /^client:pageout:([\w-]+):([0-9a-f-]{36})$/.exec(params.From ?? "");
-      if (!identity) return sendXml(res, 200, rejectTwiml());
-      const bound = (await admissions.bindToken(identity[2]!, params.CallSid!)) ?? (await admissions.byCallSid(params.CallSid!));
-      if (!bound || bound.admissionId !== identity[2] || bound.status !== "active") return sendXml(res, 200, rejectTwiml());
+      const params = await twilioParams(req, path + url.search);
+      const admissionId = admissionIdFromClient(params.From ?? "");
+      if (!admissionId) return sendXml(res, 200, rejectTwiml());
+      const bound = (await admissions.bindToken(admissionId, params.CallSid!)) ?? (await admissions.byCallSid(params.CallSid!));
+      if (!bound || bound.admissionId !== admissionId || bound.status !== "active") return sendXml(res, 200, rejectTwiml());
       return sendXml(res, 200, connectTwiml(bound.role, bound.pool));
     }
     if (method === "POST" && path === "/twilio/connect-action") {
-      const params = await twilioParams(req, path);
+      const params = await twilioParams(req, path + url.search);
       const callSid = params.CallSid!;
       const ended = await admissions.end(callSid, `connect_action:${params.SessionStatus ?? "unknown"}`);
       relay.endCall(callSid);
       const incidentId = await currentIncidentId();
+      if (incidentId) await keypad.clearForCallEnded(incidentId, callSid);
       if (incidentId && ended) {
         await ledger.record(incidentId, "call_ended", "twilio", `Relay session ${params.SessionStatus ?? "ended"}; <Connect action> answered <Hangup/>.`, { handoffData: params.HandoffData ?? null }, callSid);
         bus.emit({ type: "relay_note", callSid, at: Date.now(), note: "call_ended", detail: { sessionStatus: params.SessionStatus ?? "unknown" } });

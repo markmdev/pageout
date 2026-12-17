@@ -38,6 +38,32 @@ function median(values: number[]): number {
   return sorted[Math.floor(sorted.length / 2)] ?? 0;
 }
 
+const PLANNER_BOUNDARY = "5 read or propose tools · none can confirm or execute";
+
+function plannerRows(receipt: Receipt): { label: string; value: string }[] {
+  const planner = receipt.planner;
+  if (planner.mode === "deterministic") {
+    return [
+      { label: "Planner", value: `Deterministic router · ${receipt.transport === "local" ? "$0 local mode" : "$0 model spend"}` },
+      { label: "Language model", value: "none · ANTHROPIC_API_KEY is not set" },
+      { label: "Refusals", value: "decided in code · logged in the ledger" },
+      { label: "Approval", value: "keypad digits on the live call only" },
+    ];
+  }
+  const settled = planner.requests - planner.interrupted - planner.failed;
+  return [
+    { label: "Planner", value: "LLM tool calling · refusals decided in code first" },
+    { label: "Language model", value: planner.model },
+    { label: "Model endpoint", value: planner.endpoint },
+    { label: "Time to first token", value: planner.ttftMs.length ? `median ${ms(median(planner.ttftMs))} · worst ${ms(Math.max(...planner.ttftMs))} · ${plural(planner.ttftMs.length, "request")}` : "no request yet" },
+    { label: "Tokens", value: `${planner.inputTokens.toLocaleString("en-US")} in · ${planner.outputTokens.toLocaleString("en-US")} out · ${plural(planner.requests, "request")}` },
+    { label: "Model spend", value: `${usd(planner.costMicros)} this incident · ${usd(planner.committedMicros)} of the ${usd(planner.capMicros)} cap used` },
+    { label: "Requests", value: `${settled} completed · ${planner.interrupted} cut by an interrupt · ${planner.failed} failed` },
+    { label: "Fell back to the router", value: `${plural(planner.turnsOverCap, "turn")} at the cap · ${plural(planner.failed, "turn")} on a failed request` },
+    { label: "Model tools", value: PLANNER_BOUNDARY },
+  ];
+}
+
 function WindowRows({ label, run, bad }: { label(w: ProbeWindow): string; run: RunReceipt; bad?: boolean }) {
   return (
     <>
@@ -89,8 +115,8 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
         <div className="ba">
           <div className="b">
             <span>No action · {base?.releaseBefore ?? receipt.incident.suspectRelease}</span>
-            <b>{base ? `${base.errors}/${base.requests} failed` : "measuring"}</b>
-            <em>{base ? `${pct(base.errorRate)}% · p99 ${ms(base.p99Ms)}` : "the baseline window is still running"}</em>
+            <b>{base ? `${base.errors}/${base.requests} failed` : receipt.rollback ? "not measured" : "measuring"}</b>
+            <em>{base ? `${pct(base.errorRate)}% · p99 ${ms(base.p99Ms)}` : receipt.rollback ? "the rollback was confirmed before the baseline window finished, so it was discarded" : "the baseline window is still running"}</em>
             <Strip total={total} sequence={base?.sequence ?? ""} count={base?.requests ?? 0} good={false} />
           </div>
           <i className="to">→</i>
@@ -249,6 +275,16 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
         </section>
       </div>
 
+      <section className="rs" data-testid="planner">
+        <h3 className="rh">Conversation planner</h3>
+        <p className="rd">
+          {receipt.planner.mode === "llm"
+            ? "A language model words the answers and picks which read to run. Spoken digits, a spoken yes, caller ID and prompt injection are refused in code before it is called, and it never receives the keypad code."
+            : "Every turn is routed by fixed rules in code. Setting ANTHROPIC_API_KEY adds a language model for freeform questions, under a hard spend cap, with the same keypad-only approval."}
+        </p>
+        <Leaders rows={plannerRows(receipt)} />
+      </section>
+
       <section className="rs">
         <h3 className="rh">Cost reconciliation</h3>
         <p className="rd">
@@ -302,7 +338,11 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
         <ul>
           {simulated && <li>Phone network: in this run the Relay frames came from the local call simulator over a real WebSocket. The live Twilio hour proves real frames, audio and the handset keypad.</li>}
           <li>Caller-heard greeting, turn latency and interrupt cut time are unmeasured.</li>
-          <li>The planner is deterministic intent routing with no language model. Approvals never depend on it.</li>
+          <li>
+            {receipt.planner.mode === "llm"
+              ? "The language model only reads and proposes. How well a real model answers on a live call is unmeasured; approvals never depend on it."
+              : "The planner in this run is deterministic intent routing with no language model. Approvals never depend on it."}
+          </li>
           <li>Sandbox scope: one isolated checkout service and one Postgres. No customer systems, no claim of production safety.</li>
         </ul>
       </section>

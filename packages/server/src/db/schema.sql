@@ -123,6 +123,26 @@ CREATE TABLE pageout.actuations (
   finished_at timestamptz
 );
 
+CREATE TABLE pageout.llm_budget (
+  id boolean PRIMARY KEY DEFAULT true CHECK (id),
+  cap_micros bigint NOT NULL,
+  committed_micros bigint NOT NULL DEFAULT 0 CHECK (committed_micros >= 0)
+);
+CREATE TABLE pageout.llm_calls (
+  id text PRIMARY KEY,
+  incident_id text NOT NULL REFERENCES pageout.incidents(id),
+  call_sid text NOT NULL,
+  model text NOT NULL,
+  reserved_micros bigint NOT NULL,
+  outcome text NOT NULL,
+  input_tokens int,
+  output_tokens int,
+  cost_micros bigint NOT NULL,
+  ttft_ms real,
+  started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  finished_at timestamptz
+);
+
 CREATE TABLE pageout.probe_receipts (
   id text PRIMARY KEY,
   incident_id text NOT NULL REFERENCES pageout.incidents(id),

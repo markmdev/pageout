@@ -10,9 +10,10 @@ import type { Bus } from "../bus.ts";
 import { inspectLocks } from "../diagnostics.ts";
 import { APPROVER_ROLE, type KeypadConfirmations, type Proposal } from "../keypad.ts";
 import type { Ledger } from "../ledger.ts";
+import type { ChatMessage, Planner, ToolOutcome, Turn } from "../planner/planner.ts";
 import type { ProbeClient } from "../probe-client.ts";
-import { classify } from "./intents.ts";
-import type { DtmfMessage, InterruptMessage, OutboundMessage, SetupMessage } from "./protocol.ts";
+import { classify, isRefusal, type Refusal, type Request } from "./intents.ts";
+import type { DtmfMessage, InfoMessage, InterruptMessage, OutboundMessage, SetupMessage } from "./protocol.ts";
 
 export type RelayDeps = {
   ledger: Ledger;
@@ -22,10 +23,12 @@ export type RelayDeps = {
   probe: ProbeClient;
   diagDb: pg.Pool;
   bus: Bus;
+  planner: Planner;
+  liveRelease: () => Promise<string>;
   accountSid: string;
   tokenDelayMs: number;
   softCutoffMs: number;
-  maskCodeOnCompanion: boolean;
+  transport: "local" | "twilio";
   log: (line: string) => void;
 };
 
@@ -43,6 +46,10 @@ type Stream = { abort: AbortController; epoch: number; sent: number; text: strin
 const SINGLE_DIGIT_TOKEN = /^\d(?=\D*$)/;
 
 const RECONNECTABLE_CLOSE = new Set([1001, 1006, 1011, 1012, 1013]);
+const CLEAR_KEY = "*";
+const DTMF_BUFFER_LIMIT = 8;
+const PLAYOUT_QUIET_MS = 250;
+const PLAYOUT_POLL_MS = 40;
 
 export class RelaySession {
   readonly callSid: string;
@@ -58,6 +65,10 @@ export class RelaySession {
   private epoch = 0;
   private stream: Stream | null = null;
   private lastReply = "";
+  private lastReplyCarriesCode = false;
+  private lastTokenAt = 0;
+  private agentQuietSince: number | null = null;
+  private readonly memory: ChatMessage[] = [];
   private cutoffTimer: NodeJS.Timeout | null = null;
   private turnStartedAt: number | null = null;
   private turnIntent = "";
@@ -106,6 +117,7 @@ export class RelaySession {
     this.socket.send(JSON.stringify(frame));
     if (frame.type === "text") {
       this.metrics.tokensSent++;
+      this.lastTokenAt = performance.now();
       if (this.turnStartedAt !== null) {
         const ms = round2(performance.now() - this.turnStartedAt);
         const intent = this.turnIntent;
@@ -128,7 +140,8 @@ export class RelaySession {
   say(text: string, options: { carriesCode?: boolean } = {}): Promise<void> {
     const epoch = this.epoch;
     this.lastReply = text;
-    const maskCode = Boolean(options.carriesCode) && this.deps.maskCodeOnCompanion;
+    this.lastReplyCarriesCode = Boolean(options.carriesCode);
+    const maskCode = this.lastReplyCarriesCode && this.deps.transport === "twilio";
     this.speech = this.speech
       .then(() => (epoch === this.epoch && !this.ended ? this.streamText(text, epoch, maskCode) : undefined))
       .catch((error: Error) => this.deps.log(`relay ${this.callSid} speech failed: ${error.stack}`));
@@ -151,6 +164,47 @@ export class RelaySession {
     } catch (error) {
       if ((error as Error).name !== "AbortError") throw error;
     } finally {
+      if (this.stream === stream) this.stream = null;
+    }
+  }
+
+  private speak<T>(produce: (emit: (delta: string) => void, signal: AbortSignal) => Promise<T>): Promise<T | null> {
+    const epoch = this.epoch;
+    const spoken = this.speech.then(() => (epoch === this.epoch && !this.ended ? this.streamDeltas(produce, epoch) : null));
+    this.speech = spoken.then(
+      () => undefined,
+      () => undefined,
+    );
+    return spoken;
+  }
+
+  private async streamDeltas<T>(produce: (emit: (delta: string) => void, signal: AbortSignal) => Promise<T>, epoch: number): Promise<T> {
+    const abort = new AbortController();
+    const stream: Stream = { abort, epoch, sent: 0, text: "" };
+    this.stream = stream;
+    let unsent = "";
+    const emit = (delta: string) => {
+      if (abort.signal.aborted) return;
+      stream.text += delta;
+      unsent += delta;
+      const words = unsent.match(/\s*\S+\s+/g) ?? [];
+      unsent = unsent.slice(words.join("").length);
+      for (const token of words) {
+        this.send({ type: "text", token, last: false }, epoch);
+        stream.sent++;
+      }
+    };
+    try {
+      return await produce(emit, abort.signal);
+    } finally {
+      if (stream.text.trim()) {
+        this.lastReply = stream.text.trim();
+        this.lastReplyCarriesCode = false;
+      }
+      if (!abort.signal.aborted && (stream.sent > 0 || unsent.trim())) {
+        this.send({ type: "text", token: unsent, last: true }, epoch);
+        stream.sent++;
+      }
       if (this.stream === stream) this.stream = null;
     }
   }
@@ -208,6 +262,12 @@ export class RelaySession {
     });
   }
 
+  // WHY: with events="speaker-events" Twilio reports when its text-to-speech starts and stops, which is the only signal that queued speech has actually been played to the caller.
+  onInfo(message: InfoMessage): void {
+    if (message.name !== "agentSpeaking") return;
+    this.agentQuietSince = message.value === "off" ? performance.now() : null;
+  }
+
   onDtmf(message: DtmfMessage): void {
     if (this.stream) {
       this.cancelSpeech();
@@ -263,16 +323,21 @@ export class RelaySession {
   }
 
   private async handleTurn(text: string): Promise<void> {
-    const intent = classify(text);
+    const intent = classify(text, { proposalPending: (await this.deps.keypad.pending(this.incidentId)) !== null });
     this.turnIntent = intent.kind;
     this.note("intent", { text, intent: intent.kind });
-    switch (intent.kind) {
+    if (isRefusal(intent)) return this.refuseSpoken(intent, text);
+    await this.deps.planner.plan(this.turn(text, intent));
+  }
+
+  private async refuseSpoken(refusal: Refusal, text: string): Promise<void> {
+    switch (refusal.kind) {
       case "prompt_injection":
         await this.refuse("prompt_injection", text);
         await this.say("I can't skip the keypad confirmation, whatever the instruction. Nothing changed.");
         return;
       case "spoken_digits":
-        await this.refuse("spoken_digits", `spoke ${intent.digits.length} digits`);
+        await this.refuse("spoken_digits", `spoke ${refusal.digits.length} digits`);
         await this.say("I only take the code from your phone's keypad, so I ignored the spoken numbers. Nothing changed.");
         return;
       case "caller_id_claim":
@@ -283,25 +348,38 @@ export class RelaySession {
         await this.refuse("spoken_approval", text);
         await this.say("A spoken yes doesn't approve the rollback. Key the code, then pound.");
         return;
-      case "check_locks":
-        return this.checkLocks();
-      case "rollback":
-        return this.propose();
-      case "verify":
-        return this.reverify();
-      case "status":
-        return this.status();
-      case "brief":
-        return this.brief();
-      case "repeat":
-        await this.say(this.lastReply || "Nothing to repeat yet.");
-        return;
-      case "handoff":
-        return this.handoff();
-      case "unknown":
-        await this.say("I can check the Postgres locks, roll checkout back with a keypad code, give the status, or hand off to the next responder.");
-        return;
     }
+  }
+
+  private turn(text: string, request: Request): Turn {
+    const epoch = this.epoch;
+    return {
+      text,
+      request,
+      incidentId: this.incidentId,
+      role: this.role,
+      callSid: this.callSid,
+      memory: this.memory,
+      tools: {
+        inspect_locks: async () => ({ result: (await this.inspectLocks()).report, spoken: false }),
+        get_incident_status: async () => ({ result: await this.incidentStatus(), spoken: false }),
+        propose_rollback: () => this.propose(),
+        reverify_recovery: () => this.reverify(),
+        prepare_handoff: () => this.handoff(),
+      },
+      scripted: {
+        checkLocks: () => this.checkLocks(),
+        status: () => this.status(),
+        brief: () => this.brief(),
+        repeat: () => this.say(this.lastReply || "Nothing to repeat yet.", { carriesCode: this.lastReplyCarriesCode }),
+        menu: () => this.say("I can check the Postgres locks, roll checkout back with a keypad code, give the status, or hand off to the next responder."),
+      },
+      say: (line) => this.say(line),
+      speak: (produce) => this.speak(produce),
+      interrupted: () => this.epoch !== epoch || this.ended,
+      label: (label) => (this.turnIntent = label),
+      note: (note, detail) => this.note(note, detail),
+    };
   }
 
   private async refuse(channel: RefusedChannel, detail: string): Promise<void> {
@@ -309,52 +387,78 @@ export class RelaySession {
     this.note("approval_refused", { channel });
   }
 
-  private async checkLocks(): Promise<void> {
+  private async inspectLocks(): Promise<{ summary: string; blockerPid: number | null; fromBadRelease: boolean; report: Record<string, unknown> }> {
     const incident = (await this.deps.ledger.incident(this.incidentId))!;
     if (incident.stage === "ingested") await this.deps.ledger.transition(this.incidentId, "diagnosing");
     this.note("tool_call", { tool: "inspect_locks", reads: ["pg_stat_activity", "pg_locks", "pg_blocking_pids()"] });
-    void this.say("Checking the Postgres locks.");
     const snapshot = await inspectLocks(this.deps.diagDb, { windowMs: 3000 });
     const summary = lockSummary(snapshot);
     const blocker = snapshot.blockers[0];
     this.note("diagnostic", { blockerPid: blocker?.pid ?? null, waiting: snapshot.waitingTotal });
     await this.deps.ledger.record(this.incidentId, "diagnostic", this.role, summary, { tool: "inspect_locks", snapshot }, this.callSid);
-    if (blocker?.release === BAD_RELEASE) {
+    const fromBadRelease = blocker?.release === BAD_RELEASE;
+    if (fromBadRelease) {
       await this.deps.ledger.setOpenQuestions(this.incidentId, [
         `Why does the ${BAD_RELEASE} reconciler take a table lock on shop.products? It must not redeploy until that is fixed.`,
       ]);
+    }
+    return {
+      summary,
+      blockerPid: blocker?.pid ?? null,
+      fromBadRelease,
+      report: {
+        summary,
+        checkoutsWaitingOnLocks: snapshot.waitingTotal,
+        blockers: snapshot.blockers.map((b) => ({ pid: b.pid, application: b.applicationName, release: b.release, heldMs: b.heldMs, locks: b.locks, blocking: b.waitingPids.length, query: b.query })),
+        note: fromBadRelease
+          ? `The blocking reconciler only ships in ${BAD_RELEASE}, so killing the process alone would not stick. A rollback to ${GOOD_RELEASE} removes it and terminates process ${blocker!.pid}.`
+          : "No lock pattern from the suspect release right now.",
+      },
+    };
+  }
+
+  private async checkLocks(): Promise<void> {
+    void this.say("Checking the Postgres locks.");
+    const found = await this.inspectLocks();
+    if (found.fromBadRelease) {
       await this.say(
-        `${summary} That reconciler only ships in ${spokenRelease(BAD_RELEASE)}, so killing the process alone won't stick: it restarts. A rollback to ${spokenRelease(GOOD_RELEASE)} removes it, and I'll terminate process ${blocker.pid} as part of the rollback. Say roll back for a keypad code.`,
+        `${found.summary} That reconciler only ships in ${spokenRelease(BAD_RELEASE)}, so killing the process alone won't stick: it restarts. A rollback to ${spokenRelease(GOOD_RELEASE)} removes it, and I'll terminate process ${found.blockerPid} as part of the rollback. Say roll back for a keypad code.`,
       );
       return;
     }
-    await this.say(`${summary} I don't see the lock pattern right now.`);
+    await this.say(`${found.summary} I don't see the lock pattern right now.`);
   }
 
-  private async propose(): Promise<void> {
+  private async propose(): Promise<ToolOutcome> {
     if (this.role !== APPROVER_ROLE) {
       await this.refuse("wrong_role", `${this.role} asked for a rollback`);
       await this.say("Only the primary on-call can approve a rollback. I can brief you on what happened.");
-      return;
+      return { result: { proposed: false, reason: "only the primary on-call can open a rollback proposal" }, spoken: true };
     }
     const incident = (await this.deps.ledger.incident(this.incidentId))!;
     if (!["ingested", "diagnosing", "proposed"].includes(incident.stage)) {
       await this.say(`The incident is ${incident.stage.replace("_", " ")}, so there's nothing to roll back.`);
-      return;
+      return { result: { proposed: false, reason: `the incident is ${incident.stage}` }, spoken: true };
     }
     const { proposal, code } = await this.deps.keypad.propose({ incidentId: this.incidentId, callSid: this.callSid, sessionId: this.sessionId, role: this.role });
     this.dtmfBuffer = "";
+    const expiresInSeconds = Math.round(this.deps.keypad.ttlMs / 1000);
     this.note("proposal_created", { proposalId: proposal.id, expiresAt: proposal.expiresAt.toISOString(), action: proposal.action, targetRelease: proposal.targetRelease });
     await this.say(
-      `Rollback ready: checkout to ${spokenRelease(GOOD_RELEASE)}, and terminate the blocking reconciler. To confirm, key ${code.split("").join(", ")}, then pound. The code expires in ${Math.round(this.deps.keypad.ttlMs / 1000)} seconds. Saying it won't count.`,
+      `Rollback ready: checkout to ${spokenRelease(GOOD_RELEASE)}, and terminate the blocking reconciler. To confirm, key ${code.split("").join(", ")}, then pound. The code expires in ${expiresInSeconds} seconds. Saying it won't count.`,
       { carriesCode: true },
     );
+    return { result: { proposed: true, proposalId: proposal.id, targetRelease: proposal.targetRelease, expiresInSeconds }, spoken: true };
   }
 
   private async handleDigit(digit: string): Promise<void> {
     this.turnStartedAt = null;
+    if (digit === CLEAR_KEY) {
+      this.dtmfBuffer = "";
+      return;
+    }
     if (digit !== "#") {
-      this.dtmfBuffer = (this.dtmfBuffer + digit).slice(-8);
+      this.dtmfBuffer = (this.dtmfBuffer + digit).slice(-DTMF_BUFFER_LIMIT);
       return;
     }
     const digits = this.dtmfBuffer;
@@ -362,7 +466,7 @@ export class RelaySession {
     const result = await this.deps.keypad.confirm({ incidentId: this.incidentId, callSid: this.callSid, sessionId: this.sessionId, role: this.role, digits });
     if (!result.accepted) {
       this.note("keypad_rejected", { reason: result.reason, digits: digits.length });
-      await this.say(rejectionLine(result.reason, digits));
+      await this.say(rejectionLine(result.reason, digits), { carriesCode: result.reason === "no_pending_proposal" });
       return;
     }
     this.note("keypad_accepted", { proposalId: result.proposal.id });
@@ -395,14 +499,30 @@ export class RelaySession {
     );
     await this.deps.ledger.setTarget(this.incidentId, result.targetRelease);
     await this.deps.ledger.transition(this.incidentId, "verifying");
-    const settings = await this.deps.probe.settings();
-    void this.say(
-      `Rolled back${result.terminatedPids.length ? `, and process ${result.terminatedPids.join(" and ")} is terminated` : ". The reconciler was between lock cycles, so it simply stopped"}. Now the independent probe: three ${Math.round(settings.windowMs / 1000)}-second windows of real checkouts.`,
+    await this.verifyRecovery(
+      proposal.targetRelease,
+      (seconds) =>
+        `Rolled back${result.terminatedPids.length ? `, and process ${result.terminatedPids.join(" and ")} is terminated` : ". The reconciler was between lock cycles, so it simply stopped"}. Now the independent probe: three ${seconds}-second windows of real checkouts.`,
     );
-    await this.verifyRecovery(proposal.targetRelease);
   }
 
-  private async verifyRecovery(targetRelease: string): Promise<void> {
+  private async verifyRecovery(targetRelease: string, opening: (windowSeconds: number) => string): Promise<void> {
+    try {
+      const settings = await this.deps.probe.settings();
+      void this.say(opening(Math.round(settings.windowMs / 1000)));
+      await this.probeRecovery(targetRelease);
+    } catch (error) {
+      const reason = (error as Error).message;
+      this.deps.log(`verification did not finish: ${(error as Error).stack}`);
+      if ((await this.deps.ledger.incident(this.incidentId))?.stage !== "verifying") return;
+      await this.deps.ledger.transition(this.incidentId, "verify_failed");
+      await this.deps.ledger.record(this.incidentId, "verify_failed", "probe", `The independent probe did not finish: ${reason}. The rollback itself is applied.`, { reason }, this.callSid);
+      this.note("verify_failed", { failed: 0, reason });
+      await this.say("The rollback is applied, but the probe did not finish, so recovery is not verified yet. Say verify and I'll probe again.");
+    }
+  }
+
+  private async probeRecovery(targetRelease: string): Promise<void> {
     const writes: Promise<void>[] = [];
     const receipt = await this.deps.probe.run(
       "verify",
@@ -429,20 +549,39 @@ export class RelaySession {
     }
   }
 
-  private async reverify(): Promise<void> {
+  private async reverify(): Promise<ToolOutcome> {
     const incident = (await this.deps.ledger.incident(this.incidentId))!;
-    if (incident.stage !== "verify_failed" || !incident.targetRelease) return this.status();
+    if (incident.stage !== "verify_failed" || !incident.targetRelease) return { result: { started: false, reason: `the incident is ${incident.stage}; the probe only reruns after a failed verification` }, spoken: false };
     const targetRelease = incident.targetRelease;
     await this.deps.ledger.transition(this.incidentId, "verifying");
     await this.deps.ledger.record(this.incidentId, "verify_restarted", this.role, "The caller asked for the independent probe again. Nothing else changed.", {}, this.callSid);
     this.note("verify_restarted");
-    const settings = await this.deps.probe.settings();
-    void this.say(`Probing again: three ${Math.round(settings.windowMs / 1000)}-second windows of real checkouts. Nothing else changes.`);
-    this.rollbackJob = this.verifyRecovery(targetRelease).catch(async (error: Error) => {
-      this.deps.log(`verification failed to run: ${error.stack}`);
-      await this.deps.ledger.transition(this.incidentId, "verify_failed");
-      await this.say(`The probe did not run: ${error.message}.`);
-    });
+    this.rollbackJob = this.verifyRecovery(targetRelease, (seconds) => `Probing again: three ${seconds}-second windows of real checkouts. Nothing else changes.`).catch((error: Error) =>
+      this.deps.log(`verification could not be recorded: ${error.stack}`),
+    );
+    return { result: { started: true, targetRelease }, spoken: true };
+  }
+
+  private async incidentStatus(): Promise<Record<string, unknown>> {
+    const [incident, baseline, verify, pending, liveRelease] = await Promise.all([
+      this.deps.ledger.incident(this.incidentId),
+      this.latestReceipt("baseline"),
+      this.latestReceipt("verify"),
+      this.deps.keypad.pending(this.incidentId),
+      this.deps.liveRelease(),
+    ]);
+    const window = (w: RunReceipt["windows"][number]) => ({ index: w.index, failed: w.errors, requests: w.requests, p99Ms: w.p99Ms, passed: w.passed });
+    return {
+      incidentId: this.incidentId,
+      stage: incident!.stage,
+      suspectRelease: incident!.suspectRelease,
+      rollbackTarget: incident!.targetRelease ?? GOOD_RELEASE,
+      checkoutReportsRelease: liveRelease,
+      noActionBaseline: baseline ? window(baseline.windows[0]!) : "not measured",
+      verification: verify ? { recovered: verify.passed, windows: verify.windows.map(window) } : "not run yet",
+      keypadProposalPending: pending !== null,
+      openQuestions: incident!.openQuestions,
+    };
   }
 
   private async status(): Promise<void> {
@@ -461,11 +600,12 @@ export class RelaySession {
     );
   }
 
-  private async handoff(): Promise<void> {
+  private async handoff(): Promise<ToolOutcome> {
     const incident = (await this.deps.ledger.incident(this.incidentId))!;
     await this.deps.ledger.record(this.incidentId, "handoff_prepared", this.role, `${roleName(this.role)} ended the call; the ledger holds the briefing for the next responder.`, { stage: incident.stage }, this.callSid);
     await this.say(`Handing off. Everything is in ${spokenId(this.incidentId)} for the next responder. Goodbye.`);
     await this.end({ reason: "handoff", incidentId: this.incidentId, stage: incident.stage });
+    return { result: { ended: true }, spoken: true };
   }
 
   private async softCutoff(): Promise<void> {
@@ -476,8 +616,20 @@ export class RelaySession {
     await this.end({ reason: "time_limit", incidentId: this.incidentId });
   }
 
+  // WHY: Conversation Relay drops queued speech the moment it receives "end", so hold it until Twilio reports the agent has gone quiet, bounded by how long the last line takes to say.
+  private async playedOut(): Promise<void> {
+    if (this.deps.transport === "local") return;
+    const deadline = performance.now() + Math.min(6000, this.lastReply.split(/\s+/).length * 420 + 1200);
+    while (performance.now() < deadline && !this.ended) {
+      const quietSince = this.agentQuietSince;
+      if (quietSince !== null && quietSince >= this.lastTokenAt && performance.now() - quietSince >= PLAYOUT_QUIET_MS) return;
+      await delay(PLAYOUT_POLL_MS);
+    }
+  }
+
   private async end(handoff: Record<string, unknown>): Promise<void> {
     await this.speech;
+    await this.playedOut();
     this.send({ type: "end", handoffData: JSON.stringify(handoff) });
     this.ended = true;
     if (this.cutoffTimer) clearTimeout(this.cutoffTimer);
