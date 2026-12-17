@@ -1,0 +1,131 @@
+import { describe, expect, test } from "vitest";
+import type { Config, ProbeWindow, ProposalView, Snapshot, Stage, TimelineEntry } from "./api.ts";
+import { applyEvent, emptyFeed, type Feed } from "./model.ts";
+import { deriveView } from "./view.ts";
+
+const NOW = Date.parse("2026-12-17T19:07:00.000Z");
+const config: Config = {
+  now: NOW,
+  transport: "local",
+  phoneNumber: null,
+  rollbackTarget: "v2.14.1-good",
+  probe: { windowMs: 10_000, rps: 15, thresholds: { maxErrorRate: 0.01, maxP99Ms: 150, minRequestsPerWindow: 100 } },
+  trafficRps: 5,
+  proposalTtlMs: 60_000,
+  codeLength: 4,
+  maxCallSeconds: 240,
+};
+
+const probeWindow = (index: number, errors: number, p99Ms: number, passed = errors === 0): ProbeWindow => ({
+  index,
+  startedAt: "",
+  endedAt: "",
+  requests: 150,
+  errors,
+  errorRate: errors / 150,
+  p50Ms: 7,
+  p99Ms,
+  maxMs: p99Ms + 5,
+  releaseBefore: "",
+  releaseAfter: "",
+  sequence: "1".repeat(errors) + "0".repeat(150 - errors),
+  passed,
+  failures: passed ? [] : [`p99 ${p99Ms} ms ≥ 150 ms`],
+});
+
+const entry = (kind: string, detail: Record<string, unknown> = {}): TimelineEntry => ({ id: 1, at: "2026-12-17T19:06:50.000Z", kind, actor: "pageout", summary: "", detail, callSid: null });
+
+function snapshotAt(stage: Stage, extra: Partial<Snapshot> = {}): Snapshot {
+  return {
+    incident: { id: "INC-409", service: "checkout-service", title: "", severity: "sev2", stage, suspectRelease: "v2.14.2-bad", targetRelease: null, openedAt: "2026-12-17T19:06:38.000Z", resolvedAt: null, openQuestions: [] },
+    timeline: [],
+    receipts: [{ kind: "baseline", receipt: { id: "b", kind: "baseline", expectedRelease: null, thresholds: config.probe.thresholds, windows: [probeWindow(1, 81, 825, false)], passed: false, summary: "", startedAt: "", endedAt: "" } }],
+    proposals: [],
+    pools: [],
+    actuations: 0,
+    liveRelease: { release: "v2.14.2-bad", since: "" },
+    traffic: { windowMs: 10_000, rps: 5, requests: 50, ok: 20, errors: 30, errorRate: 0.6, p50Ms: 800, p99Ms: 820, lastRelease: "v2.14.2-bad", transportFailures: 0 },
+    localCalls: [],
+    ...extra,
+  };
+}
+
+const pending: ProposalView = { id: "p1", status: "pending", action: "rollback_checkout", targetRelease: "v2.14.1-good", authorizedRole: "primary-oncall", callSid: "CA…2397", expiresAt: new Date(NOW + 41_000).toISOString() };
+
+function onCall(): Feed {
+  const feed = emptyFeed();
+  applyEvent(feed, { type: "relay_note", callSid: "CA…2397", at: NOW - 30_000, note: "call_started", detail: { role: "primary-oncall" } });
+  return feed;
+}
+
+describe("before any change", () => {
+  test("the hero shows the no-action baseline and the fault colour state", () => {
+    const view = deriveView(snapshotAt("ingested"), emptyFeed(), config, NOW);
+    expect(view.hero).toMatchObject({ big: "54.0", title: "Checkout is failing", failed: "81/150", p99: "825 ms", release: "v2.14.2-bad", severity: "SEV2" });
+    expect([view.applied, view.verified, view.call, view.stageIndex]).toEqual([false, false, "none", 1]);
+    expect(view.card).toMatchObject({ tag: "sandbox", tone: "idle" });
+  });
+
+  test("until the baseline lands the hero shows live storefront traffic and says so", () => {
+    const view = deriveView(snapshotAt("ingested", { receipts: [] }), emptyFeed(), config, NOW);
+    expect(view.hero).toMatchObject({ big: "60.0", caption: "of storefront checkouts fail · last 10 s", failed: "30/50" });
+  });
+});
+
+describe("the proposal card", () => {
+  test("a pending proposal counts keyed digits and the seconds left", () => {
+    const feed = onCall();
+    for (const digit of ["8", "5"]) applyEvent(feed, { type: "frame", direction: "in", callSid: "CA…2397", role: "primary-oncall", at: NOW - 1000, frame: { type: "dtmf", digit } });
+    const view = deriveView(snapshotAt("proposed", { proposals: [pending] }), feed, config, NOW);
+    expect([view.proposal, view.ttlMs, view.stageIndex]).toEqual(["pending", 41_000, 3]);
+    expect(view.card.rows.map((r) => r.value)).toEqual(["awaiting keypad · 2 of 4 keyed", "CA…2397 · single use", "41 s"]);
+    expect(view.pad.head).toBe("Confirm the rollback");
+  });
+
+  test("a wrong code shows as refused with nothing changed, and the proposal stays pending", () => {
+    const feed = onCall();
+    applyEvent(feed, { type: "relay_note", callSid: "CA…2397", at: NOW - 500, note: "keypad_rejected", detail: { reason: "wrong_code" } });
+    const view = deriveView(snapshotAt("proposed", { proposals: [pending] }), feed, config, NOW);
+    expect(view.card).toMatchObject({ tone: "refused", tag: "awaiting keypad" });
+    expect(view.card.rows[0]!.value).toBe("refused: wrong_code · nothing changed");
+    expect(view.pad).toMatchObject({ refused: true, note: "wrong_code · refused · nothing changed" });
+    expect(view.proposal).toBe("pending");
+  });
+
+  test("a proposal past its deadline reads as expired even before the bridge sweeps it", () => {
+    const view = deriveView(snapshotAt("proposed", { proposals: [{ ...pending, expiresAt: new Date(NOW - 1).toISOString() }] }), onCall(), config, NOW);
+    expect([view.proposal, view.card.tone, view.card.rows[0]!.value]).toEqual(["expired", "expired", "expired unconfirmed · nothing changed"]);
+  });
+});
+
+describe("after the rollback", () => {
+  const applied = entry("rollback_applied", { appliedMs: 558, terminatedPids: [218], targetRelease: "v2.14.1-good" });
+
+  test("while verifying, the hero counts real probe requests and turns amber", () => {
+    const feed = onCall();
+    applyEvent(feed, { type: "probe_window", incidentId: "INC-409", kind: "verify", at: NOW, window: probeWindow(1, 0, 91.3) });
+    applyEvent(feed, { type: "probe_progress", incidentId: "INC-409", kind: "verify", at: NOW, progress: { index: 2, requests: 45, errors: 0 } });
+    const view = deriveView(snapshotAt("verifying", { timeline: [applied], actuations: 1, proposals: [{ ...pending, status: "consumed" }], liveRelease: { release: "v2.14.1-good", since: "" } }), feed, config, NOW);
+    expect(view.hero).toMatchObject({ big: "0.0", title: "Rolled back, verifying from outside", failed: "0/195", p99: "91.3 ms", severity: "SEV2 · Verifying" });
+    expect(view.windows.map((w) => w.state)).toEqual(["clean", "measuring", "waiting"]);
+    expect(view.card.rows.map((r) => r.value)).toEqual(["accepted once · applied 558 ms after #", "exactly 1 · PID 218 terminated"]);
+    expect([view.applied, view.verified, view.stageIndex]).toEqual([true, false, 5]);
+  });
+
+  test("a window that misses the bar keeps the incident unverified and says how to probe again", () => {
+    const verify = { id: "v", kind: "verify" as const, expectedRelease: "v2.14.1-good", thresholds: config.probe.thresholds, windows: [probeWindow(1, 0, 90), probeWindow(2, 0, 196, false), probeWindow(3, 0, 93)], passed: false, summary: "", startedAt: "", endedAt: "" };
+    const base = snapshotAt("verify_failed", { timeline: [applied], actuations: 1 });
+    const view = deriveView({ ...base, receipts: [...base.receipts, { kind: "verify", receipt: verify }] }, onCall(), config, NOW);
+    expect([view.verified, view.verifyFailed, view.canRestage]).toEqual([false, true, false]);
+    expect(view.hero.title).toBe("Rolled back, not verified yet");
+    expect(view.hero.sub).toBe("1 probe window missed the bar (p99 196 ms ≥ 150 ms). Say “verify” on the call to probe again.");
+    expect(view.windows.map((w) => w.state)).toEqual(["clean", "failed", "clean"]);
+  });
+
+  test("handoff goes from briefing-ready to briefed, and the next caller is the secondary responder", () => {
+    const ready = deriveView(snapshotAt("resolved", { timeline: [applied, entry("handoff_prepared")], actuations: 1 }), emptyFeed(), config, NOW);
+    expect([ready.handoff, ready.nextRole, ready.stageIndex]).toEqual([1, "secondary-responder", 6]);
+    const briefed = deriveView(snapshotAt("handed_off", { timeline: [applied, entry("handoff_prepared")], actuations: 1 }), emptyFeed(), config, NOW);
+    expect([briefed.handoff, briefed.stageIndex, briefed.canRestage]).toEqual([2, 7, true]);
+  });
+});
