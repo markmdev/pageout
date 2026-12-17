@@ -1,0 +1,123 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { startStack, codeFrom, freshDatabase, wrongCode, type Stack } from "./harness.ts";
+import { BAD_RELEASE, GOOD_RELEASE } from "../src/checkout/releases.ts";
+import type { Receipt } from "../src/bridge/receipt.ts";
+import type { MockRelayClient } from "../src/mock-relay/client.ts";
+import type { Dial } from "../src/mock-relay/twilio-sim.ts";
+
+let stack: Stack;
+let dial: Dial;
+let primary: MockRelayClient;
+let code = "";
+
+const post = (path: string, body: unknown = {}) => fetch(`${stack.bridgeUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const json = async <T>(res: Response) => (await res.json()) as T;
+
+before(async () => {
+  await freshDatabase();
+  stack = await startStack({ tokenDelayMs: 4, trafficRps: 20 });
+});
+
+after(async () => {
+  await stack.stop();
+});
+
+test("staging the fault deploys the bad release and opens the incident through the signed alert intake", async () => {
+  const staged = await post("/api/sandbox/restage");
+  assert.equal(staged.status, 201);
+  assert.deepEqual(await json(staged), { incidentId: "INC-409" });
+  const version = await json<{ release: string }>(await fetch(`${stack.checkoutUrl}/version`));
+  assert.equal(version.release, BAD_RELEASE);
+  const kinds = (await stack.bridge.ledger.timeline("INC-409")).map((t) => t.kind);
+  assert.deepEqual(kinds.slice(0, 2).sort(), ["alert_ingested", "fault_staged"]);
+  const again = await post("/api/sandbox/restage");
+  assert.equal(again.status, 409);
+  assert.deepEqual(await json(again), { error: "incident_in_progress" });
+  await stack.bridge.settle();
+});
+
+test("storefront traffic is served as real per-request samples, resumable by sequence number", async () => {
+  const first = await json<{ stats: { rps: number }; samples: { seq: number; sentAt: number; ok: boolean; ms: number }[] }>(await fetch(`${stack.bridgeUrl}/api/traffic?after=0`));
+  assert.equal(first.stats.rps, 20);
+  assert.ok(first.samples.length > 20, `only ${first.samples.length} samples`);
+  assert.ok(first.samples.some((s) => !s.ok), "the bad release produced failed checkouts");
+  const last = first.samples.at(-1)!.seq;
+  const next = await json<{ samples: { seq: number }[] }>(await fetch(`${stack.bridgeUrl}/api/traffic?after=${last}`));
+  assert.ok(next.samples.every((s) => s.seq > last));
+});
+
+test("the receipt for a walked incident carries real probe sequences, timings, refusals and reservations, and no CallSid or code", async () => {
+  dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  primary = await stack.sim.openRelay(dial);
+  await primary.waitForText("I propose rolling checkout back");
+  primary.interrupt();
+  let mark = primary.received.length;
+  primary.prompt("Hold on, check the Postgres locks before rolling back");
+  await primary.waitForText("Say roll back for a keypad code.", 10_000, mark);
+  mark = primary.received.length;
+  primary.prompt("ok roll back");
+  await primary.waitForText("Saying it won't count.", 10_000, mark);
+  await primary.waitForReplyEnd(mark);
+  code = codeFrom(primary.texts(mark));
+  mark = primary.received.length;
+  primary.dtmf(wrongCode(code) + "#");
+  await primary.waitForText("That code doesn't match", 5_000, mark);
+  await post("/api/incidents/INC-409/approve");
+  mark = primary.received.length;
+  primary.dtmf(code + "#");
+  await primary.waitForText("Say hand off and I'll brief the next responder.", 30_000, mark);
+  await stack.bridge.relay.bySid(dial.callSid)!.idle();
+
+  const res = await fetch(`${stack.bridgeUrl}/api/receipts`);
+  const body = await res.text();
+  assert.equal(res.status, 200, `${body} ${stack.logs.slice(-3).join(" | ")}`);
+  const receipt = (JSON.parse(body) as { live: Receipt }).live;
+  assert.equal(receipt.transport, "local");
+  assert.equal(receipt.incident.stage, "resolved");
+  const base = receipt.baseline!.windows[0]!;
+  assert.equal(base.sequence.length, base.requests);
+  assert.equal([...base.sequence].filter((c) => c === "1").length, base.errors);
+  assert.equal(base.releaseBefore, BAD_RELEASE);
+  assert.equal(receipt.verify!.windows.length, 3);
+  for (const w of receipt.verify!.windows) assert.deepEqual([w.sequence, w.releaseAfter], ["0".repeat(w.requests), GOOD_RELEASE]);
+  assert.equal(receipt.rollback!.actuations, 1);
+  assert.ok(receipt.rollback!.keypadToAppliedMs! > 0 && receipt.rollback!.keypadToAppliedMs! < 5000);
+  assert.ok(receipt.rollback!.keypadToVerifiedMs! >= 6000);
+  assert.deepEqual(receipt.refusals.map((r) => `${r.channel}:${r.reason}`), ["relay_dtmf:wrong_code", "http_ui:POST /approve from the web UI"]);
+  assert.equal(receipt.acceptedConfirmations, 1);
+  assert.equal(receipt.voice.interrupts.length, 1);
+  assert.equal(receipt.voice.interrupts[0]!.activeReply, true);
+  assert.deepEqual(receipt.voice.turns.map((t) => t.intent), ["check_locks", "rollback"]);
+  assert.ok(receipt.voice.turns.every((t) => t.firstTokenMs >= 0 && t.firstTokenMs < 2000));
+  assert.equal(receipt.calls.length, 1);
+  assert.deepEqual([receipt.calls[0]!.route, receipt.calls[0]!.pool, receipt.calls[0]!.reservedMicros], ["pstn", "judge", 542_500]);
+  assert.ok(!body.includes(dial.callSid), "no full CallSid in the receipt");
+  assert.ok(!body.includes(code.split("").join(", ")) && !body.includes(code.split("").join(" ")), "no keypad code in the receipt");
+});
+
+test("restaging waits for the call to end, then opens a fresh incident with its own baseline and a clean event replay", async () => {
+  const busy = await post("/api/sandbox/restage");
+  assert.deepEqual([busy.status, await json(busy)], [409, { error: "call_in_progress" }]);
+  primary.prompt("that's all, hand off");
+  const end = await primary.waitForEnd();
+  await stack.sim.connectAction(dial.callSid, primary.setup.sessionId, "ended", end.handoffData);
+  await primary.close();
+  const staged = await post("/api/sandbox/restage");
+  assert.deepEqual([staged.status, await json(staged)], [201, { incidentId: "INC-410" }]);
+  assert.equal((await json<{ release: string }>(await fetch(`${stack.checkoutUrl}/version`))).release, BAD_RELEASE);
+  assert.deepEqual(stack.bridge.bus.replay()[0], { ...stack.bridge.bus.replay()[0], type: "incident_opened", incidentId: "INC-410" });
+  await stack.bridge.settle();
+  const snapshot = (await stack.bridge.snapshot()) as { incident: { id: string; stage: string }; receipts: { kind: string }[]; actuations: number };
+  assert.deepEqual([snapshot.incident.id, snapshot.incident.stage, snapshot.actuations], ["INC-410", "ingested", 0]);
+  assert.deepEqual(snapshot.receipts.map((r) => r.kind), ["baseline"]);
+  const fresh = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const next = await stack.sim.openRelay(fresh);
+  await next.waitForText("tell me what to check first.");
+  const mark = next.received.length;
+  next.dtmf(code + "#");
+  await next.waitForText("Nothing is waiting for a code", 5_000, mark);
+  assert.equal(await stack.bridge.actuator.count("INC-410"), 0);
+  await next.close();
+  await stack.sim.connectAction(fresh.callSid, next.setup.sessionId, "completed");
+});

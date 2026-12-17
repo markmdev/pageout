@@ -1,0 +1,181 @@
+import { mkdtempSync } from "node:fs";
+import type { Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { close, listen } from "../src/shared/http.ts";
+import { resetDatabase } from "../src/db/reset.ts";
+import { createCheckoutService, type CheckoutService } from "../src/checkout/service.ts";
+import { createProbeService } from "../src/probe/service.ts";
+import type { Thresholds } from "../src/probe/runs.ts";
+import { createBridge, type Bridge, type BridgeConfig } from "../src/bridge/app.ts";
+import { bridgeConfigFromEnv, localSandboxCredentials } from "../src/bridge/config.ts";
+import { TwilioSim } from "../src/mock-relay/twilio-sim.ts";
+import { signAlert, checkoutAlert } from "../src/bridge/alerts.ts";
+import { BAD_RELEASE, RECONCILER_APP_NAME } from "../src/checkout/releases.ts";
+import { requireEnv } from "../src/shared/env.ts";
+import { createTrafficServer, StorefrontTraffic } from "../src/traffic/generator.ts";
+
+export type Stack = {
+  checkout: CheckoutService;
+  checkoutUrl: string;
+  bridge: Bridge;
+  bridgeUrl: string;
+  sim: TwilioSim;
+  config: BridgeConfig;
+  probeThresholds: Thresholds;
+  logs: string[];
+  injectFault(): Promise<void>;
+  fireAlert(): Promise<{ status: number; body: { incidentId: string; created: boolean } }>;
+  stop(): Promise<void>;
+};
+
+export type StackOptions = Partial<Pick<BridgeConfig, "maxCallSeconds" | "softCutoffMs" | "proposalTtlMs" | "tokenDelayMs" | "watchdogGraceSeconds" | "pools" | "tokenTtlSeconds">> & {
+  transport?: BridgeConfig["transport"];
+  probeWindowMs?: number;
+  probeRps?: number;
+  trafficRps?: number;
+};
+
+export const PUBLIC_BASE_URL = "https://pageout.example";
+
+let databaseReady = false;
+
+export async function freshDatabase(): Promise<void> {
+  await resetDatabase(requireEnv("DATABASE_ADMIN_URL"), {
+    checkout: decodeURIComponent(new URL(requireEnv("CHECKOUT_DATABASE_URL")).password),
+    bridge: decodeURIComponent(new URL(requireEnv("BRIDGE_DATABASE_URL")).password),
+  });
+  databaseReady = true;
+}
+
+export async function startStack(options: StackOptions = {}): Promise<Stack> {
+  if (!databaseReady) await freshDatabase();
+  const logs: string[] = [];
+  const log = (line: string) => logs.push(line);
+  const servers: Server[] = [];
+  const checkout = createCheckoutService({ databaseUrl: requireEnv("CHECKOUT_DATABASE_URL"), adminSecret: requireEnv("CHECKOUT_ADMIN_SECRET"), log });
+  await checkout.ready;
+  const checkoutUrl = `http://127.0.0.1:${await listen(checkout.server, 0)}`;
+  servers.push(checkout.server);
+  // WHY: these tests prove the incident logic, not host speed. The p99 bar is unit-tested on its own; here it is set where a loaded host cannot fail a healthy window.
+  const probeThresholds: Thresholds = { maxErrorRate: 0.01, maxP99Ms: 5000, minRequestsPerWindow: 100 };
+  const probe = createProbeService({ checkoutUrl, windowMs: options.probeWindowMs ?? 2000, rps: options.probeRps ?? 60, thresholds: probeThresholds, log });
+  const probeUrl = `http://127.0.0.1:${await listen(probe.server, 0)}`;
+  servers.push(probe.server);
+  const traffic = new StorefrontTraffic(checkoutUrl, options.trafficRps ?? 5);
+  const trafficServer = createTrafficServer(traffic);
+  const trafficUrl = `http://127.0.0.1:${await listen(trafficServer, 0)}`;
+  servers.push(trafficServer);
+  if (options.trafficRps !== 0) traffic.start();
+  const base = bridgeConfigFromEnv({ ...process.env, CHECKOUT_URL: checkoutUrl, PROBE_URL: probeUrl, TRAFFIC_URL: trafficUrl });
+  const config: BridgeConfig = {
+    ...base,
+    transport: options.transport ?? { kind: "local" },
+    twilio: localSandboxCredentials(PUBLIC_BASE_URL),
+    tokenDelayMs: options.tokenDelayMs ?? 8,
+    proposalTtlMs: options.proposalTtlMs ?? 60_000,
+    maxCallSeconds: options.maxCallSeconds ?? 240,
+    softCutoffMs: options.softCutoffMs ?? 15_000,
+    watchdogGraceSeconds: options.watchdogGraceSeconds ?? 5,
+    tokenTtlSeconds: options.tokenTtlSeconds ?? 120,
+    pools: options.pools ?? base.pools,
+    receiptsDir: mkdtempSync(join(tmpdir(), "pageout-receipts-")),
+    log,
+  };
+  const bridge = await createBridge(config);
+  const bridgeUrl = `http://127.0.0.1:${await listen(bridge.server, 0)}`;
+  bridge.bindLocalUrl(bridgeUrl);
+  servers.push(bridge.server);
+
+  return {
+    checkout,
+    checkoutUrl,
+    bridge,
+    bridgeUrl,
+    sim:
+      bridge.local?.sim ??
+      new TwilioSim({ bridgeLocalUrl: bridgeUrl, publicBaseUrl: PUBLIC_BASE_URL, authToken: config.twilio.authToken, accountSid: config.twilio.accountSid, apiKeySid: config.twilio.apiKeySid, apiKeySecret: config.twilio.apiKeySecret }),
+    config,
+    probeThresholds,
+    logs,
+    async injectFault() {
+      const res = await fetch(`${checkoutUrl}/admin/release`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-admin-secret": requireEnv("CHECKOUT_ADMIN_SECRET") },
+        body: JSON.stringify({ release: BAD_RELEASE, idempotencyKey: `fault-${Date.now()}` }),
+      });
+      if (!res.ok) throw new Error(`fault injection answered ${res.status}`);
+    },
+    async fireAlert() {
+      const body = JSON.stringify(checkoutAlert(BAD_RELEASE));
+      const res = await fetch(`${bridgeUrl}/api/alerts/ingest`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-pageout-signature": signAlert(config.alertSecret, body, Math.floor(Date.now() / 1000)) },
+        body,
+      });
+      return { status: res.status, body: (await res.json()) as { incidentId: string; created: boolean } };
+    },
+    async stop() {
+      await traffic.stop();
+      await bridge.stop();
+      await checkout.stop();
+      for (const s of servers.reverse()) await close(s);
+    },
+  };
+}
+
+export function codeFrom(text: string): string {
+  const match = /key ((?:\d, )+\d), then pound/.exec(text);
+  if (!match) throw new Error(`no keypad code in: ${text}`);
+  return match[1]!.replaceAll(", ", "");
+}
+
+export function wrongCode(code: string): string {
+  return code
+    .split("")
+    .map((d) => String((Number(d) + 1) % 10))
+    .join("");
+}
+
+export async function waitUntil(deadline: Date): Promise<void> {
+  const { setTimeout: timer } = await import("node:timers/promises");
+  while (Date.now() <= deadline.getTime()) await timer(Math.max(1, deadline.getTime() - Date.now() + 1));
+}
+
+export type IncidentState = { stage: string; proposals: string[]; actuations: number; release: string };
+
+export async function incidentState(stack: Stack, incidentId = "INC-409"): Promise<IncidentState> {
+  const [incident, proposals, actuations, version] = await Promise.all([
+    stack.bridge.ledger.incident(incidentId),
+    stack.bridge.keypad.proposals(incidentId),
+    stack.bridge.actuator.count(incidentId),
+    fetch(`${stack.checkoutUrl}/version`).then((r) => r.json() as Promise<{ release: string }>),
+  ]);
+  return { stage: incident!.stage, proposals: proposals.map((p) => p.status), actuations, release: version.release };
+}
+
+export function spokenWords(code: string): string {
+  const words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+  return code
+    .split("")
+    .map((d) => words[Number(d)])
+    .join(" ");
+}
+
+export async function waitForReconcilerLock(stack: Stack, timeoutMs = 15_000): Promise<number> {
+  const { setTimeout: timer } = await import("node:timers/promises");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const row = (
+      await stack.bridge.db.query<{ pid: number; held_ms: number }>(
+        `SELECT a.pid, (extract(epoch FROM clock_timestamp() - a.xact_start) * 1000)::int AS held_ms
+         FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
+         WHERE a.application_name = $1 AND l.granted AND l.mode = 'ShareRowExclusiveLock'`,
+        [RECONCILER_APP_NAME],
+      )
+    ).rows[0];
+    if (row && row.held_ms < 1500) return row.pid;
+    await timer(50);
+  }
+  throw new Error("the reconciler never took its lock");
+}
