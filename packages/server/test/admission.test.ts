@@ -1,4 +1,4 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startStack, freshDatabase, waitUntil, type Stack } from "./harness.ts";
 import { reserveMicrosFor } from "../src/bridge/admission.ts";
@@ -7,16 +7,10 @@ import { sid } from "../src/mock-relay/client.ts";
 let stack: Stack;
 const PER_CALL = reserveMicrosFor("pstn", 240);
 
-before(async () => {
-  await freshDatabase();
-  stack = await startStack({ trafficRps: 0, tokenTtlSeconds: 2, transport: { kind: "twilio", phoneNumber: "+15005550100" } });
-  await stack.fireAlert();
-  await stack.bridge.settle();
-});
-
-after(async () => {
-  await stack.stop();
-});
+await freshDatabase();
+stack = await startStack({ trafficRps: 0, tokenTtlSeconds: 2, transport: { kind: "twilio", phoneNumber: "+15005550100" } });
+await stack.fireAlert();
+await stack.bridge.settle();
 
 async function setPools(judge: { cap: number; max: number }, pub: { cap: number; max: number }) {
   await stack.bridge.db.query("UPDATE pageout.admissions SET status = 'ended' WHERE status <> 'ended'");
@@ -30,11 +24,11 @@ async function setPools(judge: { cap: number; max: number }, pub: { cap: number;
 const pool = async (name: string) => (await stack.bridge.admissions.pools()).find((p) => p.pool === name)!;
 const PUBLIC_NUMBER = "+15005550111";
 
-test("a 4-minute PSTN call reserves 5 billed minutes of Voice + Relay plus the model reserve", () => {
+await test("a 4-minute PSTN call reserves 5 billed minutes of Voice + Relay plus the model reserve", () => {
   assert.equal(PER_CALL, 5 * (8_500 + 70_000) + 150_000);
 });
 
-test("12 simultaneous calls against room for exactly 3: three get Relay TwiML, nine get <Reject reason=\"busy\"/> as the first verb", async () => {
+await test("12 simultaneous calls against room for exactly 3: three get Relay TwiML, nine get <Reject reason=\"busy\"/> as the first verb", async () => {
   await setPools({ cap: 3 * PER_CALL + PER_CALL - 1, max: 50 }, { cap: 0, max: 0 });
   const dials = await Promise.all(Array.from({ length: 12 }, () => stack.sim.dialPstn("+15005550199", stack.config.judgeNumbers[0]!)));
   const admitted = dials.filter((d) => !d.rejected);
@@ -48,14 +42,14 @@ test("12 simultaneous calls against room for exactly 3: three get Relay TwiML, n
   assert.equal(judge.active, 3);
 });
 
-test("the concurrency bound holds under a burst even with budget to spare", async () => {
+await test("the concurrency bound holds under a burst even with budget to spare", async () => {
   await setPools({ cap: 0, max: 0 }, { cap: 100 * PER_CALL, max: 2 });
   const dials = await Promise.all(Array.from({ length: 8 }, () => stack.sim.dialPstn("+15005550199", PUBLIC_NUMBER)));
   assert.equal(dials.filter((d) => !d.rejected).length, 2);
   assert.equal((await pool("public")).active, 2);
 });
 
-test("an exhausted public pool never touches judge capacity", async () => {
+await test("an exhausted public pool never touches judge capacity", async () => {
   await setPools({ cap: 2 * PER_CALL, max: 2 }, { cap: PER_CALL, max: 5 });
   assert.equal((await stack.sim.dialPstn("+15005550199", PUBLIC_NUMBER)).rejected, false);
   assert.equal((await stack.sim.dialPstn("+15005550199", PUBLIC_NUMBER)).rejected, true);
@@ -63,7 +57,7 @@ test("an exhausted public pool never touches judge capacity", async () => {
   assert.equal((await pool("judge")).reservedMicros, PER_CALL);
 });
 
-test("Twilio retrying the same CallSid is deduped: one reservation, same answer", async () => {
+await test("Twilio retrying the same CallSid is deduped: one reservation, same answer", async () => {
   await setPools({ cap: 10 * PER_CALL, max: 5 }, { cap: 0, max: 0 });
   const callSid = sid("CA");
   const [a, b] = await Promise.all([
@@ -74,7 +68,7 @@ test("Twilio retrying the same CallSid is deduped: one reservation, same answer"
   assert.equal((await pool("judge")).reservedMicros, PER_CALL);
 });
 
-test("webhooks with a tampered or missing signature are refused before any reservation", async () => {
+await test("webhooks with a tampered or missing signature are refused before any reservation", async () => {
   await setPools({ cap: 10 * PER_CALL, max: 5 }, { cap: 0, max: 0 });
   const params = { CallSid: sid("CA"), AccountSid: stack.config.twilio.accountSid, From: "+15005550199", To: stack.config.judgeNumbers[0]! };
   const good = await stack.sim.webhook("/twilio/voice", params);
@@ -88,7 +82,7 @@ test("webhooks with a tampered or missing signature are refused before any reser
   assert.equal((await pool("judge")).active, 1);
 });
 
-test("Voice SDK: the token is minted only after a reservation, binds to exactly one CallSid, and expires unused", async () => {
+await test("Voice SDK: the token is minted only after a reservation, binds to exactly one CallSid, and expires unused", async () => {
   await setPools({ cap: 0, max: 0 }, { cap: 3 * reserveMicrosFor("voice_sdk", 240), max: 2 });
   const res = await fetch(`${stack.bridgeUrl}/api/voice-token`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "primary-oncall" }) });
   assert.equal(res.status, 200);
@@ -119,3 +113,5 @@ test("Voice SDK: the token is minted only after a reservation, binds to exactly 
   assert.equal((await pool("public")).active, 1);
   assert.equal((await stack.sim.dialSdk(unused.identity)).rejected, true);
 });
+
+await stack.stop();

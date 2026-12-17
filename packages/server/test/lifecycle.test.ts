@@ -1,4 +1,4 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startStack, codeFrom, freshDatabase, waitForReconcilerLock, type Stack } from "./harness.ts";
 import { BAD_RELEASE, GOOD_RELEASE, RECONCILER_APP_NAME } from "../src/checkout/releases.ts";
@@ -6,17 +6,11 @@ import type { RunReceipt } from "../src/probe/runs.ts";
 
 let stack: Stack;
 
-before(async () => {
-  await freshDatabase();
-  stack = await startStack();
-  await stack.injectFault();
-});
+await freshDatabase();
+stack = await startStack();
+await stack.injectFault();
 
-after(async () => {
-  await stack.stop();
-});
-
-test("full incident: signed alert -> interrupt -> real pg_locks -> keypad rollback -> 3 clean probe windows -> cross-call handoff", async () => {
+await test("full incident: signed alert -> interrupt -> real pg_locks -> keypad rollback -> 3 clean probe windows -> cross-call handoff", async () => {
   const alert = await stack.fireAlert();
   assert.equal(alert.status, 201);
   assert.equal(alert.body.incidentId, "INC-409");
@@ -111,3 +105,5 @@ test("full incident: signed alert -> interrupt -> real pg_locks -> keypad rollba
   assert.ok(snap.briefing.decision!.terminatedPids.includes(blockerPid));
   await secondary.close();
 });
+
+await stack.stop();

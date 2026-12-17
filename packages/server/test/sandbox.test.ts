@@ -1,4 +1,4 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startStack, codeFrom, freshDatabase, wrongCode, type Stack } from "./harness.ts";
 import { BAD_RELEASE, GOOD_RELEASE } from "../src/checkout/releases.ts";
@@ -14,16 +14,10 @@ let code = "";
 const post = (path: string, body: unknown = {}) => fetch(`${stack.bridgeUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const json = async <T>(res: Response) => (await res.json()) as T;
 
-before(async () => {
-  await freshDatabase();
-  stack = await startStack({ tokenDelayMs: 4, trafficRps: 20 });
-});
+await freshDatabase();
+stack = await startStack({ tokenDelayMs: 4, trafficRps: 20 });
 
-after(async () => {
-  await stack.stop();
-});
-
-test("staging the fault deploys the bad release and opens the incident through the signed alert intake", async () => {
+await test("staging the fault deploys the bad release and opens the incident through the signed alert intake", async () => {
   const staged = await post("/api/sandbox/restage");
   assert.equal(staged.status, 201);
   assert.deepEqual(await json(staged), { incidentId: "INC-409" });
@@ -37,7 +31,7 @@ test("staging the fault deploys the bad release and opens the incident through t
   await stack.bridge.settle();
 });
 
-test("storefront traffic is served as real per-request samples, resumable by sequence number", async () => {
+await test("storefront traffic is served as real per-request samples, resumable by sequence number", async () => {
   const first = await json<{ stats: { rps: number }; samples: { seq: number; sentAt: number; ok: boolean; ms: number }[] }>(await fetch(`${stack.bridgeUrl}/api/traffic?after=0`));
   assert.equal(first.stats.rps, 20);
   assert.ok(first.samples.length > 20, `only ${first.samples.length} samples`);
@@ -47,7 +41,7 @@ test("storefront traffic is served as real per-request samples, resumable by seq
   assert.ok(next.samples.every((s) => s.seq > last));
 });
 
-test("the receipt for a walked incident carries real probe sequences, timings, refusals and reservations, and no CallSid or code", async () => {
+await test("the receipt for a walked incident carries real probe sequences, timings, refusals and reservations, and no CallSid or code", async () => {
   dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
   primary = await stack.sim.openRelay(dial);
   await primary.waitForText("I propose rolling checkout back");
@@ -83,7 +77,8 @@ test("the receipt for a walked incident carries real probe sequences, timings, r
   for (const w of receipt.verify!.windows) assert.deepEqual([w.sequence, w.releaseAfter], ["0".repeat(w.requests), GOOD_RELEASE]);
   assert.equal(receipt.rollback!.actuations, 1);
   assert.ok(receipt.rollback!.keypadToAppliedMs! > 0 && receipt.rollback!.keypadToAppliedMs! < 5000);
-  assert.ok(receipt.rollback!.keypadToVerifiedMs! >= 6000);
+  const probedMs = receipt.verify!.windows.reduce((total, w) => total + w.durationMs, 0);
+  assert.ok(receipt.rollback!.keypadToVerifiedMs! >= probedMs - receipt.verify!.windows.length, "keypad to verified spans all three probe windows, to the rounded millisecond");
   assert.deepEqual(receipt.refusals.map((r) => `${r.channel}:${r.reason}`), ["relay_dtmf:wrong_code", "http_ui:POST /approve from the web UI"]);
   assert.equal(receipt.acceptedConfirmations, 1);
   assert.equal(receipt.voice.interrupts.length, 1);
@@ -96,7 +91,7 @@ test("the receipt for a walked incident carries real probe sequences, timings, r
   assert.ok(!body.includes(code.split("").join(", ")) && !body.includes(code.split("").join(" ")), "no keypad code in the receipt");
 });
 
-test("restaging waits for the call to end, then opens a fresh incident with its own baseline and a clean event replay", async () => {
+await test("restaging waits for the call to end, then opens a fresh incident with its own baseline and a clean event replay", async () => {
   const busy = await post("/api/sandbox/restage");
   assert.deepEqual([busy.status, await json(busy)], [409, { error: "call_in_progress" }]);
   primary.prompt("that's all, hand off");
@@ -121,3 +116,5 @@ test("restaging waits for the call to end, then opens a fresh incident with its 
   await next.close();
   await stack.sim.connectAction(fresh.callSid, next.setup.sessionId, "completed");
 });
+
+await stack.stop();

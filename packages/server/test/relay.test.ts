@@ -1,4 +1,4 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import WebSocket from "ws";
 import { startStack, freshDatabase, waitUntil, type Stack } from "./harness.ts";
@@ -9,17 +9,11 @@ import type { BusEvent } from "../src/bridge/bus.ts";
 let stack: Stack;
 const events: BusEvent[] = [];
 
-before(async () => {
-  await freshDatabase();
-  stack = await startStack({ maxCallSeconds: 6, softCutoffMs: 2500, watchdogGraceSeconds: 1, tokenDelayMs: 20, trafficRps: 0 });
-  stack.bridge.bus.subscribe((e) => events.push(e));
-  await stack.fireAlert();
-  await stack.bridge.settle();
-});
-
-after(async () => {
-  await stack.stop();
-});
+await freshDatabase();
+stack = await startStack({ maxCallSeconds: 6, softCutoffMs: 2500, watchdogGraceSeconds: 1, tokenDelayMs: 20, trafficRps: 0 });
+stack.bridge.bus.subscribe((e) => events.push(e));
+await stack.fireAlert();
+await stack.bridge.settle();
 
 function busEvent(match: (e: BusEvent) => boolean, timeoutMs = 3000): Promise<BusEvent> {
   return new Promise((resolve, reject) => {
@@ -43,7 +37,7 @@ async function primaryCall() {
   return { dial, client: await stack.sim.openRelay(dial) };
 }
 
-test("the WebSocket upgrade needs a valid X-Twilio-Signature over the public wss URL", async () => {
+await test("the WebSocket upgrade needs a valid X-Twilio-Signature over the public wss URL", async () => {
   await assert.rejects(MockRelayClient.connect({ ...relayUrls(), signature: "bm90LXZhbGlk" }), /answered 403/);
   await assert.rejects(MockRelayClient.connect({ ...relayUrls(), signature: signTwilioRequest("wrong-token", "wss://pageout.example/relay", {}) }), /answered 403/);
   await assert.rejects(
@@ -57,7 +51,7 @@ test("the WebSocket upgrade needs a valid X-Twilio-Signature over the public wss
   assert.equal(stack.bridge.relay.stats.unsignedUpgrades, 3);
 });
 
-test("a setup for a call that was never admitted, or another account, is closed with 1008", async () => {
+await test("a setup for a call that was never admitted, or another account, is closed with 1008", async () => {
   const stranger = await MockRelayClient.connect(relayUrls());
   stranger.sendSetup({ callSid: sid("CA"), accountSid: stack.config.twilio.accountSid, from: "+15005550199", to: "+15005550100" });
   assert.equal(await stranger.waitForClose(), 1008);
@@ -69,7 +63,7 @@ test("a setup for a call that was never admitted, or another account, is closed 
   await stack.sim.connectAction(dial.callSid, "VX-none", "failed");
 });
 
-test("torn, malformed, early and unknown frames are ignored without touching state; partial prompts never trigger a turn", async () => {
+await test("torn, malformed, early and unknown frames are ignored without touching state; partial prompts never trigger a turn", async () => {
   const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
   const client = await MockRelayClient.connect(relayUrls());
   const before = { ...stack.bridge.relay.stats };
@@ -95,7 +89,7 @@ test("torn, malformed, early and unknown frames are ignored without touching sta
   await stack.sim.connectAction(dial.callSid, client.setup.sessionId, "completed");
 });
 
-test("interrupt stops token streaming at once: no stale tokens, no side effects, next turn starts clean", async () => {
+await test("interrupt stops token streaming at once: no stale tokens, no side effects, next turn starts clean", async () => {
   const { dial, client } = await primaryCall();
   await client.waitForText("checkouts fail");
   const noted = busEvent((e) => e.type === "relay_note" && e.note === "interrupt_cancelled_reply" && e.callSid === dial.callSid);
@@ -121,7 +115,7 @@ test("interrupt stops token streaming at once: no stale tokens, no side effects,
   await stack.sim.connectAction(dial.callSid, client.setup.sessionId, "completed");
 });
 
-test("keypad digits during active speech cut the speech and are still delivered in order", async () => {
+await test("keypad digits during active speech cut the speech and are still delivered in order", async () => {
   const { dial, client } = await primaryCall();
   await client.waitForText("Checkout is returning");
   const mark = client.received.length;
@@ -132,7 +126,7 @@ test("keypad digits during active speech cut the speech and are still delivered 
   await stack.sim.connectAction(dial.callSid, client.setup.sessionId, "completed");
 });
 
-test("the app ends the call before the cap: end + handoffData, then <Connect action> answers <Hangup/>", async () => {
+await test("the app ends the call before the cap: end + handoffData, then <Connect action> answers <Hangup/>", async () => {
   const { dial, client } = await primaryCall();
   const end = await client.waitForEnd(10_000);
   assert.deepEqual(JSON.parse(end.handoffData!), { reason: "time_limit", incidentId: "INC-409" });
@@ -147,7 +141,7 @@ test("the app ends the call before the cap: end + handoffData, then <Connect act
   await client.close();
 });
 
-test("if the socket dies, the watchdog completes the original CallSid over the Calls REST API", async () => {
+await test("if the socket dies, the watchdog completes the original CallSid over the Calls REST API", async () => {
   const { dial, client } = await primaryCall();
   await client.waitForText("Checkout is returning");
   await client.drop();
@@ -161,7 +155,7 @@ test("if the socket dies, the watchdog completes the original CallSid over the C
   assert.equal((await stack.bridge.watchdog.sweep()).completed.length, 0);
 });
 
-test("a War Room that opens or reloads mid-call gets the call's transcript so far", async () => {
+await test("a War Room that opens or reloads mid-call gets the call's transcript so far", async () => {
   const { dial, client } = await primaryCall();
   await client.waitForReplyEnd(0);
   const res = await fetch(`${stack.bridgeUrl}/api/events`);
@@ -185,3 +179,5 @@ test("a War Room that opens or reloads mid-call gets the call's transcript so fa
   assert.ok(!JSON.stringify(replayed).includes(dial.from), "viewers never receive the caller's number");
   await client.close();
 });
+
+await stack.stop();

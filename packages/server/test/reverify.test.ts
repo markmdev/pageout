@@ -1,23 +1,17 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startStack, codeFrom, freshDatabase, incidentState, type Stack } from "./harness.ts";
 import { GOOD_RELEASE } from "../src/checkout/releases.ts";
 
 let stack: Stack;
 
-before(async () => {
-  await freshDatabase();
-  stack = await startStack({ tokenDelayMs: 2 });
-  await stack.injectFault();
-  await stack.fireAlert();
-  await stack.bridge.settle();
-});
+await freshDatabase();
+stack = await startStack({ tokenDelayMs: 2 });
+await stack.injectFault();
+await stack.fireAlert();
+await stack.bridge.settle();
 
-after(async () => {
-  await stack.stop();
-});
-
-test("a failed verification is not a dead end: saying verify probes again without a second actuation, and a clean run resolves", async () => {
+await test("a failed verification is not a dead end: saying verify probes again without a second actuation, and a clean run resolves", async () => {
   const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
   const primary = await stack.sim.openRelay(dial);
   await primary.waitForText("tell me what to check first.");
@@ -50,3 +44,5 @@ test("a failed verification is not a dead end: saying verify probes again withou
   assert.deepEqual(verifies.map((r) => r.passed), [false, true]);
   await primary.close();
 });
+
+await stack.stop();

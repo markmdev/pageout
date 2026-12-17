@@ -1,4 +1,4 @@
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { startStack, codeFrom, freshDatabase, type Stack } from "./harness.ts";
 import { voiceFromEnv } from "../src/bridge/config.ts";
@@ -18,19 +18,13 @@ const TWILIO_ENV = {
 let stack: Stack;
 const events: BusEvent[] = [];
 
-before(async () => {
-  await freshDatabase();
-  stack = await startStack({ transport: { kind: "twilio", phoneNumber: "+15005550006" }, trafficRps: 0, tokenDelayMs: 4 });
-  stack.bridge.bus.subscribe((e) => events.push(e));
-  await stack.fireAlert();
-  await stack.bridge.settle();
-});
+await freshDatabase();
+stack = await startStack({ transport: { kind: "twilio", phoneNumber: "+15005550006" }, trafficRps: 0, tokenDelayMs: 4 });
+stack.bridge.bus.subscribe((e) => events.push(e));
+await stack.fireAlert();
+await stack.bridge.settle();
 
-after(async () => {
-  await stack.stop();
-});
-
-test("no Twilio credentials means the local sandbox with throwaway credentials; a full set means Twilio; half a set refuses to start", () => {
+await test("no Twilio credentials means the local sandbox with throwaway credentials; a full set means Twilio; half a set refuses to start", () => {
   const local = voiceFromEnv({});
   assert.equal(local.transport.kind, "local");
   assert.notEqual(local.twilio.authToken, voiceFromEnv({}).twilio.authToken);
@@ -42,7 +36,7 @@ test("no Twilio credentials means the local sandbox with throwaway credentials; 
   assert.throws(() => voiceFromEnv({ ...TWILIO_ENV, TWILIO_API_KEY_SECRET: "", TWILIO_PHONE_NUMBER: undefined }), /half configured\. Set TWILIO_API_KEY_SECRET, TWILIO_PHONE_NUMBER/);
 });
 
-test("on Twilio transport the page is told the real line and the local call simulator does not exist", async () => {
+await test("on Twilio transport the page is told the real line and the local call simulator does not exist", async () => {
   const config = (await (await fetch(`${stack.bridgeUrl}/api/config`)).json()) as { transport: string; phoneNumber: string | null; probe: { rps: number } };
   assert.equal(config.transport, "twilio");
   assert.equal(config.phoneNumber, "+15005550006");
@@ -56,7 +50,7 @@ test("on Twilio transport the page is told the real line and the local call simu
   assert.match(issued.identity, /^pageout:primary-oncall:[0-9a-f-]{36}$/);
 });
 
-test("on Twilio transport the caller hears the keypad code but the companion page only ever receives bullets", async () => {
+await test("on Twilio transport the caller hears the keypad code but the companion page only ever receives bullets", async () => {
   const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
   const primary = await stack.sim.openRelay(dial);
   await primary.waitForText("tell me what to check first.");
@@ -78,10 +72,12 @@ test("on Twilio transport the caller hears the keypad code but the companion pag
   await stack.sim.connectAction(dial.callSid, primary.setup.sessionId, "completed");
 });
 
-test("viewers get a redacted CallSid and a setup frame stripped of phone numbers", () => {
+await test("viewers get a redacted CallSid and a setup frame stripped of phone numbers", () => {
   const callSid = `CA${"ab12".repeat(8)}`;
   const setup = eventForViewers({ type: "frame", direction: "in", callSid, role: "primary-oncall", at: 1, frame: { type: "setup", callSid, sessionId: "VX1", from: "+15005550101", to: "+15005550100", callType: "PSTN", connectionType: "initial", customParameters: { role: "primary-oncall" } } });
   assert.deepEqual(setup, { type: "frame", direction: "in", callSid: "CA…ab12", role: "primary-oncall", at: 1, frame: { type: "setup", callType: "PSTN", connectionType: "initial" } });
   const note = eventForViewers({ type: "relay_note", callSid, at: 2, note: "intent", detail: { intent: "rollback" } });
   assert.equal((note as { callSid: string }).callSid, "CA…ab12");
 });
+
+await stack.stop();

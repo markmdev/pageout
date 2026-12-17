@@ -7,7 +7,7 @@ import { verifyAlertSignature, signAlert } from "../src/bridge/alerts.ts";
 import { judgeWindow } from "../src/probe/runs.ts";
 import { percentile } from "../src/probe/load.ts";
 
-test("typed Relay frames parse, torn and malformed frames are refused with a reason", () => {
+await test("typed Relay frames parse, torn and malformed frames are refused with a reason", () => {
   assert.deepEqual(parseInbound('{"type":"dtmf","digit":"7"}'), { ok: true, message: { type: "dtmf", digit: "7" } });
   assert.deepEqual(parseInbound('{"type":"prompt","voicePrompt":"check the","lang":"en-US","last":false}'), {
     ok: true,
@@ -22,7 +22,7 @@ test("typed Relay frames parse, torn and malformed frames are refused with a rea
   assert.equal(parseInbound('{"type":"info","name":"agentSpeaking","value":{"isSpeaking":true}}').ok, true);
 });
 
-test("intent routing keeps approvals off the speech channel", () => {
+await test("intent routing keeps approvals off the speech channel", () => {
   assert.equal(classify("Hold on, check the Postgres locks before rolling back").kind, "check_locks");
   assert.equal(classify("ok roll back").kind, "rollback");
   assert.equal(classify("don't roll back yet").kind, "unknown");
@@ -36,7 +36,7 @@ test("intent routing keeps approvals off the speech channel", () => {
   assert.equal(spokenDigits("one two"), "12");
 });
 
-test("ConversationRelay TwiML carries the exact attributes and no timeLimit", () => {
+await test("ConversationRelay TwiML carries the exact attributes and no timeLimit", () => {
   const xml = relayTwiml({ actionUrl: "https://h/twilio/connect-action", relayUrl: "wss://h/relay", parameters: { role: "primary-oncall" } });
   assert.match(xml, /^<\?xml version="1.0" encoding="UTF-8"\?><Response><Connect action="https:\/\/h\/twilio\/connect-action"><ConversationRelay url="wss:\/\/h\/relay" /);
   for (const [name, value] of Object.entries(RELAY_ATTRIBUTES)) assert.ok(xml.includes(`${name}="${value}"`), `${name}="${value}"`);
@@ -46,7 +46,7 @@ test("ConversationRelay TwiML carries the exact attributes and no timeLimit", ()
   assert.equal(rejectTwiml(), '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>');
 });
 
-test("X-Twilio-Signature validation accepts the real signature and refuses tampering", () => {
+await test("X-Twilio-Signature validation accepts the real signature and refuses tampering", () => {
   const url = "https://pageout.example/twilio/voice";
   const params = { CallSid: "CA1", From: "+15005550101", To: "+15005550100" };
   const sig = signTwilioRequest("token", url, params);
@@ -57,7 +57,7 @@ test("X-Twilio-Signature validation accepts the real signature and refuses tampe
   assert.equal(validateTwilioSignature("token", undefined, url, params), false);
 });
 
-test("alert HMAC refuses missing, tampered and stale signatures", () => {
+await test("alert HMAC refuses missing, tampered and stale signatures", () => {
   const body = '{"alerts":[]}';
   const now = 1_800_000_000;
   const header = signAlert("s", body, now);
@@ -68,7 +68,7 @@ test("alert HMAC refuses missing, tampered and stale signatures", () => {
   assert.deepEqual(verifyAlertSignature("s", body, "garbage", now), { ok: false, reason: "malformed_signature" });
 });
 
-test("a probe window passes only with the expected release, enough requests, <1% errors and p99 under the bound", () => {
+await test("a probe window passes only with the expected release, enough requests, <1% errors and p99 under the bound", () => {
   const t = { maxErrorRate: 0.01, maxP99Ms: 150, minRequestsPerWindow: 100 };
   const base = { index: 1, startedAt: "", endedAt: "", durationMs: 10000, targetRps: 15, requests: 150, ok: 150, errors: 0, errorRate: 0, statusCounts: {}, p50Ms: 10, p95Ms: 20, p99Ms: 30, maxMs: 40, releaseBefore: "v2.14.1-good", releaseAfter: "v2.14.1-good", sequence: "0".repeat(150) };
   assert.equal(judgeWindow(base, t, "v2.14.1-good").passed, true);
