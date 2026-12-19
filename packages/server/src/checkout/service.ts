@@ -29,9 +29,9 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
   const lockTimeoutMs = options.lockTimeoutMs ?? 800;
   const pool = new pg.Pool({
     connectionString: options.databaseUrl,
-    max: 30,
-    min: 4,
-    idleTimeoutMillis: 120_000,
+    max: 20,
+    min: 10,
+    idleTimeoutMillis: 300_000,
     keepAlive: true,
     application_name: "checkout-service",
   });
@@ -51,7 +51,7 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
     if (!row || !isRelease(row.release)) throw new Error("shop.release_state has no valid checkout-service release");
     state = { release: row.release, changedAt: row.changed_at.toISOString(), idempotencyKey: row.idempotency_key };
     await Promise.all(
-      Array.from({ length: 4 }, async () => {
+      Array.from({ length: 10 }, async () => {
         const client = await pool.connect();
         try {
           await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'; SET statement_timeout = '3000ms'`);
