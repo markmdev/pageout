@@ -15,7 +15,7 @@ const RECEIPTS = new URL("../receipts/", import.meta.url);
 const events: BusEvent[] = [];
 const waiters = new Set<() => void>();
 
-async function listen(): Promise<void> {
+async function listen(): Promise<string> {
   const res = await fetch(`${BRIDGE}/api/events`);
   const decoder = new TextDecoder();
   let buffer = "";
@@ -32,6 +32,9 @@ async function listen(): Promise<void> {
       }
     }
   })();
+  const cookie = res.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("the simulator did not assign a caller session");
+  return cookie;
 }
 
 function waitFor<T>(find: () => T | undefined, timeoutMs: number, what: string): Promise<T> {
@@ -62,7 +65,7 @@ const spoken = (callSid: string, from = 0) =>
     .join("");
 
 async function post(path: string, body: unknown = {}): Promise<{ status: number; json: any }> {
-  const res = await fetch(BRIDGE + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const res = await fetch(BRIDGE + path, { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify(body) });
   return { status: res.status, json: await res.json() };
 }
 
@@ -116,7 +119,7 @@ async function keyWhileLockHeld(callSid: string, digits: string): Promise<void> 
 const config = (await (await fetch(`${BRIDGE}/api/config`)).json()) as { transport: string };
 if (config.transport !== "local") throw new Error("verify drives the local call simulator; clear the TWILIO_* values to run it");
 
-await listen();
+const cookie = await listen();
 console.log("calibrating on", GOOD_RELEASE);
 const calibrationRes = await fetch(`${PROBE}/runs`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "calibration" }) });
 const calibration = (await calibrationRes.text())

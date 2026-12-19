@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { sourcesFor, type Stage } from "./stages.ts";
+import { maskSpeech } from "./relay/speech.ts";
 
 export type Incident = {
   id: string;
@@ -123,6 +124,17 @@ export class Ledger {
 
   async timeline(incidentId: string): Promise<TimelineEntry[]> {
     const rows = (await this.pool.query("SELECT * FROM pageout.timeline WHERE incident_id = $1 ORDER BY id", [incidentId])).rows;
+    // WHY: older incidents stored caller speech both as refusal text and as keys in the saved handoff counts.
+    for (const { kind, detail } of rows) {
+      if (kind === "approval_refused" && typeof detail.detail === "string") detail.detail = maskSpeech(detail.detail);
+      if (kind !== "handoff_briefed" || !detail.briefing?.refusedApprovals) continue;
+      const counts: Record<string, number> = {};
+      for (const [reason, count] of Object.entries<number>(detail.briefing.refusedApprovals)) {
+        const label = maskSpeech(reason);
+        counts[label] = (counts[label] ?? 0) + count;
+      }
+      detail.briefing.refusedApprovals = counts;
+    }
     return rows.map((r) => ({ id: Number(r.id), at: r.at.toISOString(), kind: r.kind, actor: r.actor, callSid: r.call_sid, summary: r.summary, detail: r.detail }));
   }
 

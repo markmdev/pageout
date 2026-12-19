@@ -184,12 +184,19 @@ export async function waitForReconcilerLock(stack: Stack, timeoutMs = 15_000): P
   throw new Error("the reconciler never took its lock");
 }
 
-export type ViewerEvents = { events: Record<string, unknown>[]; text(): string; close(): Promise<void> };
+export type ViewerEvents = {
+  events: Record<string, unknown>[];
+  cookie: string;
+  text(): string;
+  waitFor(match: (event: Record<string, unknown>) => boolean): Promise<void>;
+  close(): Promise<void>;
+};
 
 export async function viewerEvents(stack: Stack): Promise<ViewerEvents> {
   const abort = new AbortController();
   const res = await fetch(`${stack.bridgeUrl}/api/events`, { signal: abort.signal });
   const events: Record<string, unknown>[] = [];
+  const listeners = new Set<(event: Record<string, unknown>) => void>();
   let raw = "";
   const reading = (async () => {
     const decoder = new TextDecoder();
@@ -201,7 +208,12 @@ export async function viewerEvents(stack: Stack): Promise<ViewerEvents> {
         buffered += text;
         const blocks = buffered.split("\n\n");
         buffered = blocks.pop()!;
-        for (const block of blocks) if (block.startsWith("data: ")) events.push(JSON.parse(block.slice(6)) as Record<string, unknown>);
+        for (const block of blocks) {
+          if (!block.startsWith("data: ")) continue;
+          const event = JSON.parse(block.slice(6)) as Record<string, unknown>;
+          events.push(event);
+          for (const notify of listeners) notify(event);
+        }
       }
     } catch (error) {
       if ((error as Error).name !== "AbortError") throw error;
@@ -209,7 +221,24 @@ export async function viewerEvents(stack: Stack): Promise<ViewerEvents> {
   })();
   return {
     events,
+    cookie: res.headers.get("set-cookie")?.split(";")[0] ?? "",
     text: () => raw,
+    async waitFor(match) {
+      if (events.some(match)) return;
+      await new Promise<void>((resolve, reject) => {
+        const check = (event: Record<string, unknown>) => {
+          if (!match(event)) return;
+          clearTimeout(timer);
+          listeners.delete(check);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          listeners.delete(check);
+          reject(new Error("missing expected event on the viewer stream"));
+        }, 5000);
+        listeners.add(check);
+      });
+    },
     async close() {
       abort.abort();
       await reading;

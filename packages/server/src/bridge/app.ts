@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import pg from "pg";
@@ -10,7 +11,7 @@ import { RollbackActuator } from "./actuator.ts";
 import { Admissions, ROLES, type PoolConfig, type Role, type Pool, type Route } from "./admission.ts";
 import { parseAlert, SIGNATURE_HEADER, verifyAlertSignature } from "./alerts.ts";
 import { buildBriefing, spokenBriefing } from "./briefing.ts";
-import { Bus, type BusEvent } from "./bus.ts";
+import { Bus, type BusEvent, type Listener } from "./bus.ts";
 import type { Transport } from "./config.ts";
 import { CODE_LENGTH, KeypadConfirmations } from "./keypad.ts";
 import { Ledger } from "./ledger.ts";
@@ -65,6 +66,18 @@ const SETUP_FIELDS_FOR_VIEWERS = ["type", "callType", "connectionType", "reconne
 
 export type Bridge = Awaited<ReturnType<typeof createBridge>>;
 
+function callerCookie(req: IncomingMessage): string | undefined {
+  return /(?:^|;\s*)pageout_caller=([\da-f-]{36})(?:;|$)/.exec(req.headers.cookie ?? "")?.[1];
+}
+
+function localCaller(req: IncomingMessage, res: ServerResponse): string {
+  const cookie = callerCookie(req);
+  if (cookie) return cookie;
+  const id = randomUUID();
+  res.setHeader("Set-Cookie", `pageout_caller=${id}; Path=/api; HttpOnly; SameSite=Strict`);
+  return id;
+}
+
 export function eventForViewers(event: BusEvent): BusEvent {
   if (event.type !== "frame" && event.type !== "relay_note") return event;
   const callSid = redactSid(event.callSid);
@@ -101,6 +114,7 @@ export async function createBridge(config: BridgeConfig) {
     fetch(`${config.checkoutUrl}/version`, { cache: "no-store", signal: AbortSignal.timeout(2000) }).then((r) => r.json() as Promise<{ release: string; since: string }>);
   const publicRelayUrl = config.twilio.publicBaseUrl.replace(/^https:/, "wss:") + "/relay";
   const currentIncidentId = async () => (await ledger.latestIncident())?.id ?? null;
+  const callerStreams = new Map<string, Listener>();
   const relay = new RelayServer(
     {
       ledger,
@@ -110,6 +124,13 @@ export async function createBridge(config: BridgeConfig) {
       probe,
       diagDb: db,
       bus,
+      publishFrame(event, privateFrame) {
+        // WHY: the local caller has no audio. Deliver its keypad speech and key presses directly, keeping them off the shared bus and replay.
+        const call = local?.driver.calls.get(event.callSid);
+        const caller = call && !call.ended ? callerStreams.get(call.owner) : undefined;
+        if (caller) caller({ ...event, frame: privateFrame });
+        bus.emit(event, caller);
+      },
       planner,
       liveRelease: async () => (await liveRelease()).release,
       accountSid: config.twilio.accountSid,
@@ -167,7 +188,7 @@ export async function createBridge(config: BridgeConfig) {
   const rosterByNumber = Object.fromEntries(Object.entries(config.roster).map(([role, number]) => [number, role as Role]));
   const trafficJson = (path: string): Promise<unknown> => fetch(`${config.trafficUrl}${path}`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json());
 
-  async function snapshot() {
+  async function snapshot(owner?: string) {
     const incident = await ledger.latestIncident();
     if (!incident) return { incident: null };
     const [timeline, receipts, attempts, proposals, pools, actuations, release, briefing, traffic] = await Promise.all([
@@ -195,7 +216,7 @@ export async function createBridge(config: BridgeConfig) {
       spokenBriefing: spokenBriefing(briefing),
       calls: [...relay.sessions.values()].map((s) => ({ callSid: redactSid(s.callSid), role: s.role, deadlineAt: s.deadlineAt.toISOString(), ended: s.ended, metrics: s.metrics })),
       relayStats: relay.stats,
-      localCalls: local ? local.driver.live().map((c) => ({ callSid: c.callSid, role: c.role, route: c.route })) : [],
+      localCalls: local ? local.driver.live().filter((c) => c.owner === owner).map((c) => ({ callSid: c.callSid, role: c.role, route: c.route })) : [],
     };
   }
 
@@ -238,15 +259,18 @@ export async function createBridge(config: BridgeConfig) {
   }
 
   function sse(req: IncomingMessage, res: ServerResponse): void {
+    const owner = local && localCaller(req, res);
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
     res.write(": connected\n\n");
     const write = (event: BusEvent) => res.write(`data: ${JSON.stringify(eventForViewers(event))}\n\n`);
     for (const event of bus.replay()) write(event);
+    if (owner && !callerStreams.has(owner)) callerStreams.set(owner, write);
     const unsubscribe = bus.subscribe(write);
     const heartbeat = setInterval(() => res.write(": keepalive\n\n"), 15_000);
     req.on("close", () => {
       clearInterval(heartbeat);
       unsubscribe();
+      if (owner && callerStreams.get(owner) === write) callerStreams.delete(owner);
     });
   }
 
@@ -287,10 +311,11 @@ export async function createBridge(config: BridgeConfig) {
   }
 
   async function localCallRoute(req: IncomingMessage, res: ServerResponse, method: string, path: string, driver: MockCallDriver): Promise<void> {
+    const owner = localCaller(req, res);
     if (method === "POST" && path === "/api/local/calls") {
       const body = await readJson<{ role?: Role; route?: Route }>(req);
       if (!body.role || !ROLES.includes(body.role)) throw new HttpError(400, "unknown_role");
-      const started = await driver.start(body.role, body.route ?? "voice_sdk", async (role) => {
+      const started = await driver.start(owner, body.role, body.route ?? "voice_sdk", async (role) => {
         const issued = await issueToken(role, config.judgeCode);
         return "rejected" in issued ? issued : { identity: issued.identity };
       });
@@ -299,7 +324,7 @@ export async function createBridge(config: BridgeConfig) {
     const m = /^\/api\/local\/calls\/(CA\w+)\/(say|interrupt|dtmf|drop|hangup)$/.exec(path);
     if (method !== "POST" || !m) throw new HttpError(404, "not_found");
     const callSid = m[1]!;
-    if (!driver.live().some((c) => c.callSid === callSid)) throw new HttpError(404, "no_live_call");
+    if (!driver.owns(owner, callSid)) throw new HttpError(404, "no_live_call");
     const call = driver.get(callSid);
     const body = await readJson<{ text?: string; digits?: string }>(req);
     if (m[2] === "say") await call.client.speak((body.text ?? "").slice(0, 400), SIMULATED_CALLER_WORD_MS);
@@ -330,7 +355,7 @@ export async function createBridge(config: BridgeConfig) {
         maxCallSeconds: config.maxCallSeconds,
       });
     }
-    if (method === "GET" && path === "/api/incident") return sendJson(res, 200, await snapshot());
+    if (method === "GET" && path === "/api/incident") return sendJson(res, 200, await snapshot(callerCookie(req)));
     if (method === "GET" && path === "/api/traffic") {
       const after = Number(url.searchParams.get("after") ?? 0);
       return sendJson(res, 200, await trafficJson(`/samples?after=${Number.isFinite(after) ? Math.max(0, Math.floor(after)) : 0}`));

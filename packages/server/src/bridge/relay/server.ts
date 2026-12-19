@@ -4,6 +4,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { relaySignatureUrl, validateTwilioSignature } from "../twilio.ts";
 import { parseInbound, type InboundMessage, type SetupMessage } from "./protocol.ts";
 import { RelaySession, type RelayDeps } from "./session.ts";
+import { maskSpeech } from "./speech.ts";
 
 export type RelayServerOptions = { authToken: string; publicRelayUrl: string; currentIncidentId: () => Promise<string | null> };
 
@@ -56,7 +57,7 @@ export class RelayServer {
       const parsed = parseInbound(data.toString());
       if (!parsed.ok) {
         this.stats.malformedFrames++;
-        this.deps.bus.emit({ type: "relay_note", callSid: session?.callSid ?? "unknown", at: Date.now(), note: "malformed_frame_ignored", detail: { reason: parsed.reason } });
+        this.deps.bus.emit({ type: "relay_note", callSid: session?.callSid ?? "unknown", at: Date.now(), note: "malformed_frame_ignored", detail: { reason: maskSpeech(parsed.reason) } });
         return;
       }
       const message = parsed.message;
@@ -130,25 +131,36 @@ export class RelayServer {
   }
 
   private dispatch(session: RelaySession, message: InboundMessage): void {
-    // WHY: on a real phone call the keyed digits are the confirmation itself, so viewers of the event stream only ever get bullets. Pound and star are commands, not code.
-    const shown = message.type === "dtmf" && this.deps.transport === "twilio" && /\d/.test(message.digit) ? { ...message, digit: "•" } : message;
-    this.deps.bus.emit({ type: "frame", direction: "in", callSid: session.callSid, role: session.role, at: Date.now(), frame: shown });
+    const inbound = { type: "frame", direction: "in", callSid: session.callSid, role: session.role, at: Date.now() } as const;
     switch (message.type) {
       case "prompt":
+        this.deps.bus.emit({ ...inbound, frame: { ...message, voicePrompt: maskSpeech(message.voicePrompt) } });
         if (message.last) session.onPrompt(message.voicePrompt);
         return;
-      case "interrupt":
-        session.onInterrupt(message);
+      case "interrupt": {
+        const frame = { ...message, utteranceUntilInterrupt: maskSpeech(message.utteranceUntilInterrupt) };
+        this.deps.bus.emit({ ...inbound, frame });
+        session.onInterrupt(frame);
         return;
-      case "dtmf":
+      }
+      case "dtmf": {
+        const frame = /\d/.test(message.digit) ? { ...message, digit: "•" } : message;
+        this.deps.publishFrame({ ...inbound, frame }, message);
         session.onDtmf(message);
         return;
-      case "info":
+      }
+      case "info": {
+        const value = message.name === "agentSpeaking" && (message.value === "on" || message.value === "off") ? message.value : undefined;
+        this.deps.bus.emit({ ...inbound, frame: { type: "info", name: maskSpeech(message.name), value } });
         session.onInfo(message);
         return;
-      case "error":
-        this.deps.log(`relay error from Twilio on ${session.callSid}: ${message.description}`);
+      }
+      case "error": {
+        const description = maskSpeech(message.description);
+        this.deps.bus.emit({ ...inbound, frame: { ...message, description } });
+        this.deps.log(`relay error from Twilio on ${session.callSid}: ${description}`);
         return;
+      }
       case "setup":
         return;
     }

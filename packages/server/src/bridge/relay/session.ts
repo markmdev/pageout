@@ -6,13 +6,14 @@ import type { RunReceipt } from "../../probe/runs.ts";
 import type { Admissions, Role } from "../admission.ts";
 import type { RollbackActuator } from "../actuator.ts";
 import { buildBriefing, lockSummary, spokenBriefing, spokenId, spokenRelease } from "../briefing.ts";
-import type { Bus } from "../bus.ts";
+import type { Bus, FrameEvent } from "../bus.ts";
 import { inspectLocks } from "../diagnostics.ts";
 import { APPROVER_ROLE, type KeypadConfirmations, type Proposal } from "../keypad.ts";
 import type { Ledger } from "../ledger.ts";
 import type { ChatMessage, Planner, ToolOutcome, Turn } from "../planner/planner.ts";
 import type { ProbeClient } from "../probe-client.ts";
 import { classify, isRefusal, type Refusal, type Request } from "./intents.ts";
+import { maskSpeech } from "./speech.ts";
 import type { DtmfMessage, InfoMessage, InterruptMessage, OutboundMessage, SetupMessage } from "./protocol.ts";
 
 export type RelayDeps = {
@@ -23,6 +24,7 @@ export type RelayDeps = {
   probe: ProbeClient;
   diagDb: pg.Pool;
   bus: Bus;
+  publishFrame(event: FrameEvent, privateFrame: DtmfMessage | OutboundMessage): void;
   planner: Planner;
   liveRelease: () => Promise<string>;
   accountSid: string;
@@ -126,7 +128,7 @@ export class RelaySession {
         this.background(() => this.deps.ledger.record(this.incidentId, "turn", this.role, `Reply began ${ms} ms after the caller's turn (${intent}).`, { intent, firstTokenMs: ms }, this.callSid));
       }
     }
-    this.deps.bus.emit({ type: "frame", direction: "out", callSid: this.callSid, role: this.role, at: Date.now(), frame: companionFrame });
+    this.deps.publishFrame({ type: "frame", direction: "out", callSid: this.callSid, role: this.role, at: Date.now(), frame: companionFrame }, frame);
   }
 
   private background(work: () => Promise<void>): void {
@@ -141,7 +143,7 @@ export class RelaySession {
     const epoch = this.epoch;
     this.lastReply = text;
     this.lastReplyCarriesCode = Boolean(options.carriesCode);
-    const maskCode = this.lastReplyCarriesCode && this.deps.transport === "twilio";
+    const maskCode = this.lastReplyCarriesCode;
     this.speech = this.speech
       .then(() => (epoch === this.epoch && !this.ended ? this.streamText(text, epoch, maskCode) : undefined))
       .catch((error: Error) => this.deps.log(`relay ${this.callSid} speech failed: ${error.stack}`));
@@ -322,8 +324,9 @@ export class RelaySession {
     return (await this.deps.ledger.probeReceipts(this.incidentId)).filter((r) => r.kind === kind).at(-1)?.receipt as RunReceipt | undefined;
   }
 
-  private async handleTurn(text: string): Promise<void> {
-    const intent = classify(text, { proposalPending: (await this.deps.keypad.pending(this.incidentId)) !== null });
+  private async handleTurn(raw: string): Promise<void> {
+    const intent = classify(raw, { proposalPending: (await this.deps.keypad.pending(this.incidentId)) !== null });
+    const text = maskSpeech(raw);
     this.turnIntent = intent.kind;
     this.note("intent", { text, intent: intent.kind });
     if (isRefusal(intent)) return this.refuseSpoken(intent, text);
@@ -338,7 +341,7 @@ export class RelaySession {
         return;
       case "spoken_digits":
         await this.refuse("spoken_digits", `spoke ${refusal.digits.length} digits`);
-        await this.say("I only take the code from your phone's keypad, so I ignored the spoken numbers. Nothing changed.");
+        await this.say("I only take the code from your phone's keypad, so I ignored the spoken numbers. Nothing changed. Enter the code on the keypad, then pound.");
         return;
       case "caller_id_claim":
         await this.refuse("caller_id", text);

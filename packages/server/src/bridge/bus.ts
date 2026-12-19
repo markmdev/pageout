@@ -1,4 +1,3 @@
-import { EventEmitter } from "node:events";
 import type { WindowProgress } from "../probe/load.ts";
 
 export type BusEvent =
@@ -9,31 +8,30 @@ export type BusEvent =
   | { type: "probe_window"; incidentId: string; kind: string; at: number; window: unknown }
   | { type: "probe_progress"; incidentId: string; kind: string; at: number; progress: WindowProgress };
 
+export type FrameEvent = Extract<BusEvent, { type: "frame" }>;
+export type Listener = (event: BusEvent) => void;
+
 const REPLAY_LIMIT = 20_000;
 
 export class Bus {
-  private readonly emitter = new EventEmitter();
+  private readonly listeners = new Set<Listener>();
   private history: BusEvent[] = [];
 
-  constructor() {
-    this.emitter.setMaxListeners(100);
-  }
-
-  emit(event: BusEvent): void {
+  emit(event: BusEvent, except?: Listener): void {
     if (event.type === "incident_opened") this.history = [];
     if (event.type !== "ledger") {
       this.history.push(event);
       if (this.history.length > REPLAY_LIMIT) this.history.shift();
     }
-    this.emitter.emit("event", event);
+    for (const listener of this.listeners) if (listener !== except) listener(event);
   }
 
   replay(): readonly BusEvent[] {
     return this.history;
   }
 
-  subscribe(listener: (event: BusEvent) => void): () => void {
-    this.emitter.on("event", listener);
-    return () => this.emitter.off("event", listener);
+  subscribe(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 }

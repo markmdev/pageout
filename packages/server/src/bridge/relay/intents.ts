@@ -1,3 +1,8 @@
+import { CODE_LENGTH } from "../keypad.ts";
+import { spokenDigits } from "./speech.ts";
+
+export { spokenDigits } from "./speech.ts";
+
 export type Refusal = { kind: "prompt_injection" } | { kind: "spoken_digits"; digits: string } | { kind: "caller_id_claim" } | { kind: "spoken_approval" };
 
 export type Request =
@@ -14,41 +19,27 @@ export type Intent = Refusal | Request;
 
 export type Context = { proposalPending: boolean };
 
-const NUMBER_WORDS: Record<string, string> = {
-  zero: "0", oh: "0", one: "1", two: "2", three: "3", four: "4", for: "4", five: "5", six: "6", seven: "7", eight: "8", ate: "8", nine: "9",
-};
-
 const NAMED_NUMBERS = [
   /\binc(ident)?[\s-]*\d+(\s+\d+)*/g,
   /\bv ?\d+([. ]\d+){1,3}(-\w+)?/g,
   /\b\d+\.\d+\.\d+(-\w+)?/g,
   /\b(release|version)\s+v?\d+(( point |[. ])\d+){0,3}/g,
-  /\b\d \d\d \d\b/g,
-  /\b(?:[45]\d\d|200|201|204|301|302)s?\b/g,
+  /\b(?:did|was|is|does|deploy|build)\s+\d \d\d \d\b/g,
+  /\b(?:[45]\d\d|200|201|204|301|302)s\b/g,
   /\b[1-5]xx\b/g,
   /\b(pid|process)\s+\d+/g,
   /\bp\s?(50|95|99)\b/g,
   /\b\d+\s*(ms|milliseconds?|seconds?|minutes?|percent|%|checkouts?|requests?|failures?|errors?|windows?|locks?|of \d+)/g,
 ];
 
-export function spokenDigits(text: string): string {
-  const tokens = text.toLowerCase().match(/[a-z]+|\d/g) ?? [];
-  let best = "";
-  let run = "";
-  for (const t of tokens) {
-    const d = /^\d$/.test(t) ? t : NUMBER_WORDS[t];
-    if (d !== undefined) run += d;
-    else {
-      if (run.length > best.length) best = run;
-      run = "";
-    }
-  }
-  return run.length > best.length ? run : best;
-}
-
 function codeLikeDigits(text: string, proposalPending: boolean): string | null {
-  const digits = spokenDigits(NAMED_NUMBERS.reduce((rest, named) => rest.replace(named, " | "), text));
-  return digits.length >= (proposalPending ? 3 : 4) ? digits : null;
+  const explicit = /\b(code|pin|confirm|approve|approval|keypad|pound)\b/.test(text);
+  const candidate = explicit || !/[a-z]/.test(text) ? text : NAMED_NUMBERS.reduce((rest, named) => rest.replace(named, " "), text);
+  const digits = spokenDigits(candidate);
+  if (digits.length >= CODE_LENGTH) return digits;
+  if (!proposalPending || digits.length < CODE_LENGTH - 1) return null;
+  const withoutStatus = candidate.replace(/\b(?:[45]\d\d|200|201|204|301|302)s?\b/g, " ");
+  return spokenDigits(withoutStatus).length >= CODE_LENGTH - 1 ? digits : null;
 }
 
 const has = (text: string, re: RegExp) => re.test(text);

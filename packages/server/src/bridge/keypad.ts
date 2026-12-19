@@ -3,6 +3,7 @@ import type pg from "pg";
 import { GOOD_RELEASE } from "../checkout/releases.ts";
 import type { Role } from "./admission.ts";
 import type { Ledger } from "./ledger.ts";
+import { maskSpeech } from "./relay/speech.ts";
 
 export const ROLLBACK_ACTION = "rollback_checkout";
 export const APPROVER_ROLE: Role = "primary-oncall";
@@ -200,7 +201,11 @@ export class KeypadConfirmations {
 
   async attempts(incidentId: string): Promise<{ at: string; channel: string; outcome: string; reason: string; callSid: string | null }[]> {
     const rows = (await this.db.query("SELECT * FROM pageout.keypad_attempts WHERE incident_id = $1 ORDER BY id", [incidentId])).rows;
-    return rows.map((r) => ({ at: r.at.toISOString(), channel: r.channel, outcome: r.outcome, reason: r.reason, callSid: r.call_sid }));
+    return rows.map((r) => ({
+      at: r.at.toISOString(), channel: r.channel, outcome: r.outcome,
+      reason: r.channel === "spoken_digits" && /^spoke \d{1,3} digits$/.test(r.reason) ? r.reason : maskSpeech(r.reason),
+      callSid: r.call_sid,
+    }));
   }
 
   async proposals(incidentId: string): Promise<Proposal[]> {

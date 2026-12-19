@@ -30,7 +30,10 @@ export async function buildBriefing(ledger: Ledger, keypad: KeypadConfirmations,
   const confirmed = timeline.filter((t) => t.kind === "keypad_confirmed").at(-1);
   const applied = timeline.filter((t) => t.kind === "rollback_applied").at(-1);
   const refused: Record<string, number> = {};
-  for (const a of attempts.filter((a) => a.outcome === "rejected")) refused[a.reason] = (refused[a.reason] ?? 0) + 1;
+  for (const a of attempts.filter((a) => a.outcome === "rejected")) {
+    const reason = a.channel === "relay_dtmf" ? a.reason : a.channel;
+    refused[reason] = (refused[reason] ?? 0) + 1;
+  }
   const b = baselineReceipt?.windows[0];
   const diagnosed = timeline.filter((t) => t.kind === "diagnostic" && (t.detail.snapshot as LockSnapshot | undefined)?.blockers.length).at(-1)?.detail.snapshot as LockSnapshot | undefined;
   const blocker = diagnosed?.blockers[0];

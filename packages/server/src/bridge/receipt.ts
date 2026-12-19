@@ -97,8 +97,6 @@ async function plannerReceipt(sources: ReceiptSources, incidentId: string): Prom
   };
 }
 
-const NOTE_WITH_CODE = /\b\d{4}\b/g;
-
 export async function buildReceipt(sources: ReceiptSources, incidentId: string): Promise<Receipt> {
   const incident = await sources.ledger.incident(incidentId);
   if (!incident) throw new Error(`no incident ${incidentId}`);
@@ -136,7 +134,7 @@ export async function buildReceipt(sources: ReceiptSources, incidentId: string):
       : null,
     refusals: attempts
       .filter((a) => a.outcome === "rejected")
-      .map((a) => ({ at: a.at, channel: a.channel, reason: a.channel === "relay_dtmf" ? a.reason : a.reason.replace(NOTE_WITH_CODE, "••••"), callSid: a.callSid ? redactSid(a.callSid) : null })),
+      .map((a) => ({ at: a.at, channel: a.channel, reason: a.reason, callSid: a.callSid ? redactSid(a.callSid) : null })),
     acceptedConfirmations: attempts.filter((a) => a.outcome === "accepted").length,
     voice: {
       interrupts: timeline
