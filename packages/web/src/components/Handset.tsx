@@ -163,12 +163,12 @@ export function Handset({ view, feed, snapshot, config, controls, now, inspectin
               <small>or dial from any phone</small>
               <b>{phone(config.phoneNumber)}</b>
             </a>
-          ) : (
+          ) : config.transport === "local" ? (
             <button className="dial" disabled={controls.starting} onClick={() => controls.start(role, "pstn")} data-testid="pstn-button">
               <small>or simulate the phone line</small>
               <b className="nonum">PSTN route · no number assigned</b>
             </button>
-          )}
+          ) : null}
           {view.canRestage && (
             <button className="restage" onClick={restage} data-testid="restage">
               <b>Restage the fault</b>
