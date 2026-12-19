@@ -49,7 +49,7 @@ export class RollbackActuator {
       const blockers = (await this.db.query<{ pid: number }>("SELECT pid FROM pg_stat_activity WHERE application_name = $1", [RECONCILER_APP_NAME])).rows;
       const terminated: number[] = [];
       for (const { pid } of blockers) {
-        const killed = (await this.db.query<{ ok: boolean }>("SELECT pg_terminate_backend($1) AS ok", [pid])).rows[0]!.ok;
+        const killed = (await this.db.query<{ ok: boolean }>("SELECT pg_terminate_backend($1, 5000) AS ok", [pid])).rows[0]!.ok;
         if (killed) terminated.push(pid);
       }
       await this.db.query("UPDATE pageout.actuations SET status = 'applied', terminated_pids = $2, finished_at = clock_timestamp() WHERE idempotency_key = $1", [proposal.idempotencyKey, terminated]);

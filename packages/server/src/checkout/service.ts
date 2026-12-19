@@ -29,6 +29,7 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
   const lockTimeoutMs = options.lockTimeoutMs ?? 800;
   const pool = new pg.Pool({ connectionString: options.databaseUrl, max: 30, application_name: "checkout-service" });
   pool.on("error", (error) => log(`checkout pool error: ${error.message}`));
+  const configured = new WeakSet<pg.PoolClient>();
   const reconciler = new LedgerReconciler(options.databaseUrl, options.reconcilerGapMs ?? 1500, (event: ReconcilerEvent) =>
     log(`reconciler ${JSON.stringify(event)}`),
   );
@@ -54,27 +55,25 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
     const started = performance.now();
     const client = await pool.connect();
     try {
-      await client.query("BEGIN");
-      await client.query(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
-      await client.query("SET LOCAL statement_timeout = '3000ms'");
-      const product = await client.query<{ price_cents: number }>(
-        "UPDATE shop.products SET stock = stock - $2 WHERE sku = $1 AND stock >= $2 RETURNING price_cents",
-        [sku, qty],
+      if (!configured.has(client)) {
+        await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'; SET statement_timeout = '3000ms'`);
+        configured.add(client);
+      }
+      const order = await client.query<{ id: string }>(
+        `WITH updated AS (
+           UPDATE shop.products SET stock = stock - $2 WHERE sku = $1 AND stock >= $2 RETURNING price_cents
+         )
+         INSERT INTO shop.orders (sku, qty, amount_cents, customer_id, release)
+         SELECT $1, $2, price_cents * $2, $3, $4 FROM updated
+         RETURNING id`,
+        [sku, qty, customerId, release],
       );
-      const price = product.rows[0]?.price_cents;
-      if (price === undefined) {
-        await client.query("ROLLBACK");
+      if (order.rows.length === 0) {
         sendJson(res, 409, { error: "out_of_stock", sku, release });
         return;
       }
-      const order = await client.query<{ id: string }>(
-        "INSERT INTO shop.orders (sku, qty, amount_cents, customer_id, release) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-        [sku, qty, price * qty, customerId, release],
-      );
-      await client.query("COMMIT");
       sendJson(res, 201, { orderId: order.rows[0]!.id, release, ms: Math.round(performance.now() - started) });
     } catch (error) {
-      await client.query("ROLLBACK");
       const code = (error as { code?: string }).code;
       if (code && LOCK_ERRORS.has(code)) {
         sendJson(res, 503, { error: "inventory_lock_timeout", pgCode: code, release, ms: Math.round(performance.now() - started) });
