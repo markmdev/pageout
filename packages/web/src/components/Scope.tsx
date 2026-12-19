@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { TrafficSample } from "../api.ts";
 import { pct } from "../format.ts";
+import { useReducedMotion } from "../motion.ts";
 import type { Feed, Mark, Tok } from "../model.ts";
 import { areaPath, layoutCaptions, rollingErrorRate, since, smoothPath, splitAt, spreadKeys, type Point, type RatePoint } from "../scope.ts";
 
@@ -9,6 +10,7 @@ type ScopeProps = { feed: Feed; ticks: TrafficSample[]; skewMs: number; trafficR
 const EPOCH = Date.now();
 const RATE_STEP_MS = 200;
 const RATE_WINDOW_MS = 3000;
+const STILL_REFRESH_MS = 1000;
 const CAPTION_CHAR = 6.3;
 const KEY_GAP = 15;
 
@@ -45,8 +47,8 @@ function voicePath(toks: Tok[], who: Tok["who"], x: (at: number) => number, y: n
 
 function requestPaths(ticks: TrafficSample[], from: number, appliedAt: number, x: (at: number) => number, y: number): { failed: string; before: string; after: string } {
   const paths = { failed: "", before: "", after: "" };
-  for (let i = ticks.length - 1; i >= 0 && ticks[i]!.sentAt >= from; i--) {
-    const tick = ticks[i]!;
+  for (const tick of ticks) {
+    if (tick.sentAt < from) continue;
     const at = x(tick.sentAt).toFixed(1);
     if (!tick.ok) paths.failed += `M${at} ${y - 4}V${y + 4}`;
     else if (tick.sentAt >= appliedAt) paths.after += `M${at} ${y - 2}V${y + 3}`;
@@ -70,6 +72,7 @@ const MARK_TONE: Record<Mark["kind"], string> = { call: "mut", end: "mut", tool:
 export function Scope({ feed, ticks, skewMs, trafficRps, callerLabel }: ScopeProps) {
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const motion = useRef({ nowX: 0, pps: 0, skewMs });
+  const still = useReducedMotion();
 
   const measure = useCallback((plot: HTMLDivElement | null) => {
     if (!plot) return;
@@ -83,17 +86,20 @@ export function Scope({ feed, ticks, skewMs, trafficRps, callerLabel }: ScopePro
     return () => observer.disconnect();
   }, []);
 
-  const scroll = useCallback((group: SVGGElement | null) => {
-    if (!group) return;
-    let frame = 0;
-    const loop = () => {
-      const { nowX, pps, skewMs } = motion.current;
-      group.setAttribute("transform", `translate(${(nowX - ((Date.now() + skewMs - EPOCH) / 1000) * pps).toFixed(2)} 0)`);
+  const scroll = useCallback(
+    (group: SVGGElement | null) => {
+      if (!group || still) return;
+      let frame = 0;
+      const loop = () => {
+        const { nowX, pps, skewMs } = motion.current;
+        group.setAttribute("transform", `translate(${(nowX - ((Date.now() + skewMs - EPOCH) / 1000) * pps).toFixed(2)} 0)`);
+        frame = requestAnimationFrame(loop);
+      };
       frame = requestAnimationFrame(loop);
-    };
-    frame = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(frame);
-  }, []);
+      return () => cancelAnimationFrame(frame);
+    },
+    [still],
+  );
 
   if (!size || size.w < 40) {
     return (
@@ -108,7 +114,8 @@ export function Scope({ feed, ticks, skewMs, trafficRps, callerLabel }: ScopePro
   const { w, h } = size;
   const f = frameOf(w, h);
   motion.current = { nowX: f.nowX, pps: f.pps, skewMs };
-  const now = Date.now() + skewMs;
+  const live = Date.now() + skewMs;
+  const now = still ? Math.floor(live / STILL_REFRESH_MS) * STILL_REFRESH_MS : live;
   const from = now - (f.span + 1) * 1000;
   const x = (at: number) => ((at - EPOCH) / 1000) * f.pps;
   const offset = f.nowX - x(now);

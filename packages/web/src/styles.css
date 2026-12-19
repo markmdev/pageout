@@ -251,6 +251,7 @@ h1{font:600 26px/1.12 var(--sans);letter-spacing:-.012em;margin:7px 0 4px;text-w
 .padwrap{flex:none;padding:13px 14px 12px;border:1px solid var(--line);border-radius:12px;background:color-mix(in srgb,var(--face) 92%,transparent);animation:rise .42s var(--spring)}
 .app[data-proposal="pending"] .padwrap{border-color:#f5a62366}
 .padhead{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font:600 12px/1 var(--cond);letter-spacing:.1em;text-transform:uppercase}
+.padhead .ttl{display:none}
 .app[data-proposal="pending"] .padhead span{color:var(--amber)}
 .app[data-proposal="accepted"] .padhead span{color:var(--ok)}
 .entry{display:flex;justify-content:center;gap:8px;margin:10px 0 12px}
@@ -367,14 +368,14 @@ h3.rh{font-size:16px}
 .none{color:var(--mut);font-size:14px}
 
 @media(min-width:1100px){.app[data-view="bridge"]{height:100vh;min-height:760px}}
-@media(max-width:1099px) and (min-width:761px){.bridge{grid-template-columns:minmax(0,1fr) 340px}.call.mine{grid-template-columns:minmax(0,1fr)}.log{max-height:320px}.hero{grid-template-columns:auto 1fr}.stats{grid-column:1/-1}.scope{flex-basis:220px}.stages li span{display:none}.stages li.on span{display:inline}}
+@media(max-width:1099px) and (min-width:761px){.bridge{grid-template-columns:minmax(0,1fr) 340px}.call{flex:none}.call.mine{grid-template-columns:minmax(0,1fr)}.log{max-height:320px}.hero{grid-template-columns:auto 1fr}.stats{grid-column:1/-1}.scope{flex-basis:220px}.stages li span{display:none}.stages li.on span{display:inline}.handset{position:sticky;top:0;align-self:start;max-height:100vh}}
 @media(max-width:1240px) and (min-width:761px){.top .via span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 @media(max-width:760px){
 .top{flex-wrap:wrap;height:auto;gap:8px 12px;padding:10px 14px}
 .inspect{margin-left:auto}
 .inc{order:3;width:100%}
 .top .via{order:4;width:100%;margin:0;font-size:11.5px}
-.bridge{display:flex;flex-direction:column;gap:12px;padding:14px 0 28px}
+.bridge{display:flex;flex-direction:column;gap:12px;padding:14px 0 calc(28px + var(--dock,0px))}
 .left,.handset{display:contents}
 .hero,.stages,.scope,.call,.foot,.disp,.pickup,.away,.ev,.padwrap,.padopen{margin:0 14px}
 .hero{order:10;grid-template-columns:1fr;gap:12px}
@@ -411,7 +412,7 @@ h1{font-size:23px}
 .padopen{order:110}
 .probe{order:80}
 .hand{order:90}
-.call{order:100;flex:none}
+.call{order:100;flex:none;scroll-margin-bottom:calc(12px + var(--dock,0px))}
 .call.mine{grid-template-columns:minmax(0,1fr)}
 .foot{order:200}
 .app[data-proposal="pending"] .prop{order:12}
@@ -422,6 +423,14 @@ h1{font-size:23px}
 .ln{grid-template-columns:58px minmax(0,1fr);padding:5px 12px}
 .ln.sys{padding-left:12px}
 .key{height:56px}
+.padwrap.mine{position:fixed;z-index:20;left:0;right:0;bottom:0;margin:0;padding:10px 14px calc(8px + env(safe-area-inset-bottom));border-width:1px 0 0;border-radius:18px 18px 0 0;background:var(--face);box-shadow:0 -22px 44px -18px #000}
+.padwrap.mine .padhead{align-items:center;min-height:34px}
+.padwrap.mine .padhead .ttl{display:grid;width:34px;height:34px}
+.padwrap.mine .entry{margin:4px 0 8px}
+.padwrap.mine .entry span{height:30px}
+.padwrap.mine .pad{gap:7px;padding-bottom:0}
+.padwrap.mine .key{height:44px}
+.padwrap.mine .padnote{min-height:17px;margin-top:8px}
 .simhead em{display:none}
 dialog.sheet{inset:auto 0 0 0;width:100%;max-width:100vw;height:88dvh;border-left:0;border-top:1px solid var(--line2);border-radius:16px 16px 0 0;box-shadow:0 -30px 60px -20px #000}
 @keyframes sheet{from{transform:translateY(40px);opacity:0}}

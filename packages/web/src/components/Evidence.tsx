@@ -20,10 +20,10 @@ export function Leaders({ rows, className }: { rows: { label: string; value: str
 const RING_RADIUS = 15;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
 
-function Countdown({ ttlMs, totalMs }: { ttlMs: number; totalMs: number }) {
+export function Countdown({ ttlMs, totalMs, testId }: { ttlMs: number; totalMs: number; testId: string }) {
   const left = Math.ceil(ttlMs / 1000);
   return (
-    <span className="ttl" role="timer" aria-label={`Expires in ${left} s`} data-testid="ttl">
+    <span className="ttl" role="timer" aria-label={`Expires in ${left} s`} data-testid={testId}>
       <svg viewBox="0 0 40 40" aria-hidden="true">
         <circle className="trk" cx="20" cy="20" r={RING_RADIUS} />
         <circle className="arc" cx="20" cy="20" r={RING_RADIUS} strokeDasharray={RING_LENGTH} strokeDashoffset={RING_LENGTH * (1 - Math.min(1, ttlMs / totalMs))} transform="rotate(-90 20 20)" />
@@ -83,7 +83,7 @@ export function Proposal({ view, snapshot, config }: { view: View; snapshot: Sna
             <b>{target}</b>
             <span>{pid ? `+ terminate PID ${pid}` : "+ terminate the blocking reconciler"}</span>
           </p>
-          {view.proposal === "pending" && <Countdown ttlMs={view.ttlMs} totalMs={config.proposalTtlMs} />}
+          {view.proposal === "pending" && <Countdown ttlMs={view.ttlMs} totalMs={config.proposalTtlMs} testId="ttl" />}
         </div>
         <Leaders rows={view.card.rows} />
       </div>

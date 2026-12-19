@@ -3,17 +3,28 @@ import { api, type Config, type Role, type Snapshot } from "../api.ts";
 import { mmss, phone } from "../format.ts";
 import type { Feed } from "../model.ts";
 import type { CallControls } from "../useCall.ts";
-import type { View } from "../view.ts";
-import { Diagnosis, Handoff, Proposal, Verification } from "./Evidence.tsx";
+import { handOpenedKeypadKey, type View } from "../view.ts";
+import { Countdown, Diagnosis, Handoff, Proposal, Verification } from "./Evidence.tsx";
 
 const KEYS: [string, string][] = [["1", ""], ["2", "ABC"], ["3", "DEF"], ["4", "GHI"], ["5", "JKL"], ["6", "MNO"], ["7", "PQRS"], ["8", "TUV"], ["9", "WXYZ"], ["*", ""], ["0", "+"], ["#", ""]];
 const NO_CALL_NOTE = "No live call from this browser · the keypad only counts on the call";
 export const TRANSPORT_LABEL = { local: "Local Sandbox Bridge · Simulated Voice Transport", twilio: "Voice by Twilio Conversation Relay" } as const;
 
-type HandsetProps = { view: View; feed: Feed; snapshot: Snapshot; config: Config; controls: CallControls; now: number; onRestaged(): void; onInspect(): void };
-type KeypadProps = Pick<HandsetProps, "view" | "feed" | "config" | "controls" | "now"> & { onClose: (() => void) | null };
+type HandsetProps = {
+  view: View;
+  feed: Feed;
+  snapshot: Snapshot;
+  config: Config;
+  controls: CallControls;
+  now: number;
+  inspecting: boolean;
+  onRestaged(): void;
+  onInspect(): void;
+  onKeypadDock(heightPx: number): void;
+};
+type KeypadProps = Pick<HandsetProps, "view" | "feed" | "config" | "controls" | "now"> & { keyboard: boolean; onDock(heightPx: number): void; onClose: (() => void) | null };
 
-function Keypad({ view, feed, config, controls, now, onClose }: KeypadProps) {
+function Keypad({ view, feed, config, controls, now, keyboard, onDock, onClose }: KeypadProps) {
   const [hit, setHit] = useState<string | null>(null);
   const [localNote, setLocalNote] = useState<{ text: string; at: number } | null>(null);
   const press = useRef((_key: string) => {});
@@ -25,25 +36,46 @@ function Keypad({ view, feed, config, controls, now, onClose }: KeypadProps) {
     controls.press(key);
   };
 
-  const listenForKeys = useCallback((pad: HTMLDivElement | null) => {
-    if (!pad) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-      if (KEYS.some(([key]) => key === event.key)) press.current(event.key);
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
+  const listenForKeys = useCallback(
+    (keys: HTMLDivElement | null) => {
+      if (!keys || !keyboard) return;
+      const onKey = (event: KeyboardEvent) => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+        if (KEYS.some(([key]) => key === event.key)) press.current(event.key);
+      };
+      document.addEventListener("keydown", onKey);
+      return () => document.removeEventListener("keydown", onKey);
+    },
+    [keyboard],
+  );
+
+  const mine = controls.mine;
+  const settle = useCallback(
+    (pad: HTMLElement | null) => {
+      if (!pad) return;
+      const report = () => onDock(getComputedStyle(pad).position === "fixed" ? Math.round(pad.getBoundingClientRect().height) : 0);
+      const observer = new ResizeObserver(report);
+      observer.observe(pad);
+      report();
+      if (mine) pad.scrollIntoView({ block: "nearest" });
+      return () => {
+        observer.disconnect();
+        onDock(0);
+      };
+    },
+    [mine, onDock],
+  );
 
   const accepted = view.proposal === "accepted";
   const cells = accepted ? [..."•".repeat(config.codeLength)] : [...feed.entry.padEnd(config.codeLength, " ")];
   const note = localNote && now - localNote.at < 6000 ? localNote.text : view.pad.note;
   const refused = view.pad.refused || note === localNote?.text;
   return (
-    <section className="padwrap" ref={listenForKeys} data-testid="keypad" aria-label="Phone keypad">
+    <section className={`padwrap${mine ? " mine" : ""}`} ref={settle} data-testid="keypad" aria-label="Phone keypad">
       <div className="padhead">
         <span>{view.pad.head}</span>
+        {view.proposal === "pending" && <Countdown ttlMs={view.ttlMs} totalMs={config.proposalTtlMs} testId="pad-ttl" />}
         {onClose && (
           <button className="more" onClick={onClose}>
             Hide keypad
@@ -63,7 +95,7 @@ function Keypad({ view, feed, config, controls, now, onClose }: KeypadProps) {
         ))}
         <span className={`hash${accepted ? " f" : ""}`}>#</span>
       </div>
-      <div className="pad">
+      <div className="pad" ref={listenForKeys}>
         {KEYS.map(([key, letters]) => (
           <button key={key} className={`key${hit === key ? " hit" : ""}`} data-k={key} aria-label={`Key ${key}`} onClick={() => press.current(key)}>
             <b>{key}</b>
@@ -78,7 +110,7 @@ function Keypad({ view, feed, config, controls, now, onClose }: KeypadProps) {
   );
 }
 
-export function Handset({ view, feed, snapshot, config, controls, now, onRestaged, onInspect }: HandsetProps) {
+export function Handset({ view, feed, snapshot, config, controls, now, inspecting, onRestaged, onInspect, onKeypadDock }: HandsetProps) {
   const [restageNote, setRestageNote] = useState<string | null>(null);
   const [padOpenFor, setPadOpenFor] = useState<string | null>(null);
   const live = view.activeCall;
@@ -99,7 +131,8 @@ export function Handset({ view, feed, snapshot, config, controls, now, onRestage
     api.restage().then(onRestaged, (error: Error) => setRestageNote(`The sandbox did not restage: ${error.message}`));
   };
   const armed = view.reveal.keypad === "armed";
-  const padOpen = armed || (view.reveal.keypad === "on-demand" && padOpenFor === live?.callSid);
+  const handOpenKey = handOpenedKeypadKey(view);
+  const padOpen = armed || (view.reveal.keypad === "on-demand" && padOpenFor === handOpenKey);
 
   return (
     <aside className="handset" aria-label="Handset">
@@ -157,11 +190,13 @@ export function Handset({ view, feed, snapshot, config, controls, now, onRestage
       )}
       <Diagnosis view={view} onInspect={onInspect} />
       {view.reveal.proposal && <Proposal view={view} snapshot={snapshot} config={config} />}
-      {padOpen && <Keypad view={view} feed={feed} config={config} controls={controls} now={now} onClose={armed ? null : () => setPadOpenFor(null)} />}
+      {padOpen && (
+        <Keypad view={view} feed={feed} config={config} controls={controls} now={now} keyboard={!inspecting} onDock={onKeypadDock} onClose={armed ? null : () => setPadOpenFor(null)} />
+      )}
       {view.reveal.verification && <Verification view={view} config={config} />}
       {view.reveal.handoff && <Handoff view={view} snapshot={snapshot} />}
       {view.reveal.keypad === "on-demand" && !padOpen && (
-        <button className="padopen" onClick={() => setPadOpenFor(live!.callSid)} data-testid="keypad-open">
+        <button className="padopen" onClick={() => setPadOpenFor(handOpenKey)} data-testid="keypad-open">
           <svg viewBox="0 0 14 14" aria-hidden="true">
             <path d="M2 2h2v2H2zM6 2h2v2H6zM10 2h2v2h-2zM2 6h2v2H2zM6 6h2v2H6zM10 6h2v2h-2zM2 10h2v2H2zM6 10h2v2H6zM10 10h2v2h-2z" />
           </svg>

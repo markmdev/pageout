@@ -1,4 +1,5 @@
 import { useCallback, useRef } from "react";
+import { prefersReducedMotion, watchReducedMotion } from "../motion.ts";
 
 type FieldProps = { turbulence: number; voiceAt: number | null };
 
@@ -20,7 +21,6 @@ export function Field({ turbulence, voiceAt }: FieldProps) {
   const animate = useCallback((canvas: HTMLCanvasElement | null) => {
     if (!canvas) return;
     const ctx = canvas.getContext("2d")!;
-    const still = window.matchMedia("(prefers-reduced-motion: reduce)");
     const app = canvas.closest(".app") ?? document.documentElement;
     let frame = 0;
     let last = 0;
@@ -81,16 +81,16 @@ export function Field({ turbulence, voiceAt }: FieldProps) {
     const start = () => {
       cancelAnimationFrame(frame);
       fit();
-      if (still.matches) paint(0);
+      if (prefersReducedMotion()) paint(0);
       else frame = requestAnimationFrame(loop);
     };
     start();
     window.addEventListener("resize", start);
-    still.addEventListener("change", start);
+    const unwatch = watchReducedMotion(start);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", start);
-      still.removeEventListener("change", start);
+      unwatch();
     };
   }, []);
 

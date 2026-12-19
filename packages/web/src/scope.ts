@@ -4,7 +4,8 @@ export type RatePoint = { at: number; rate: number };
 export type Point = { x: number; y: number };
 export type Caption = { x: number; text: string };
 
-export function rollingErrorRate(ticks: TrafficSample[], from: number, stepMs: number, windowMs: number): RatePoint[][] {
+export function rollingErrorRate(samples: TrafficSample[], from: number, stepMs: number, windowMs: number): RatePoint[][] {
+  const ticks = samples.toSorted((a, b) => a.sentAt - b.sentAt);
   const last = ticks.at(-1);
   if (!last) return [];
   const runs: RatePoint[][] = [];

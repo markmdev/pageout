@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type FormEvent, type UIEvent } from "react";
 import { isProtocolDetail, type Feed } from "../model.ts";
+import { prefersReducedMotion } from "../motion.ts";
 import type { CallControls } from "../useCall.ts";
 import type { View } from "../view.ts";
 
@@ -56,7 +57,7 @@ function Simulator({ view, controls }: { view: View; controls: CallControls }) {
   );
 }
 
-export function CallPanel({ feed, view, controls }: { feed: Feed; view: View; controls: CallControls }) {
+export function CallPanel({ feed, view, controls, keypadDocked }: { feed: Feed; view: View; controls: CallControls; keypadDocked: boolean }) {
   const pinned = useRef(true);
   const [scrolled, setScrolled] = useState(false);
   const lines = feed.lines.filter((line) => !isProtocolDetail(line));
@@ -78,9 +79,18 @@ export function CallPanel({ feed, view, controls }: { feed: Feed; view: View; co
     setScrolled(box.scrollTop > 2);
   };
 
+  const clearTheDock = useCallback(
+    (section: HTMLElement | null) => {
+      if (!section || !keypadDocked) return;
+      const box = section.getBoundingClientRect();
+      if (box.bottom > 0 && box.top < window.innerHeight) section.scrollIntoView({ block: "end", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    },
+    [keypadDocked],
+  );
+
   const mine = controls.mine && view.activeCall !== null;
   return (
-    <section className={`call${mine ? " mine" : ""}`} aria-label="Call">
+    <section className={`call${mine ? " mine" : ""}`} ref={clearTheDock} aria-label="Call">
       <div className={`log${scrolled ? " scrolled" : ""}`} ref={followLatest} onScroll={onScroll} role="log" aria-label="Call transcript" data-testid="transcript">
         {lines.map((line) =>
           line.kind === "sys" ? (

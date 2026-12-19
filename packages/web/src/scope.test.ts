@@ -24,6 +24,30 @@ describe("the checkout error-rate trace", () => {
     expect(runs[1]!.map((p) => p.rate)).toEqual([0, 0]);
   });
 
+  test("counts each window by send time when responses arrive out of order", () => {
+    const sent = [..."0011101110001111011100"].map((c, i) => ({ sentAt: 10_000 + i * 200, ok: c === "0", ms: c === "0" ? 12 : 815 }));
+    const arrived: TrafficSample[] = sent.toSorted((a, b) => a.sentAt + a.ms - (b.sentAt + b.ms)).map((sample, i) => ({ ...sample, seq: i + 1 }));
+    const late = arrived.findIndex((sample, i) => i > 0 && sample.sentAt < arrived[i - 1]!.sentAt);
+    expect(late, "the generated arrival order has a request sent before the one that arrived ahead of it").toBeGreaterThan(0);
+    expect(arrived[late - 1]!.sentAt - arrived[late]!.sentAt).toBeGreaterThanOrEqual(400);
+
+    const points = rollingErrorRate(arrived, 10_000, 200, 3000).flat();
+    const counted = (at: number) => {
+      const inWindow = sent.filter((sample) => at - 3000 < sample.sentAt && sample.sentAt <= at);
+      return inWindow.filter((sample) => !sample.ok).length / inWindow.length;
+    };
+    expect(points.map((p) => [p.at, p.rate])).toEqual(sent.map((sample) => [sample.sentAt, counted(sample.sentAt)]));
+  });
+
+  test("leaves the caller's arrival-ordered samples untouched", () => {
+    const arrived = [
+      { seq: 1, sentAt: 2000, ok: true, ms: 5 },
+      { seq: 2, sentAt: 1597, ok: false, ms: 900 },
+    ];
+    expect(rollingErrorRate(arrived, 1000, 200, 3000).flat().at(-1)).toEqual({ at: 2000, rate: 0.5 });
+    expect(arrived.map((sample) => sample.seq)).toEqual([1, 2]);
+  });
+
   test("has nothing to draw without traffic", () => {
     expect(rollingErrorRate([], 0, 200, 1000)).toEqual([]);
   });

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { Config, ProbeWindow, ProposalView, Snapshot, Stage, TimelineEntry } from "./api.ts";
 import { applyEvent, emptyFeed, type Feed } from "./model.ts";
-import { deriveView } from "./view.ts";
+import { deriveView, handOpenedKeypadKey } from "./view.ts";
 
 const NOW = Date.parse("2026-12-17T19:07:00.000Z");
 const config: Config = {
@@ -189,6 +189,19 @@ describe("what the bridge puts on screen, and when", () => {
     expect(applying.reveal).toMatchObject({ keypad: "armed", verification: false });
     const verifying = deriveView(snapshotAt("verifying", { timeline: [applied], actuations: 1, proposals: [consumed] }), onCall(), config, NOW);
     expect(verifying.reveal).toMatchObject({ keypad: "on-demand", proposal: true, verification: true, handoff: false });
+  });
+
+  test("a keypad opened by hand is forgotten once a proposal takes over, and stays put when reopened after it", () => {
+    const consumed = { ...pending, status: "consumed" as const };
+    const early = handOpenedKeypadKey(deriveView(snapshotAt("diagnosing", { timeline: [diagnostic] }), onCall(), config, NOW));
+    const proposed = handOpenedKeypadKey(deriveView(snapshotAt("proposed", { proposals: [pending] }), onCall(), config, NOW));
+    const verifying = handOpenedKeypadKey(deriveView(snapshotAt("verifying", { timeline: [applied], actuations: 1, proposals: [consumed] }), onCall(), config, NOW));
+    const reproposed = handOpenedKeypadKey(deriveView(snapshotAt("proposed", { proposals: [consumed, { ...pending, id: "p2" }] }), onCall(), config, NOW));
+    expect(early).not.toBeNull();
+    expect(proposed).not.toBe(early);
+    expect(verifying).toBe(proposed);
+    expect(reproposed).not.toBe(verifying);
+    expect(handOpenedKeypadKey(deriveView(snapshotAt("verifying", { timeline: [applied], actuations: 1, proposals: [consumed] }), emptyFeed(), config, NOW))).toBeNull();
   });
 
   test("handoff appears once the recovery is verified, and the keypad goes when the call ends", () => {

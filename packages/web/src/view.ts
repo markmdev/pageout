@@ -36,6 +36,9 @@ export type View = {
   canRestage: boolean;
 };
 
+export const handOpenedKeypadKey = (view: Pick<View, "activeCall" | "proposalView">): string | null =>
+  view.activeCall ? `${view.activeCall.callSid} ${view.proposalView?.id ?? "before any proposal"}` : null;
+
 const APPLIED_STAGES: Stage[] = ["verifying", "resolved", "verify_failed", "handed_off"];
 const VERIFY_WINDOWS = 3;
 const NOTE_LIFETIME_MS = 6000;

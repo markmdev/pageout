@@ -47,7 +47,17 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   const closeInspector = async () => {
     await page.keyboard.press("Escape");
     await expect(inspector).toBeHidden();
+    await expect.poll(() => page.evaluate(() => location.hash), { message: "the address drops #inspect once the sheet is closed" }).toBe("");
   };
+  const onScreen = (testId: string) =>
+    page.getByTestId(testId).evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return box.width > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+    });
+  const keypadRequests: string[] = [];
+  page.on("request", (sent) => {
+    if (/\/api\/local\/calls\/[^/]+\/dtmf$/.test(new URL(sent.url()).pathname)) keypadRequests.push(sent.postData() ?? "");
+  });
 
   await page.goto("/");
   const title = page.getByRole("heading", { level: 1 });
@@ -98,14 +108,39 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await shot("2e-inspector-locks");
   await closeInspector();
 
-  await page.getByRole("button", { name: "“OK, roll back.”" }).click();
+  if (!phone) {
+    await test.step("a keypad opened before any proposal refuses the digits and stays out of the way later", async () => {
+      await page.getByTestId("keypad-open").click();
+      await expect(keypad).toBeVisible();
+      await press("7#");
+      await expect(page.getByTestId("padnote")).toHaveText("no_pending_proposal · digits ignored · nothing changed");
+    });
+  }
+
+  const rollBack = page.getByRole("button", { name: "“OK, roll back.”" });
+  await (phone ? rollBack.tap() : rollBack.click());
   const card = page.getByTestId("proposal-card");
   await expect(card).toHaveAttribute("data-tone", "pending", { timeout: 30_000 });
+  await test.step("the pending keypad and its countdown are on screen where the caller already is, with no scrolling", async () => {
+    await expect.poll(() => onScreen("keypad"), { message: "keypad inside the viewport" }).toBe(true);
+    await expect.poll(() => onScreen(phone ? "pad-ttl" : "ttl"), { message: "countdown inside the viewport" }).toBe(true);
+  });
   await expect(card).toContainText("awaiting keypad · 0 of 4 keyed");
-  await expect(keypad).toBeVisible();
   await expect(page.getByTestId("verification")).toHaveCount(0);
   await expect(transcript).toContainText("Saying it won't count.", { timeout: 30_000 });
   const code = /key ((?:\d, ){3}\d), then pound/.exec(await transcript.innerText())![1]!.replaceAll(", ", "");
+  await test.step("the spoken code stays readable above the keypad", async () => {
+    const readable = () =>
+      transcript.locator(".ln.by-bridge", { hasText: "then pound" }).last().evaluate((line) => {
+        const box = line.getBoundingClientRect();
+        const pad = document.querySelector('[data-testid="keypad"]')!;
+        const floor = getComputedStyle(pad).position === "fixed" ? pad.getBoundingClientRect().top : window.innerHeight;
+        return box.top >= 0 && box.bottom <= floor;
+      });
+    await expect.poll(readable, { message: "code line inside the viewport and not under the keypad" }).toBe(true);
+    await expect.poll(() => onScreen("keypad")).toBe(true);
+    await page.screenshot({ path: join(dir, "2g-keypad-in-reach.png"), animations: "disabled" });
+  });
 
   await page.getByRole("button", { name: "Try saying the digits" }).click();
   await expect(transcript).toContainText("Approval refused on spoken digits", { timeout: 20_000 });
@@ -127,6 +162,27 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(card).toContainText("awaiting keypad · 0 of 4 keyed");
   await expect(page.getByTestId("entry")).toHaveText("#");
   await shot("2d-keypad-cleared", { top: ".prop" });
+
+  await test.step("typing the valid code inside Inspect sends nothing; after Escape the keyboard reaches the keypad again", async () => {
+    const before = keypadRequests.length;
+    const binding = await inspect("inspect-proposal");
+    await binding.locator("summary").focus();
+    for (const key of `*${code}#`) await page.keyboard.press(key);
+    await expect(binding.locator("summary")).toBeFocused();
+    await page.waitForTimeout(1500);
+    expect(keypadRequests.slice(before), "keypad requests sent while Inspect was open").toEqual([]);
+    await expect(page.getByTestId("entry")).toHaveText("#");
+    const held = (await (await request.get("/api/incident")).json()) as { actuations: number; proposals: { status: string }[]; liveRelease: { release: string } };
+    expect([held.actuations, held.proposals.at(-1)?.status, held.liveRelease.release]).toEqual([0, "pending", "v2.14.2-bad"]);
+    await expect(binding).toContainText(/Actuations\s*0/);
+    await closeInspector();
+
+    await page.keyboard.press(code[0]!);
+    await expect(page.getByTestId("entry")).toHaveText(`${code[0]}#`);
+    await page.keyboard.press("*");
+    await expect(page.getByTestId("entry")).toHaveText("#");
+    expect(keypadRequests.length - before, "keypad requests once Inspect is closed").toBe(2);
+  });
   await press(code.slice(0, 2));
   await expect(card).toContainText("awaiting keypad · 2 of 4 keyed");
   await expect(card.getByTestId("ttl")).toHaveAttribute("aria-label", /^Expires in \d+ s$/);
@@ -144,8 +200,18 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(card).toContainText(/\d+ ms after #/);
   await expect(card).toContainText(/exactly 1 · PID \d+ terminated|exactly 1$/);
   await expect(page.getByTestId("window-1")).toContainText(/0\/[1-9]\d*/, { timeout: 40_000 });
-  await expect(keypad).toHaveCount(0);
+  await expect(keypad, "the keypad leaves once the rollback is applied, even if it was opened by hand earlier").toHaveCount(0);
   await shot("3a-verifying");
+
+  await test.step("the keypad reopens by hand, and a replayed code is refused", async () => {
+    const reopen = page.getByTestId("keypad-open");
+    await (phone ? reopen.tap() : reopen.click());
+    await expect.poll(() => onScreen("keypad"), { message: "reopened keypad inside the viewport" }).toBe(true);
+    await press(`${code}#`);
+    await expect(page.getByTestId("padnote")).toHaveText("code_already_used · replay refused · still 1 actuation");
+    await page.getByRole("button", { name: "Hide keypad" }).click();
+    await expect(keypad).toHaveCount(0);
+  });
 
   for (let attempt = 1; ; attempt++) {
     await expect(title).toHaveText(/Recovered, verified from outside|Rolled back, not verified yet/, { timeout: 120_000 });
@@ -184,7 +250,9 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(page.getByTestId("receipt-source")).toContainText("Local Sandbox Bridge · Simulated Voice Transport");
   await expect(results.locator(".ba .b")).toContainText(/[1-9]\d*\/\d+ failed/);
   await expect(results.locator(".ba .a")).toContainText(/0\/\d+ failed.*3\/3 windows clean/s);
-  for (const attempt of ["HTTP POST from this web page", "Spoken digits", "Wrong digits", "Another call, or the secondary responder asking"]) {
+  const refusedLive = ["HTTP POST from this web page", "Spoken digits", "Wrong digits", "Replay after the code was consumed", "Another call, or the secondary responder asking"];
+  if (!phone) refusedLive.push("Premature digits, before any proposal");
+  for (const attempt of refusedLive) {
     await expect(results.locator("tr", { hasText: attempt })).toContainText(/refused \d+×/);
   }
   await expect(page.getByTestId("planner")).toContainText("Deterministic router · $0 local mode");

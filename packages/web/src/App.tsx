@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from "react";
 import { api, type Config, type Snapshot } from "./api.ts";
 import { CallPanel } from "./components/CallPanel.tsx";
 import { Field } from "./components/Field.tsx";
@@ -51,11 +51,24 @@ function rootState(page: Page, view: View | null) {
 
 const INSPECT_HASH = "#inspect";
 
+const hashListeners = new Set<() => void>();
+const inspectLinked = (): boolean => location.hash === INSPECT_HASH;
+
+function watchHash(listener: () => void): () => void {
+  hashListeners.add(listener);
+  window.addEventListener("hashchange", listener);
+  return () => {
+    hashListeners.delete(listener);
+    window.removeEventListener("hashchange", listener);
+  };
+}
+
 function useInspector(): [boolean, (open: boolean) => void] {
-  const [open, setOpen] = useState(() => location.hash === INSPECT_HASH);
+  const open = useSyncExternalStore(watchHash, inspectLinked);
   const set = (next: boolean) => {
+    if (next === inspectLinked()) return;
     history.replaceState(null, "", location.pathname + location.search + (next ? INSPECT_HASH : ""));
-    setOpen(next);
+    for (const listener of hashListeners) listener();
   };
   return [open, set];
 }
@@ -65,16 +78,18 @@ type BridgeScreenProps = { bridge: Bridge; config: Config; snapshot: Snapshot; v
 function BridgeScreen({ bridge, config, snapshot, view, now, inspecting, inspect }: BridgeScreenProps) {
   const controls = useCall(config, snapshot, view.activeCall, bridge.refresh);
   const callerLabel = view.call === "secondary" ? "Secondary" : "Caller";
+  const [dockPx, setDockPx] = useState(0);
+  const dock: CSSProperties & { "--dock": string } = { "--dock": `${dockPx}px` };
   return (
-    <main className="bridge">
+    <main className="bridge" style={dock}>
       <div className="left">
         <Hero view={view} />
         <Stages view={view} />
         <Scope feed={bridge.feed} ticks={bridge.ticks} skewMs={bridge.clockSkewMs} trafficRps={config.trafficRps} callerLabel={callerLabel} />
-        {bridge.feed.lines.length > 0 && <CallPanel feed={bridge.feed} view={view} controls={controls} />}
+        {bridge.feed.lines.length > 0 && <CallPanel feed={bridge.feed} view={view} controls={controls} keypadDocked={dockPx > 0} />}
         <p className="foot">Sandbox · one isolated checkout-service and Postgres 16 · no production systems</p>
       </div>
-      <Handset view={view} feed={bridge.feed} snapshot={snapshot} config={config} controls={controls} now={now} onRestaged={bridge.refresh} onInspect={() => inspect(true)} />
+      <Handset view={view} feed={bridge.feed} snapshot={snapshot} config={config} controls={controls} now={now} inspecting={inspecting} onRestaged={bridge.refresh} onInspect={() => inspect(true)} onKeypadDock={setDockPx} />
       <Inspector open={inspecting} onClose={() => inspect(false)} view={view} snapshot={snapshot} config={config} feed={bridge.feed} controls={controls} />
     </main>
   );

@@ -92,7 +92,7 @@ export function Inspector({ open, onClose, view, snapshot, config, feed, control
   const primaryEnded = feed.calls.some((c) => c.role === "primary-oncall" && c.endedAt !== null);
 
   return (
-    <dialog className="sheet" ref={sync} onClose={onClose} onClick={(event) => event.target === event.currentTarget && onClose()} aria-label="Inspector" data-testid="inspector">
+    <dialog className="sheet" ref={sync} onClose={(event) => open && !event.currentTarget.open && onClose()} onClick={(event) => event.target === event.currentTarget && onClose()} aria-label="Inspector" data-testid="inspector">
       {open && (
         <div className="sheetin">
           <header className="sheethead">
@@ -120,7 +120,7 @@ export function Inspector({ open, onClose, view, snapshot, config, feed, control
                     ? [
                         { label: "Approver", value: ROLE_NAME[proposal.authorizedRole] },
                         { label: "Bound to", value: `${proposal.callSid} · single use` },
-                        { label: "Deadline", value: `${clock(proposal.expiresAt)} · ${Math.round(config.proposalTtlMs / 1000)} s after it was spoken` },
+                        { label: "Deadline", value: `${clock(proposal.expiresAt)} · ${Math.round(config.proposalTtlMs / 1000)} s from when it was issued` },
                       ]
                     : []),
                   { label: "Applies only by", value: `${config.codeLength} keypad digits, then #, on the live call` },
