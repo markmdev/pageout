@@ -19,6 +19,7 @@
     "test": "npm run test -w @pageout/server && npm run test -w @pageout/web",
     "start": "npm run build && npm run stack -w @pageout/server",
     "verify": "npm run verify -w @pageout/server",
-    "e2e": "npm run e2e -w @pageout/web"
+    "e2e": "npm run e2e -w @pageout/web",
+    "start:hosted": "node packages/server/scripts/stack.ts --stage-incident"
   }
 }
