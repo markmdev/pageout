@@ -60,9 +60,17 @@ The bridge shows each piece when it matters: the keypad at proposal time, the pr
 
 **Restage the fault** opens a new incident so the walk can be repeated. `npm run db:down` removes the database.
 
+## Run on Render Free with Neon Postgres 18
+
+Use a dedicated sandbox database in the same region as the web service. Build with `npm ci --include=dev && npm run build`, start with `npm run start:hosted`, and check `/api/config`. Set `BRIDGE_HOST=0.0.0.0` on Render only. The bridge takes Render's `PORT` and the other three services stay on loopback.
+
+Set `DATABASE_ADMIN_URL`, `CHECKOUT_DATABASE_URL` and `BRIDGE_DATABASE_URL` to direct Neon connections for the database owner, `checkout_app` and `pageout_app`. Supply separate random secrets for `CHECKOUT_ADMIN_SECRET` and `ALERT_HMAC_SECRET`. Set `RESET_IF_EMPTY=1` to seed once and reuse the database on wake. Once seeded, `SKIP_DB_RESET=1` also skips the check and lets you remove the admin URL. Without either setting the stack resets the database.
+
+Open the page and wait for the incident before calling. [Render Free can take about a minute to wake](https://render.com/docs/free#spinning-down-on-idle).
+
 ## Run on Twilio
 
-Fill the six required values at the bottom of `.env` (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_TWIML_APP_SID`, `PUBLIC_BASE_URL`) and optionally `TWILIO_PHONE_NUMBER` for PSTN dial-in, then point the TwiML App at `PUBLIC_BASE_URL/twilio/voice/sdk` (and the Twilio number's voice webhook at `PUBLIC_BASE_URL/twilio/voice` if configured). Every service listens on `127.0.0.1`, so `PUBLIC_BASE_URL` must be an `https://` tunnel or proxy to port 4100; anything else refuses to start.
+Set the six required values in `.env` locally or in Render's environment (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_TWIML_APP_SID`, `PUBLIC_BASE_URL`) and optionally `TWILIO_PHONE_NUMBER` for PSTN dial-in, then point the TwiML App at `PUBLIC_BASE_URL/twilio/voice/sdk` (and the Twilio number's voice webhook at `PUBLIC_BASE_URL/twilio/voice` if configured). Use the service's public HTTPS origin on Render or an HTTPS tunnel to port 4100 locally.
 
 ## Tests
 

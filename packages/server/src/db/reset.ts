@@ -4,6 +4,24 @@ import { requireEnv } from "../shared/env.ts";
 
 export const SEED_ORDERS = 2_000_000;
 
+export async function databaseSeeded(adminUrl: string): Promise<boolean> {
+  const client = new pg.Client({ connectionString: adminUrl });
+  await client.connect();
+  try {
+    const seed = await client.query(
+      `SELECT 1 FROM shop.release_state WHERE service = 'checkout-service'
+       AND (SELECT count(*) FROM shop.orders) >= $1`,
+      [SEED_ORDERS],
+    );
+    return seed.rowCount === 1;
+  } catch (error) {
+    if ((error as pg.DatabaseError).code === "42P01") return false;
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
 export async function resetDatabase(adminUrl: string, passwords: { checkout: string; bridge: string }): Promise<void> {
   const client = new pg.Client({ connectionString: adminUrl });
   await client.connect();

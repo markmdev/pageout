@@ -3,6 +3,9 @@ DROP SCHEMA IF EXISTS pageout CASCADE;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'checkout_app') THEN CREATE ROLE checkout_app LOGIN; END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pageout_app') THEN CREATE ROLE pageout_app LOGIN; END IF;
+  IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+    EXECUTE format('GRANT checkout_app, pageout_app TO %I', current_user);
+  END IF;
 END $$;
 GRANT pg_monitor, pg_signal_backend TO pageout_app;
 
