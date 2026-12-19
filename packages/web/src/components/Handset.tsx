@@ -1,23 +1,25 @@
 import { useCallback, useRef, useState } from "react";
-import { api, type Config, type Role } from "../api.ts";
+import { api, type Config, type Role, type Snapshot } from "../api.ts";
 import { mmss, phone } from "../format.ts";
 import type { Feed } from "../model.ts";
 import type { CallControls } from "../useCall.ts";
 import type { View } from "../view.ts";
+import { Diagnosis, Handoff, Proposal, Verification } from "./Evidence.tsx";
 
 const KEYS: [string, string][] = [["1", ""], ["2", "ABC"], ["3", "DEF"], ["4", "GHI"], ["5", "JKL"], ["6", "MNO"], ["7", "PQRS"], ["8", "TUV"], ["9", "WXYZ"], ["*", ""], ["0", "+"], ["#", ""]];
 const NO_CALL_NOTE = "No live call from this browser · the keypad only counts on the call";
 export const TRANSPORT_LABEL = { local: "Local Sandbox Bridge · Simulated Voice Transport", twilio: "Voice by Twilio Conversation Relay" } as const;
 
-type HandsetProps = { view: View; feed: Feed; config: Config; controls: CallControls; now: number; onRestaged(): void };
+type HandsetProps = { view: View; feed: Feed; snapshot: Snapshot; config: Config; controls: CallControls; now: number; onRestaged(): void; onInspect(): void };
+type KeypadProps = Pick<HandsetProps, "view" | "feed" | "config" | "controls" | "now"> & { onClose: (() => void) | null };
 
-function Keypad({ view, feed, config, controls, now }: Omit<HandsetProps, "onRestaged">) {
+function Keypad({ view, feed, config, controls, now, onClose }: KeypadProps) {
   const [hit, setHit] = useState<string | null>(null);
   const [localNote, setLocalNote] = useState<{ text: string; at: number } | null>(null);
   const press = useRef((_key: string) => {});
   press.current = (key: string) => {
     setHit(key);
-    window.setTimeout(() => setHit((current) => (current === key ? null : current)), 130);
+    window.setTimeout(() => setHit((current) => (current === key ? null : current)), 160);
     if (!controls.mine) return setLocalNote({ text: view.activeCall && !controls.simulated ? "This call is on a phone · key the code on that phone's keypad" : NO_CALL_NOTE, at: now });
     setLocalNote(null);
     controls.press(key);
@@ -39,10 +41,14 @@ function Keypad({ view, feed, config, controls, now }: Omit<HandsetProps, "onRes
   const note = localNote && now - localNote.at < 6000 ? localNote.text : view.pad.note;
   const refused = view.pad.refused || note === localNote?.text;
   return (
-    <div className="padwrap" ref={listenForKeys}>
+    <section className="padwrap" ref={listenForKeys} data-testid="keypad" aria-label="Phone keypad">
       <div className="padhead">
         <span>{view.pad.head}</span>
-        <em>{view.proposal === "pending" ? `expires in ${Math.ceil(view.ttlMs / 1000)} s` : ""}</em>
+        {onClose && (
+          <button className="more" onClick={onClose}>
+            Hide keypad
+          </button>
+        )}
       </div>
       <div
         className={`entry${view.proposal === "pending" ? " pend" : ""}${accepted ? " acc" : ""}${refused ? " err" : ""}${view.pad.overflow ? " over" : ""}`}
@@ -52,7 +58,7 @@ function Keypad({ view, feed, config, controls, now }: Omit<HandsetProps, "onRes
       >
         {cells.map((c, i) => (
           <span key={i} className={c === " " ? "" : "f"}>
-            {c === " " ? "" : c}
+            {c === " " ? "" : <b key={c}>{c}</b>}
           </span>
         ))}
         <span className={`hash${accepted ? " f" : ""}`}>#</span>
@@ -68,14 +74,14 @@ function Keypad({ view, feed, config, controls, now }: Omit<HandsetProps, "onRes
       <p className={`padnote${refused ? " err" : ""}`} data-testid="padnote">
         {note}
       </p>
-    </div>
+    </section>
   );
 }
 
-export function Handset({ view, feed, config, controls, now, onRestaged }: HandsetProps) {
+export function Handset({ view, feed, snapshot, config, controls, now, onRestaged, onInspect }: HandsetProps) {
   const [restageNote, setRestageNote] = useState<string | null>(null);
+  const [padOpenFor, setPadOpenFor] = useState<string | null>(null);
   const live = view.activeCall;
-  const primaryEnded = feed.calls.some((c) => c.role === "primary-oncall" && c.endedAt !== null);
   const callLine =
     view.call === "primary"
       ? `Primary On-Call · ${live!.callSid}`
@@ -88,15 +94,15 @@ export function Handset({ view, feed, config, controls, now, onRestaged }: Hands
           : "No one on the bridge";
   const role: Role = view.nextRole;
   const roleName = role === "primary-oncall" ? "Primary On-Call" : "Secondary Responder";
-  const start = (as: Role) => controls.start(as, "voice_sdk");
   const restage = () => {
     setRestageNote(null);
     api.restage().then(onRestaged, (error: Error) => setRestageNote(`The sandbox did not restage: ${error.message}`));
   };
+  const armed = view.reveal.keypad === "armed";
+  const padOpen = armed || (view.reveal.keypad === "on-demand" && padOpenFor === live?.callSid);
 
   return (
     <aside className="handset" aria-label="Handset">
-      <div className="grille" />
       <div className="disp">
         <span data-testid="call-line">{callLine}</span>
         <b>{live ? mmss((now - live.startedAt) / 1000) : "--:--"}</b>
@@ -104,42 +110,22 @@ export function Handset({ view, feed, config, controls, now, onRestaged }: Hands
           {TRANSPORT_LABEL[config.transport]}
         </span>
       </div>
-      <div className="lines">
-        <button className={`line${view.call === "primary" ? " on" : ""}`} disabled={live !== null || controls.starting} onClick={() => start("primary-oncall")}>
-          <i />
-          <span>
-            <b>Primary On-Call</b>
-            <small>Away from keyboard · holds the rollback approval</small>
-          </span>
-          <em>{view.call === "primary" ? "On call" : primaryEnded ? "Call ended" : "Not on a call"}</em>
-        </button>
-        <button className={`line${view.call === "secondary" ? " on" : view.handoff === 1 && !live ? " ready" : ""}`} disabled={live !== null || controls.starting} onClick={() => start("secondary-responder")}>
-          <i />
-          <span>
-            <b>Secondary Responder</b>
-            <small>Joins later · gets the verified briefing</small>
-          </span>
-          <em>{view.call === "secondary" ? "On call" : view.handoff === 2 ? "Briefed" : view.handoff === 1 ? "Briefing ready · call in" : "Joins on handoff"}</em>
-        </button>
-      </div>
-      <div className="pickup">
-        <button className="cta" disabled={live !== null || controls.starting} onClick={() => start(role)} data-testid="call-button">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" />
-          </svg>
-          <span>{live ? "On the bridge" : controls.starting ? "Connecting" : role === "secondary-responder" ? "Call in as Secondary Responder" : "Call from this browser"}</span>
-          <small>
-            {live
-              ? callLine
-              : role === "secondary-responder"
+      {!live && (
+        <div className="pickup">
+          <button className="cta" disabled={controls.starting} onClick={() => controls.start(role, "voice_sdk")} data-testid="call-button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" />
+            </svg>
+            <span>{controls.starting ? "Connecting" : role === "secondary-responder" ? "Call in as Secondary Responder" : "Call from this browser"}</span>
+            <small>
+              {role === "secondary-responder"
                 ? "Second-responder redial · fresh CallSid"
                 : config.transport === "local"
                   ? `As ${roleName} · local call simulator · no audio`
                   : `As ${roleName} · Twilio Voice JS SDK · no install`}
-          </small>
-        </button>
-        {!live &&
-          (config.transport === "twilio" && config.phoneNumber ? (
+            </small>
+          </button>
+          {config.transport === "twilio" && config.phoneNumber ? (
             <a className="dial" href={`tel:${config.phoneNumber}`}>
               <small>or dial from any phone</small>
               <b>{phone(config.phoneNumber)}</b>
@@ -149,20 +135,39 @@ export function Handset({ view, feed, config, controls, now, onRestaged }: Hands
               <small>or simulate the phone line</small>
               <b className="nonum">PSTN route · no number assigned</b>
             </button>
-          ))}
-        {view.canRestage && (
-          <button className="restage" onClick={restage} data-testid="restage">
-            <b>Restage the fault</b>
-            New incident · the sandbox deploys the bad release again
-          </button>
-        )}
-        {(controls.error ?? restageNote) && (
-          <p className="callnote" role="alert">
-            {controls.error ?? restageNote}
-          </p>
-        )}
-      </div>
-      <Keypad view={view} feed={feed} config={config} controls={controls} now={now} />
+          )}
+          {view.canRestage && (
+            <button className="restage" onClick={restage} data-testid="restage">
+              <b>Restage the fault</b>
+              new incident · bad release again
+            </button>
+          )}
+          {(controls.error ?? restageNote) && (
+            <p className="callnote" role="alert">
+              {controls.error ?? restageNote}
+            </p>
+          )}
+        </div>
+      )}
+      {view.call === "none" && (
+        <p className="away">
+          The primary on-call is away from the laptop. Pick up the way they would: by phone.
+          {config.transport === "local" ? " Here the phone is simulated: typed Relay frames, no audio." : ""}
+        </p>
+      )}
+      <Diagnosis view={view} onInspect={onInspect} />
+      {view.reveal.proposal && <Proposal view={view} snapshot={snapshot} config={config} />}
+      {padOpen && <Keypad view={view} feed={feed} config={config} controls={controls} now={now} onClose={armed ? null : () => setPadOpenFor(null)} />}
+      {view.reveal.verification && <Verification view={view} config={config} />}
+      {view.reveal.handoff && <Handoff view={view} snapshot={snapshot} />}
+      {view.reveal.keypad === "on-demand" && !padOpen && (
+        <button className="padopen" onClick={() => setPadOpenFor(live!.callSid)} data-testid="keypad-open">
+          <svg viewBox="0 0 14 14" aria-hidden="true">
+            <path d="M2 2h2v2H2zM6 2h2v2H6zM10 2h2v2h-2zM2 6h2v2H2zM6 6h2v2H6zM10 6h2v2h-2zM2 10h2v2H2zM6 10h2v2H6zM10 10h2v2h-2z" />
+          </svg>
+          Open the phone keypad
+        </button>
+      )}
     </aside>
   );
 }

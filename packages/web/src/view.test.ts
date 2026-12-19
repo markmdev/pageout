@@ -90,7 +90,7 @@ describe("the proposal card", () => {
     for (const digit of ["8", "5"]) applyEvent(feed, { type: "frame", direction: "in", callSid: "CA…2397", role: "primary-oncall", at: NOW - 1000, frame: { type: "dtmf", digit } });
     const view = deriveView(snapshotAt("proposed", { proposals: [pending] }), feed, config, NOW);
     expect([view.proposal, view.ttlMs, view.stageIndex]).toEqual(["pending", 41_000, 3]);
-    expect(view.card.rows.map((r) => r.value)).toEqual(["awaiting keypad · 2 of 4 keyed", "CA…2397 · single use", "41 s"]);
+    expect(view.card.rows.map((r) => r.value)).toEqual(["awaiting keypad · 2 of 4 keyed", "CA…2397 · single use"]);
     expect(view.pad.head).toBe("Confirm the rollback");
   });
 
@@ -153,5 +153,46 @@ describe("after the rollback", () => {
     expect([ready.handoff, ready.nextRole, ready.stageIndex]).toEqual([1, "secondary-responder", 6]);
     const briefed = deriveView(snapshotAt("handed_off", { timeline: [applied, entry("handoff_prepared")], actuations: 1 }), emptyFeed(), config, NOW);
     expect([briefed.handoff, briefed.stageIndex, briefed.canRestage]).toEqual([2, 7, true]);
+  });
+});
+
+describe("what the bridge puts on screen, and when", () => {
+  const applied = entry("rollback_applied", { appliedMs: 558, terminatedPids: [218], targetRelease: "v2.14.1-good" });
+  const blocker = { pid: 218, applicationName: "checkout-reconciler@v2.14.2-bad", release: "v2.14.2-bad", query: "SELECT 1", heldMs: 4800, locks: [{ relation: "shop.products", mode: "ShareRowExclusiveLock" }], waitingPids: [219] };
+  const diagnostic = entry("diagnostic", { snapshot: { blockers: [blocker], waitingTotal: 1 } });
+
+  test("an idle bridge shows no keypad, proposal, diagnosis, verification or handoff", () => {
+    const view = deriveView(snapshotAt("ingested"), emptyFeed(), config, NOW);
+    expect(view.reveal).toEqual({ keypad: "hidden", proposal: false, diagnosis: false, verification: false, handoff: false });
+  });
+
+  test("on a call the keypad is only available on demand until a proposal is pending", () => {
+    const calling = deriveView(snapshotAt("diagnosing", { timeline: [diagnostic] }), onCall(), config, NOW);
+    expect(calling.reveal).toEqual({ keypad: "on-demand", proposal: false, diagnosis: true, verification: false, handoff: false });
+    const proposed = deriveView(snapshotAt("proposed", { timeline: [diagnostic], proposals: [pending] }), onCall(), config, NOW);
+    expect(proposed.reveal).toMatchObject({ keypad: "armed", proposal: true, verification: false });
+  });
+
+  test("a pending proposal arms the keypad even for a page that is not on the call", () => {
+    const view = deriveView(snapshotAt("proposed", { proposals: [pending] }), emptyFeed(), config, NOW);
+    expect(view.reveal.keypad).toBe("armed");
+  });
+
+  test("an expired proposal stays on screen but no longer arms the keypad", () => {
+    const view = deriveView(snapshotAt("proposed", { proposals: [{ ...pending, expiresAt: new Date(NOW - 1).toISOString() }] }), onCall(), config, NOW);
+    expect(view.reveal).toMatchObject({ keypad: "on-demand", proposal: true });
+  });
+
+  test("the keypad stays armed while the accepted code is being applied, then verification takes its place", () => {
+    const consumed = { ...pending, status: "consumed" as const };
+    const applying = deriveView(snapshotAt("applying", { proposals: [consumed] }), onCall(), config, NOW);
+    expect(applying.reveal).toMatchObject({ keypad: "armed", verification: false });
+    const verifying = deriveView(snapshotAt("verifying", { timeline: [applied], actuations: 1, proposals: [consumed] }), onCall(), config, NOW);
+    expect(verifying.reveal).toMatchObject({ keypad: "on-demand", proposal: true, verification: true, handoff: false });
+  });
+
+  test("handoff appears once the recovery is verified, and the keypad goes when the call ends", () => {
+    const view = deriveView(snapshotAt("resolved", { timeline: [applied], actuations: 1 }), emptyFeed(), config, NOW);
+    expect(view.reveal).toEqual({ keypad: "hidden", proposal: true, diagnosis: false, verification: true, handoff: true });
   });
 });

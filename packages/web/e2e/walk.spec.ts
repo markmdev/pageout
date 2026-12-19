@@ -35,6 +35,19 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   const press = async (keys: string) => {
     for (const key of keys) await page.locator(`.key[data-k="${key}"]`).click();
   };
+  const inspector = page.getByTestId("inspector");
+  const keypad = page.getByTestId("keypad");
+  const inspect = async (section: string) => {
+    await page.getByTestId("inspect").click();
+    await expect(inspector).toBeVisible();
+    const details = page.getByTestId(section);
+    if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) await details.locator("summary").click();
+    return details;
+  };
+  const closeInspector = async () => {
+    await page.keyboard.press("Escape");
+    await expect(inspector).toBeHidden();
+  };
 
   await page.goto("/");
   const title = page.getByRole("heading", { level: 1 });
@@ -44,17 +57,27 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(title).toHaveText("Checkout is failing");
   await expect(page.locator(".inc")).toContainText(`${incidentId}checkout-service`);
   await expect(release).toHaveText("v2.14.2-bad");
-  await expect(page.locator(".prow.base")).toContainText(/[1-9]\d*\/\d+.*ms/, { timeout: 90_000 });
-  await expect(page.getByRole("button", { name: /Primary On-Call/ }).first()).toContainText("Not on a call");
-  await expect(page.getByRole("button", { name: /Secondary Responder/ }).first()).toContainText("Joins on handoff");
+  await expect(page.getByTestId("hero-kicker")).toHaveText("No-action baseline · independent probe", { timeout: 90_000 });
+  await expect(page.getByTestId("hero-failed")).toHaveText(/^[1-9]\d*\/\d+$/);
   expect(Number(await page.getByTestId("hero-number").innerText())).toBeGreaterThan(20);
   await expect(page.getByText("No call on the bridge")).toBeVisible();
   await expect(page.getByText(/Alert ingested .* by signed webhook/)).toBeVisible();
+  await expect(page.getByTestId("call-button")).toContainText("Call from this browser");
+  for (const staged of ["keypad", "keypad-open", "proposal-card", "locks", "verification", "handoff", "transcript"]) await expect(page.getByTestId(staged), `${staged} stays off the idle bridge`).toHaveCount(0);
   await page.waitForTimeout(1200);
   await shot("1-incident-bridge");
 
+  const lines = await inspect("inspect-lines");
+  await expect(lines.getByRole("button", { name: /Primary On-Call/ })).toContainText("Not on a call");
+  await expect(lines.getByRole("button", { name: /Secondary Responder/ })).toContainText("Joins on handoff");
+  await expect(page.getByTestId("inspect-locks")).toContainText("Not read yet");
+  await expect(page.getByTestId("inspect-proposal")).toContainText("not proposed");
+  await closeInspector();
+
   await page.getByTestId("call-button").click();
   await expect(page.getByText("No call on the bridge")).toBeHidden();
+  await expect(keypad).toHaveCount(0);
+  await expect(page.getByTestId("keypad-open")).toBeVisible();
   const transcript = page.getByTestId("transcript");
   await expect(transcript).toContainText("I propose rolling", { timeout: 40_000 });
   await page.getByRole("button", { name: "Barge in" }).click();
@@ -64,14 +87,23 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   const locks = page.getByTestId("locks");
   await expect(locks).toContainText(/PID \d+/, { timeout: 40_000 });
   await expect(locks).toContainText("ShareRowExclusiveLock");
-  await expect(locks).toContainText("checkout-reconciler@v2.14.2-bad");
   await expect(transcript).toContainText("Say roll back for a keypad code.", { timeout: 40_000 });
+  await expect(keypad).toHaveCount(0);
   await shot("2a-barge-in-locks");
+  await locks.getByRole("button", { name: "Inspect" }).click();
+  await expect(inspector).toBeVisible();
+  await expect(page.getByTestId("inspect-locks")).toContainText("checkout-reconciler@v2.14.2-bad");
+  await expect(page.getByTestId("inspect-locks")).toContainText(/SELECT .* FROM shop\.orders/);
+  await expect(page.getByTestId("inspect-relay").locator("summary")).toContainText(/\d+ notes/);
+  await shot("2e-inspector-locks");
+  await closeInspector();
 
   await page.getByRole("button", { name: "“OK, roll back.”" }).click();
   const card = page.getByTestId("proposal-card");
   await expect(card).toHaveAttribute("data-tone", "pending", { timeout: 30_000 });
   await expect(card).toContainText("awaiting keypad · 0 of 4 keyed");
+  await expect(keypad).toBeVisible();
+  await expect(page.getByTestId("verification")).toHaveCount(0);
   await expect(transcript).toContainText("Saying it won't count.", { timeout: 30_000 });
   const code = /key ((?:\d, ){3}\d), then pound/.exec(await transcript.innerText())![1]!.replaceAll(", ", "");
 
@@ -97,9 +129,14 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await shot("2d-keypad-cleared", { top: ".prop" });
   await press(code.slice(0, 2));
   await expect(card).toContainText("awaiting keypad · 2 of 4 keyed");
-  await expect(card).toContainText(/Expires in\s*\d+ s/);
+  await expect(card.getByTestId("ttl")).toHaveAttribute("aria-label", /^Expires in \d+ s$/);
   await expect(page.getByTestId("entry")).toHaveText(`${code.slice(0, 2)}#`);
   await shot("2b-keypad-proposal", { top: ".prop" });
+  const binding = await inspect("inspect-proposal");
+  await expect(binding).toContainText(/Bound to.*CA…\w{4} · single use/s);
+  await expect(binding.locator("summary")).toContainText("pending");
+  await shot("2f-inspector-proposal");
+  await closeInspector();
 
   await press(`${code.slice(2)}#`);
   await expect(card).toHaveAttribute("data-tone", "applied", { timeout: 30_000 });
@@ -107,6 +144,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(card).toContainText(/\d+ ms after #/);
   await expect(card).toContainText(/exactly 1 · PID \d+ terminated|exactly 1$/);
   await expect(page.getByTestId("window-1")).toContainText(/0\/[1-9]\d*/, { timeout: 40_000 });
+  await expect(keypad).toHaveCount(0);
   await shot("3a-verifying");
 
   for (let attempt = 1; ; attempt++) {

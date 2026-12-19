@@ -50,11 +50,13 @@ npm start         # builds the page, starts four services, stages the fault
 Open http://127.0.0.1:4100/. Click **Call from this browser**, then walk it:
 
 1. **Barge in** while the bridge is still talking. It stops and checks the locks.
-2. Say **“OK, roll back.”** The hazard-striped card shows the one proposal and its countdown.
+2. Say **“OK, roll back.”** The hazard-striped card shows the one proposal and its countdown, and the keypad appears.
 3. Try the refusals: say the digits, say yes, key a wrong code. Nothing changes.
 4. Key the code, then `#`. The release switches and three probe windows run.
 5. Hand off, then **Call in as Secondary Responder** for the briefing.
 6. Open **Receipts** for the probe numbers, the refusal matrix, latency and cost.
+
+The bridge shows each piece when it matters: the keypad at proposal time, the probe windows once verification starts. **Inspect** opens the raw Postgres locks, the keypad binding, call admission, Relay notes and the incident ledger at any point.
 
 **Restage the fault** opens a new incident so the walk can be repeated. `npm run db:down` removes the database.
 

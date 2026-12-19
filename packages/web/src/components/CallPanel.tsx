@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState, type FormEvent, type UIEvent } from "react";
-import type { Config } from "../api.ts";
-import type { Feed } from "../model.ts";
+import { isProtocolDetail, type Feed } from "../model.ts";
 import type { CallControls } from "../useCall.ts";
 import type { View } from "../view.ts";
 
@@ -31,7 +30,7 @@ function Simulator({ view, controls }: { view: View; controls: CallControls }) {
   return (
     <div className="sim" data-testid="simulator">
       <p className="simhead">
-        <span>Local interactive call simulator</span>
+        <span>Your side of the call</span>
         <em>typed Relay frames · no audio</em>
       </p>
       <div className="simrow">
@@ -45,23 +44,24 @@ function Simulator({ view, controls }: { view: View; controls: CallControls }) {
             {s.label ?? `“${s.text}”`}
           </button>
         ))}
-        <button className="chip end" onClick={controls.hangup}>
-          Hang up
-        </button>
       </div>
       <form className="simsay" onSubmit={submit}>
         <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Say anything to the bridge" aria-label="Say anything to the bridge" maxLength={400} />
         <button type="submit">Say</button>
       </form>
+      <button className="chip end" onClick={controls.hangup}>
+        Hang up
+      </button>
     </div>
   );
 }
 
-export function CallPanel({ feed, view, config, controls }: { feed: Feed; view: View; config: Config; controls: CallControls }) {
+export function CallPanel({ feed, view, controls }: { feed: Feed; view: View; controls: CallControls }) {
   const pinned = useRef(true);
   const [scrolled, setScrolled] = useState(false);
-  const last = feed.lines.at(-1);
-  const signature = `${feed.lines.length}:${last?.text.length ?? 0}:${last?.cut ?? ""}`;
+  const lines = feed.lines.filter((line) => !isProtocolDetail(line));
+  const last = lines.at(-1);
+  const signature = `${lines.length}:${last?.text.length ?? 0}:${last?.cut ?? ""}`;
 
   const followLatest = useCallback(
     (box: HTMLDivElement | null) => {
@@ -78,41 +78,29 @@ export function CallPanel({ feed, view, config, controls }: { feed: Feed; view: 
     setScrolled(box.scrollTop > 2);
   };
 
+  const mine = controls.mine && view.activeCall !== null;
   return (
-    <section className="panel call">
-      <header className="ph">
-        <span>Call</span>
-        <em>{config.transport === "twilio" ? "Twilio Conversation Relay · interruptible" : "Simulated Relay frames · interruptible"}</em>
-      </header>
-      {feed.lines.length > 0 ? (
-        <div className={`log${scrolled ? " scrolled" : ""}`} ref={followLatest} onScroll={onScroll} role="log" aria-label="Call transcript" data-testid="transcript">
-          {feed.lines.map((line) =>
-            line.kind === "sys" ? (
-              <div key={line.id} className={`ln sys ${line.tone}`}>
-                <span className="tx">{line.text}</span>
-              </div>
-            ) : (
-              <div key={line.id} className={`ln by-${line.kind}${line.cut ? " cut" : ""}`}>
-                <span className="who">{line.who}</span>
-                <span className="tx">{line.text}</span>
-              </div>
-            ),
-          )}
-        </div>
-      ) : (
-        <p className="logidle">
-          The primary on-call is away from the laptop. Pick up the way they would: by phone.
-          {config.transport === "local" ? " Here the phone is simulated: typed Relay frames, no audio." : ""}
-        </p>
-      )}
-      {controls.simulated && controls.mine && view.activeCall && <Simulator view={view} controls={controls} />}
-      {!controls.simulated && controls.mine && view.activeCall && (
+    <section className={`call${mine ? " mine" : ""}`} aria-label="Call">
+      <div className={`log${scrolled ? " scrolled" : ""}`} ref={followLatest} onScroll={onScroll} role="log" aria-label="Call transcript" data-testid="transcript">
+        {lines.map((line) =>
+          line.kind === "sys" ? (
+            <div key={line.id} className={`ln sys ${line.tone}`}>
+              <span className="tx">{line.text}</span>
+            </div>
+          ) : (
+            <div key={line.id} className={`ln by-${line.kind}${line.cut ? " cut" : ""}`}>
+              <span className="who">{line.who}</span>
+              <span className="tx">{line.text}</span>
+            </div>
+          ),
+        )}
+      </div>
+      {mine && controls.simulated && <Simulator view={view} controls={controls} />}
+      {mine && !controls.simulated && (
         <div className="sim">
-          <div className="simrow">
-            <button className="chip end" onClick={controls.hangup}>
-              Hang up
-            </button>
-          </div>
+          <button className="chip end" onClick={controls.hangup}>
+            Hang up
+          </button>
         </div>
       )}
     </section>

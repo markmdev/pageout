@@ -5,6 +5,8 @@ import { CLEAR_KEY, liveCall, REFUSAL_COPY, type CallView, type Feed } from "./m
 export type ProposalState = "none" | "pending" | "accepted" | "expired";
 export type CallState = "none" | "primary" | "secondary" | "ended";
 
+export type KeypadReveal = "hidden" | "on-demand" | "armed";
+
 export type WindowRow = { index: number; state: "waiting" | "measuring" | "clean" | "failed"; requests: number; errors: number; sequence: string; p99Ms: number | null };
 
 export type View = {
@@ -28,7 +30,8 @@ export type View = {
   windows: WindowRow[];
   verifyTotals: { requests: number; errors: number; worstP99Ms: number | null };
   hero: { big: string; caption: string; kicker: string; title: string; sub: string; severity: string; failed: string; p99: string; release: string };
-  card: { tag: string; tone: "idle" | "pending" | "refused" | "applied" | "expired"; rows: { label: string; value: string; kind?: "state" | "ttl" }[] };
+  card: { tag: string; tone: "idle" | "pending" | "refused" | "applied" | "expired"; rows: { label: string; value: string; kind?: "state" }[] };
+  reveal: { keypad: KeypadReveal; proposal: boolean; diagnosis: boolean; verification: boolean; handoff: boolean };
   pad: { head: string; note: string; refused: boolean; keyed: string; overflow: boolean };
   canRestage: boolean;
 };
@@ -146,7 +149,6 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
   const refusedNote = feed.keypad?.outcome === "rejected" ? feed.keypad : null;
   const bound = proposalView ? `${proposalView.callSid} · single use` : "";
   const ttlMs = proposal === "pending" && proposalView ? Math.max(0, Date.parse(proposalView.expiresAt) - now) : 0;
-  const expiresIn = `${Math.ceil(ttlMs / 1000)} s`;
   const overflow = feed.entry.length > config.codeLength;
   const keyed = `${feed.entry.length} of ${config.codeLength} keyed${overflow ? ` — press ${CLEAR_KEY} to clear` : ""}`;
   const card: View["card"] = applied
@@ -169,7 +171,6 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
                 ? { label: "Confirmation", value: `refused: ${refusedNote.reason} · nothing changed`, kind: "state" }
                 : { label: "Confirmation", value: `awaiting keypad · ${keyed}`, kind: "state" },
               { label: "Bound to", value: bound },
-              { label: "Expires in", value: expiresIn, kind: "ttl" },
             ],
           }
         : proposal === "expired"
@@ -216,6 +217,13 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
     hero,
     card,
     pad,
+    reveal: {
+      keypad: proposal === "pending" || (proposal === "accepted" && !applied) ? "armed" : activeCall ? "on-demand" : "hidden",
+      proposal: proposal !== "none" || applied,
+      diagnosis: locks !== null,
+      verification: applied,
+      handoff: verified,
+    },
     canRestage: !activeCall && stage !== null && ["resolved", "handed_off", "verify_failed", "apply_failed"].includes(stage),
   };
 }

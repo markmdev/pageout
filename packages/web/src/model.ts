@@ -243,6 +243,8 @@ export function applyEvent(feed: Feed, event: BridgeEvent): void {
   }
 }
 
+export const isProtocolDetail = (line: Line): boolean => line.kind === "sys" && (line.tone === "tool" || line.tone === "");
+
 export function liveCall(feed: Feed): CallView | null {
   const call = feed.calls.at(-1);
   return call && call.endedAt === null ? call : null;
