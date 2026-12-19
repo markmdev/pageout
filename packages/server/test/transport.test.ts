@@ -34,7 +34,10 @@ await test("no Twilio credentials means the local sandbox with throwaway credent
   assert.deepEqual(live.transport, { kind: "twilio", phoneNumber: "+15005550006" });
   assert.equal(live.twilio.publicBaseUrl, "https://bridge.example");
   assert.equal(live.twilio.apiBase, "https://api.twilio.com");
-  assert.throws(() => voiceFromEnv({ ...TWILIO_ENV, TWILIO_API_KEY_SECRET: "", TWILIO_PHONE_NUMBER: undefined }), /half configured\. Set TWILIO_API_KEY_SECRET, TWILIO_PHONE_NUMBER/);
+  const sdkOnly = voiceFromEnv({ ...TWILIO_ENV, TWILIO_PHONE_NUMBER: undefined });
+  assert.deepEqual(sdkOnly.transport, { kind: "twilio", phoneNumber: null });
+  assert.throws(() => voiceFromEnv({ ...TWILIO_ENV, TWILIO_API_KEY_SECRET: "", TWILIO_PHONE_NUMBER: undefined }), /half configured\. Set TWILIO_API_KEY_SECRET\b/);
+  assert.throws(() => voiceFromEnv({ TWILIO_PHONE_NUMBER: "+15005550006" }), /half configured\. Set TWILIO_ACCOUNT_SID/);
   for (const url of ["http://bridge.example", "bridge.example", "wss://bridge.example"]) assert.throws(() => voiceFromEnv({ ...TWILIO_ENV, PUBLIC_BASE_URL: url }), /PUBLIC_BASE_URL must be an https:\/\/ URL/, url);
   assert.equal(voiceFromEnv({ ...TWILIO_ENV, PUBLIC_BASE_URL: "https://bridge.example/pageout/" }).twilio.publicBaseUrl, "https://bridge.example/pageout");
 });

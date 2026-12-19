@@ -18,7 +18,7 @@ Keypad confirmation is a signal on one call for one proposal. It is not identity
 
 | | Local Sandbox Bridge | Twilio |
 |---|---|---|
-| When | No `TWILIO_*` values set | All seven values set |
+| When | No `TWILIO_*` values set | Six required Voice SDK values set (`TWILIO_PHONE_NUMBER` optional for PSTN dial-in) |
 | Voice | Simulated: typed Conversation Relay frames over a real WebSocket, signed TwiML webhooks, no audio | Conversation Relay over the phone network or the Voice JS SDK |
 | Cost | $0 | Twilio usage |
 
@@ -62,7 +62,7 @@ The bridge shows each piece when it matters: the keypad at proposal time, the pr
 
 ## Run on Twilio
 
-Fill the seven values at the bottom of `.env` (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_TWIML_APP_SID`, `TWILIO_PHONE_NUMBER`, `PUBLIC_BASE_URL`), then point the Twilio number's voice webhook at `PUBLIC_BASE_URL/twilio/voice` and the TwiML App at `PUBLIC_BASE_URL/twilio/voice/sdk`. Every service listens on `127.0.0.1`, so `PUBLIC_BASE_URL` must be an `https://` tunnel or proxy to port 4100; anything else refuses to start.
+Fill the six required values at the bottom of `.env` (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_TWIML_APP_SID`, `PUBLIC_BASE_URL`) and optionally `TWILIO_PHONE_NUMBER` for PSTN dial-in, then point the TwiML App at `PUBLIC_BASE_URL/twilio/voice/sdk` (and the Twilio number's voice webhook at `PUBLIC_BASE_URL/twilio/voice` if configured). Every service listens on `127.0.0.1`, so `PUBLIC_BASE_URL` must be an `https://` tunnel or proxy to port 4100; anything else refuses to start.
 
 ## Tests
 

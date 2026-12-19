@@ -5,17 +5,18 @@ import type { BridgeConfig } from "./app.ts";
 import type { LlmConfig } from "./planner/anthropic.ts";
 import type { TwilioConfig } from "./twilio.ts";
 
-export type Transport = { kind: "twilio"; phoneNumber: string } | { kind: "local" };
+export type Transport = { kind: "twilio"; phoneNumber: string | null } | { kind: "local" };
 
-const TWILIO_ENV = [
+const TWILIO_REQUIRED_ENV = [
   "TWILIO_ACCOUNT_SID",
   "TWILIO_AUTH_TOKEN",
   "TWILIO_API_KEY_SID",
   "TWILIO_API_KEY_SECRET",
   "TWILIO_TWIML_APP_SID",
-  "TWILIO_PHONE_NUMBER",
   "PUBLIC_BASE_URL",
 ] as const;
+
+const TWILIO_ALL_ENV = [...TWILIO_REQUIRED_ENV, "TWILIO_PHONE_NUMBER"] as const;
 
 export const LOCAL_PUBLIC_BASE_URL = "https://local-sandbox.invalid";
 
@@ -33,14 +34,15 @@ export function localSandboxCredentials(publicBaseUrl = LOCAL_PUBLIC_BASE_URL): 
 }
 
 export function voiceFromEnv(env: NodeJS.ProcessEnv = process.env): { transport: Transport; twilio: TwilioConfig } {
-  const missing = TWILIO_ENV.filter((name) => optionalEnv(name, env) === null);
-  if (missing.length === TWILIO_ENV.length) return { transport: { kind: "local" }, twilio: localSandboxCredentials() };
+  const anySet = TWILIO_ALL_ENV.some((name) => optionalEnv(name, env) !== null);
+  if (!anySet) return { transport: { kind: "local" }, twilio: localSandboxCredentials() };
+  const missing = TWILIO_REQUIRED_ENV.filter((name) => optionalEnv(name, env) === null);
   if (missing.length > 0) throw new Error(`Twilio is half configured. Set ${missing.join(", ")} or clear every TWILIO_* value and PUBLIC_BASE_URL to run the local sandbox.`);
   const publicBaseUrl = requireEnv("PUBLIC_BASE_URL", env).replace(/\/+$/, "");
   // WHY: Twilio only connects Conversation Relay over wss://, and the signed webhook URLs are rebuilt from this value, so anything but https would silently fail every signature check.
   if (!/^https:\/\/[^/]+/.test(publicBaseUrl)) throw new Error("PUBLIC_BASE_URL must be an https:// URL: Twilio needs TLS for webhooks and for the wss:// Conversation Relay socket.");
   return {
-    transport: { kind: "twilio", phoneNumber: requireEnv("TWILIO_PHONE_NUMBER", env) },
+    transport: { kind: "twilio", phoneNumber: optionalEnv("TWILIO_PHONE_NUMBER", env) },
     twilio: {
       accountSid: requireEnv("TWILIO_ACCOUNT_SID", env),
       authToken: requireEnv("TWILIO_AUTH_TOKEN", env),
@@ -72,7 +74,7 @@ export function llmFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig | nu
 export function bridgeConfigFromEnv(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
   const dollars = (name: string, fallback: number) => Math.round(Number(optionalEnv(name, env) ?? fallback) * 1_000_000);
   const voice = voiceFromEnv(env);
-  const inbound = voice.transport.kind === "twilio" ? voice.transport.phoneNumber : "+15005550100";
+  const inbound = voice.transport.kind === "twilio" && voice.transport.phoneNumber ? voice.transport.phoneNumber : "+15005550100";
   return {
     databaseUrl: requireEnv("BRIDGE_DATABASE_URL", env),
     checkoutUrl: requireEnv("CHECKOUT_URL", env),
