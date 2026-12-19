@@ -27,7 +27,14 @@ const LOCK_ERRORS = new Set(["55P03", "57014"]);
 export function createCheckoutService(options: CheckoutOptions): CheckoutService {
   const log = options.log ?? ((line: string) => console.log(line));
   const lockTimeoutMs = options.lockTimeoutMs ?? 800;
-  const pool = new pg.Pool({ connectionString: options.databaseUrl, max: 30, application_name: "checkout-service" });
+  const pool = new pg.Pool({
+    connectionString: options.databaseUrl,
+    max: 30,
+    min: 4,
+    idleTimeoutMillis: 120_000,
+    keepAlive: true,
+    application_name: "checkout-service",
+  });
   pool.on("error", (error) => log(`checkout pool error: ${error.message}`));
   const configured = new WeakSet<pg.PoolClient>();
   const reconciler = new LedgerReconciler(options.databaseUrl, options.reconcilerGapMs ?? 1500, (event: ReconcilerEvent) =>
@@ -43,6 +50,17 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
     ).rows[0];
     if (!row || !isRelease(row.release)) throw new Error("shop.release_state has no valid checkout-service release");
     state = { release: row.release, changedAt: row.changed_at.toISOString(), idempotencyKey: row.idempotency_key };
+    await Promise.all(
+      Array.from({ length: 4 }, async () => {
+        const client = await pool.connect();
+        try {
+          await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'; SET statement_timeout = '3000ms'`);
+          configured.add(client);
+        } finally {
+          client.release();
+        }
+      }),
+    );
     if (state.release === BAD_RELEASE) reconciler.start();
   })();
 
