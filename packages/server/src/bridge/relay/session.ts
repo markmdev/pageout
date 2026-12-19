@@ -513,6 +513,7 @@ export class RelaySession {
     try {
       const settings = await this.deps.probe.settings();
       void this.say(opening(Math.round(settings.windowMs / 1000)));
+      await delay(1500);
       await this.probeRecovery(targetRelease);
     } catch (error) {
       const reason = (error as Error).message;
