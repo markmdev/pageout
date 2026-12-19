@@ -30,7 +30,6 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
   const pool = new pg.Pool({
     connectionString: options.databaseUrl,
     max: 20,
-    min: 10,
     idleTimeoutMillis: 300_000,
     keepAlive: true,
     application_name: "checkout-service",
@@ -50,17 +49,17 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
     ).rows[0];
     if (!row || !isRelease(row.release)) throw new Error("shop.release_state has no valid checkout-service release");
     state = { release: row.release, changedAt: row.changed_at.toISOString(), idempotencyKey: row.idempotency_key };
-    await Promise.all(
-      Array.from({ length: 10 }, async () => {
+    const warmClients: pg.PoolClient[] = [];
+    try {
+      for (let i = 0; i < 8; i++) {
         const client = await pool.connect();
-        try {
-          await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'; SET statement_timeout = '3000ms'`);
-          configured.add(client);
-        } finally {
-          client.release();
-        }
-      }),
-    );
+        await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'; SET statement_timeout = '3000ms'`);
+        configured.add(client);
+        warmClients.push(client);
+      }
+    } finally {
+      for (const client of warmClients) client.release();
+    }
     if (state.release === BAD_RELEASE) reconciler.start();
   })();
 
