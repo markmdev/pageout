@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
 import { GOOD_RELEASE, RECONCILER_APP_NAME } from "../checkout/releases.ts";
 import { ROLLBACK_ACTION, type Proposal } from "./keypad.ts";
@@ -51,6 +52,24 @@ export class RollbackActuator {
       for (const { pid } of blockers) {
         const killed = (await this.db.query<{ ok: boolean }>("SELECT pg_terminate_backend($1, 5000) AS ok", [pid])).rows[0]!.ok;
         if (killed) terminated.push(pid);
+      }
+      if (terminated.length > 0) {
+        const drainDeadline = Date.now() + 2000;
+        while (Date.now() < drainDeadline) {
+          const { waiters } = (
+            await this.db.query<{ waiters: number }>(
+              `SELECT count(*)::int AS waiters
+               FROM pg_locks l
+               JOIN pg_class c ON c.oid = l.relation
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = 'shop' AND c.relname = 'products'
+                 AND (NOT l.granted OR l.mode = 'ShareRowExclusiveLock')`,
+            )
+          ).rows[0]!;
+          if (waiters === 0) break;
+          await delay(50);
+        }
+        await delay(250);
       }
       await this.db.query("UPDATE pageout.actuations SET status = 'applied', terminated_pids = $2, finished_at = clock_timestamp() WHERE idempotency_key = $1", [proposal.idempotencyKey, terminated]);
       return { idempotencyKey: proposal.idempotencyKey, replayed: false, status: "applied", targetRelease: allowed.targetRelease, terminatedPids: terminated, releaseResponse };
