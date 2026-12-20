@@ -106,9 +106,8 @@ packages/web      the Incident Bridge page and the Receipts page (React, TypeScr
 
 ## Not proven yet
 
-- Real phone audio, speech recognition and a handset keypad. The local sandbox proves the protocol and the control logic, not the phone network.
+- PSTN phone-network audio and a physical phone handset keypad. The live hosted demo and its recorded verification run (`INC-418`) run real WebRTC browser audio, Twilio speech-to-text/text-to-speech, Conversation Relay WebSockets, live Claude Haiku 4.5 tool calling on `api.anthropic.com`, and real DTMF via the Twilio Voice JS SDK, not over a carrier phone number.
 - Caller-heard latency.
-- The language-model planner is tested against a local stand-in for the Messages API, not against a real model: answer quality and its latency on a live call are unmeasured. Approvals never depend on it.
 - Scope is one isolated checkout service and one Postgres. No customer systems, no claim of production safety.
 
 MIT licensed.

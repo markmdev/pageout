@@ -290,7 +290,9 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
           <li>Caller-heard greeting, turn latency and interrupt cut time are unmeasured.</li>
           <li>
             {receipt.planner.mode === "llm"
-              ? "The language model only reads and proposes. How well a real model answers on a live call is unmeasured; approvals never depend on it."
+              ? receipt.planner.requests > 0
+                ? "The language model only reads and proposes. Approvals never depend on it, and only the calls in this receipt were tested against the live model."
+                : "The language model only reads and proposes. No model request ran in this incident; approvals never depend on it."
               : "The planner in this run is deterministic intent routing with no language model. Approvals never depend on it."}
           </li>
           <li>Sandbox scope: one isolated checkout service and one Postgres. No customer systems, no claim of production safety.</li>
