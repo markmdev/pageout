@@ -4,6 +4,7 @@ const bridge = `http://127.0.0.1:${process.env.BRIDGE_PORT ?? 4100}`;
 
 export default defineConfig({
   testDir: "e2e",
+  testIgnore: "faults/**",
   timeout: 420_000,
   workers: 1,
   fullyParallel: false,

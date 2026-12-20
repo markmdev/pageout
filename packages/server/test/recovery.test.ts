@@ -93,7 +93,7 @@ await test("a probe that stays down still leaves verify_failed, never a wedged v
   await primary.waitForText("Say verify and I'll probe again.", 20_000, mark);
   await stack.bridge.relay.bySid(dial.callSid)!.idle();
   assert.equal((await stack.bridge.ledger.incident("INC-411"))!.stage, "verify_failed");
-  assert.equal((await stack.bridge.actuator.count("INC-411")), 1);
+  assert.deepEqual(await stack.bridge.actuator.tally("INC-411"), { attempts: 1, completed: 1 });
 
   const again = primary.received.length;
   primary.prompt("verify again");

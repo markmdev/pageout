@@ -112,8 +112,8 @@ export function Verification({ view, config }: { view: View; config: Config }) {
         <div key={w.index} className={`prow ${w.state}`} data-testid={`window-${w.index}`}>
           <span className="pl">Window {w.index}</span>
           <Strip total={total} sequence={w.sequence} count={w.requests} good={w.state === "clean"} />
-          <b>{w.state === "waiting" ? "—" : `${w.errors}/${w.requests}`}</b>
-          <span>{w.p99Ms !== null ? ms(w.p99Ms) : w.state}</span>
+          <b>{w.state === "waiting" || w.state === "unmeasured" ? "—" : `${w.errors}/${w.requests}`}</b>
+          <span>{w.p99Ms !== null ? ms(w.p99Ms) : w.state === "unmeasured" ? "not run" : w.state}</span>
         </div>
       ))}
       {view.verdict && <Leaders rows={[{ label: "Verdict", value: view.verdict, kind: "bad" }]} />}

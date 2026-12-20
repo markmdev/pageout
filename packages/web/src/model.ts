@@ -199,9 +199,11 @@ function onNote(feed: Feed, event: Extract<BridgeEvent, { type: "relay_note" }>)
       sys(feed, callSid, "Independent probe restarted · no other change", "tool");
       return;
     case "verified":
+      feed.verify.progress = null;
       sys(feed, callSid, `verified · ${detail.windows}/${detail.windows} windows clean · ${detail.errors}/${detail.requests} failed`, "ok");
       return;
     case "verify_failed":
+      feed.verify.progress = null;
       sys(feed, callSid, `not verified · ${typeof detail.reason === "string" ? "the probe did not finish" : `${detail.failed} probe ${detail.failed === 1 ? "window" : "windows"} missed the bar`} · incident stays open`, "refused");
       return;
     case "handoff_briefed":
@@ -242,6 +244,7 @@ export function applyEvent(feed: Feed, event: BridgeEvent): void {
 
 export const isProtocolDetail = (line: Line): boolean => line.kind === "sys" && (line.tone === "tool" || line.tone === "");
 
-export function liveCall(feed: Feed): CallView | null {
-  return feed.calls.findLast((call) => call.endedAt === null) ?? null;
+export function liveCall(feed: Feed, ownCallSid: string | null): CallView | null {
+  const live = feed.calls.filter((call) => call.endedAt === null);
+  return live.findLast((call) => call.callSid === ownCallSid) ?? live.at(-1) ?? null;
 }

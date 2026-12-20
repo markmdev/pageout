@@ -5,7 +5,7 @@ import { BAD_RELEASE, GOOD_RELEASE } from "../../checkout/releases.ts";
 import type { RunReceipt } from "../../probe/runs.ts";
 import type { Admissions, Role } from "../admission.ts";
 import type { RollbackActuator } from "../actuator.ts";
-import { buildBriefing, lockSummary, rollbackRefusal, spokenBriefing, spokenId, spokenRelease, spokenStanding, spokenVerification } from "../briefing.ts";
+import { buildBriefing, lockSummary, rollbackRefusal, spokenBriefing, spokenId, spokenObserved, spokenRelease, spokenStanding, spokenVerification } from "../briefing.ts";
 import type { Bus, FrameEvent } from "../bus.ts";
 import { inspectLocks } from "../diagnostics.ts";
 import { APPROVER_ROLE, type KeypadConfirmations, type Proposal } from "../keypad.ts";
@@ -45,6 +45,7 @@ export type InterruptMetric = {
 };
 
 type Stream = { abort: AbortController; epoch: number; sent: number; text: string };
+type RollbackOffer = { open: true } | { open: false; wrongRole: boolean; why: string };
 
 const SINGLE_DIGIT_TOKEN = /^\d(?=\D*$)/;
 
@@ -297,8 +298,8 @@ export class RelaySession {
     this.note("call_started", { role: this.role, cleared });
     const { incident, standing } = await this.standing();
     if (this.role !== APPROVER_ROLE || standing.state === "recovered") return this.brief();
-    if (!standing.canProposeRollback) {
-      await this.say(`PageOut, ${spokenId(this.incidentId)}. ${spokenStanding(standing, incident.targetRelease ?? GOOD_RELEASE)}`);
+    if (!this.rollbackOffer(standing).open) {
+      await this.say(`PageOut, ${spokenId(this.incidentId)}. ${await this.spokenNow(incident, standing)}`);
       return;
     }
     const baseline = await this.latestReceipt("baseline");
@@ -314,6 +315,29 @@ export class RelaySession {
   private async standing(): Promise<{ incident: Incident; standing: Standing }> {
     const [incident, timeline, receipts] = await Promise.all([this.deps.ledger.incident(this.incidentId), this.deps.ledger.timeline(this.incidentId), this.deps.ledger.probeReceipts(this.incidentId)]);
     return { incident: incident!, standing: standingOf(incident!.stage, timeline, receipts) };
+  }
+
+  private rollbackOffer(standing: Standing): RollbackOffer {
+    if (this.role !== APPROVER_ROLE) return { open: false, wrongRole: true, why: "Only the primary on-call can approve a rollback." };
+    if (!standing.canProposeRollback) return { open: false, wrongRole: false, why: rollbackRefusal(standing) };
+    return { open: true };
+  }
+
+  private observedRelease(): Promise<string | null> {
+    return this.deps.liveRelease().catch((error: Error) => {
+      this.deps.log(`checkout did not report its release: ${error.message}`);
+      return null;
+    });
+  }
+
+  private async spokenNow(incident: Incident, standing: Standing): Promise<string> {
+    const said = spokenStanding(standing, incident.targetRelease ?? GOOD_RELEASE);
+    return standing.state === "apply_failed" ? `${said} ${spokenObserved(await this.observedRelease())}` : said;
+  }
+
+  private async menu(): Promise<void> {
+    const { standing } = await this.standing();
+    await this.say(`I can check the Postgres locks,${this.rollbackOffer(standing).open ? " roll checkout back with a keypad code," : ""} give the status, or hand off to the next responder.`);
   }
 
   private async brief(): Promise<void> {
@@ -382,7 +406,7 @@ export class RelaySession {
         status: () => this.status(),
         brief: () => this.brief(),
         repeat: () => this.say(this.lastReply || "Nothing to repeat yet.", { carriesCode: this.lastReplyCarriesCode }),
-        menu: () => this.say("I can check the Postgres locks, roll checkout back with a keypad code, give the status, or hand off to the next responder."),
+        menu: () => this.menu(),
       },
       say: (line) => this.say(line),
       speak: (produce) => this.speak(produce),
@@ -430,26 +454,26 @@ export class RelaySession {
   private async checkLocks(): Promise<void> {
     void this.say("Checking the Postgres locks.");
     const found = await this.inspectLocks();
-    if (found.fromBadRelease) {
-      await this.say(
-        `${found.summary} That reconciler only ships in ${spokenRelease(BAD_RELEASE)}, so killing the process alone won't stick: it restarts. A rollback to ${spokenRelease(GOOD_RELEASE)} removes it, and I'll terminate process ${found.blockerPid} as part of the rollback. Say roll back for a keypad code.`,
-      );
+    if (!found.fromBadRelease) {
+      await this.say(`${found.summary} I don't see the lock pattern right now.`);
       return;
     }
-    await this.say(`${found.summary} I don't see the lock pattern right now.`);
+    const offer = this.rollbackOffer((await this.standing()).standing);
+    await this.say(
+      `${found.summary} That reconciler only ships in ${spokenRelease(BAD_RELEASE)}, so killing the process alone won't stick: it restarts. A rollback to ${spokenRelease(GOOD_RELEASE)} removes it${offer.open ? `, and I'll terminate process ${found.blockerPid} as part of the rollback. Say roll back for a keypad code.` : `. ${offer.why}`}`,
+    );
   }
 
   private async propose(): Promise<ToolOutcome> {
-    if (this.role !== APPROVER_ROLE) {
+    const offer = this.rollbackOffer((await this.standing()).standing);
+    if (!offer.open && offer.wrongRole) {
       await this.refuse("wrong_role", `${this.role} asked for a rollback`);
-      await this.say("Only the primary on-call can approve a rollback. I can brief you on what happened.");
+      await this.say(`${offer.why} I can brief you on what happened.`);
       return { result: { proposed: false, reason: "only the primary on-call can open a rollback proposal" }, spoken: true };
     }
-    const { standing } = await this.standing();
-    if (!standing.canProposeRollback) {
-      const reason = rollbackRefusal(standing);
-      await this.say(reason);
-      return { result: { proposed: false, reason }, spoken: true };
+    if (!offer.open) {
+      await this.say(offer.why);
+      return { result: { proposed: false, reason: offer.why }, spoken: true };
     }
     const { proposal, code } = await this.deps.keypad.propose({ incidentId: this.incidentId, callSid: this.callSid, sessionId: this.sessionId, role: this.role });
     this.dtmfBuffer = "";
@@ -482,9 +506,10 @@ export class RelaySession {
     }
     this.note("keypad_accepted", { proposalId: result.proposal.id });
     this.rollbackJob = this.runRollback(result.proposal).catch(async (error: Error) => {
-      this.deps.log(`rollback failed: ${error.stack}`);
-      await this.deps.ledger.record(this.incidentId, "rollback_failed", "pageout", `Rollback failed: ${error.message}`, {}, this.callSid);
-      await this.say(`The rollback failed: ${error.message}.`);
+      this.deps.log(`rollback did not complete: ${error.stack}`);
+      const observedRelease = await this.observedRelease();
+      await this.deps.ledger.record(this.incidentId, "rollback_failed", "pageout", `Rollback did not complete: ${error.message}`, { observedRelease }, this.callSid);
+      await this.say(`The rollback did not complete: ${error.message}. ${spokenObserved(observedRelease)} Nothing is verified.`);
     });
   }
 
@@ -585,7 +610,7 @@ export class RelaySession {
       rollbackTarget: incident.targetRelease ?? GOOD_RELEASE,
       checkoutReportsRelease: liveRelease,
       noActionBaseline: w ? { index: w.index, failed: w.errors, requests: w.requests, p99Ms: w.p99Ms, passed: w.passed } : "not measured",
-      rollbackCanBeProposed: standing.canProposeRollback,
+      rollbackCanBeProposed: this.rollbackOffer(standing).open,
       probeCanRunAgain: standing.canReverify,
       verification: standing.verification ?? (standing.state === "verifying" ? "the probe is measuring now" : "not run yet"),
       keypadProposalPending: pending !== null,
@@ -596,7 +621,7 @@ export class RelaySession {
   private async status(): Promise<void> {
     const { incident, standing } = await this.standing();
     if (!standing.canProposeRollback) {
-      await this.say(`${spokenId(this.incidentId)}. ${spokenStanding(standing, incident.targetRelease ?? GOOD_RELEASE)}`);
+      await this.say(`${spokenId(this.incidentId)}. ${await this.spokenNow(incident, standing)}`);
       return;
     }
     const w = (await this.latestReceipt("baseline"))?.windows[0];

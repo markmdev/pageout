@@ -77,7 +77,7 @@ function ms(n: number): string {
 const STATUS: Record<StandingState, string> = {
   open: "checkout is still failing, and nothing has been changed",
   applying: "the keypad-confirmed rollback is being applied",
-  apply_failed: "the keypad-confirmed rollback failed to apply",
+  apply_failed: "the keypad-confirmed rollback did not complete",
   verifying: "rolled back, and the independent probe is still measuring",
   not_verified: "rolled back, but recovery is not verified",
   recovered: "resolved, and verified from outside",
@@ -119,7 +119,7 @@ export function spokenStanding(standing: Standing, targetRelease: string): strin
     case "applying":
       return `The rollback to ${target} was confirmed on the keypad and is being applied now.`;
     case "apply_failed":
-      return "The keypad-confirmed rollback failed to apply, so nothing is verified, and I can't open another rollback on this incident.";
+      return "The keypad-confirmed rollback did not complete, so nothing is verified, and I can't open another rollback on this incident.";
     case "verifying":
       return `Checkout was rolled back to ${target}, and the independent probe is measuring recovery now.`;
     case "not_verified":
@@ -129,6 +129,10 @@ export function spokenStanding(standing: Standing, targetRelease: string): strin
   }
 }
 
+export function spokenObserved(release: string | null): string {
+  return release ? `Checkout reports ${spokenRelease(release)} right now.` : "I can't read checkout's release right now.";
+}
+
 export function rollbackRefusal(standing: Standing): string {
   switch (standing.state) {
     case "open":
@@ -136,7 +140,7 @@ export function rollbackRefusal(standing: Standing): string {
     case "applying":
       return "The rollback is already confirmed and being applied, so there's nothing to roll back.";
     case "apply_failed":
-      return "The rollback already failed to apply on this incident, and I can't open another one for it. Nothing else changed.";
+      return "The rollback did not complete on this incident, and I can't open another one for it. Nothing else changed.";
     case "verifying":
       return "Checkout is already rolled back and the probe is measuring, so there's nothing to roll back.";
     case "not_verified":

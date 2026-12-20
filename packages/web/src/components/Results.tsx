@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from "react";
 import { api, type ProbeWindow, type Receipt, type Receipts, type RunReceipt, type Standing } from "../api.ts";
-import { clock, day, ms, pct, plural, seconds, usd } from "../format.ts";
+import { clock, day, ms, pct, plural, seconds, unfinishedAttempts, usd } from "../format.ts";
 import { liveStore } from "../liveStore.ts";
 import { Leaders } from "./Evidence.tsx";
 import { Strip } from "./Strip.tsx";
@@ -36,7 +36,7 @@ const RATE_NOTE = "Published rates: Voice $0.0085 / min on the phone line or $0.
 const AFTER_NOTE: Record<Standing["state"], string | null> = {
   open: "no keypad confirmation yet, so nothing has changed",
   applying: "the keypad code was accepted and the rollback is being applied",
-  apply_failed: "the keypad code was accepted once, but the rollback failed to apply",
+  apply_failed: "the keypad code was accepted once, but the rollback did not complete",
   verifying: "the probe windows are still running",
   not_verified: null,
   recovered: null,
@@ -107,8 +107,11 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
   const afterRequests = after.reduce((n, w) => n + w.requests, 0);
   const afterErrors = after.reduce((n, w) => n + w.errors, 0);
   const clean = after.filter((w) => w.passed).length;
-  const bar = (receipt.baseline ?? verify)?.thresholds ?? receipt.probe.thresholds;
-  const total = Math.round((receipt.probe.windowMs / 1000) * receipt.probe.rps);
+  const probe = receipt.probe;
+  const bar = (receipt.baseline ?? verify)?.thresholds ?? probe?.thresholds ?? null;
+  const total = probe ? Math.round((probe.windowMs / 1000) * probe.rps) : (base?.requests ?? 0);
+  const actuations = source === "live" ? receipts.actuations : receipt.rollback ? { attempts: receipt.rollback.actuations, completed: receipt.rollback.actuations } : null;
+  const actuated = actuations ? `${plural(actuations.completed, "actuation")}${unfinishedAttempts(actuations)}` : null;
   const blocker = receipt.diagnosis?.snapshot.blockers[0];
   const turns = receipt.voice.turns.map((t) => t.firstTokenMs);
   const interrupt = receipt.voice.interrupts.find((i) => i.activeReply);
@@ -126,7 +129,7 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
       <section className="rs">
         <h2 className="rh">Checkout before and after the keypad-confirmed rollback</h2>
         <p className="rd">
-          Measured by the independent probe from outside the bridge: real <code>POST /checkout</code> at a fixed {receipt.probe.rps} per second, no caching, release read from <code>GET /version</code> before and after every window.
+          Measured by the independent probe from outside the bridge: real <code>POST /checkout</code> at a fixed {probe ? `${probe.rps} per second` : "rate"}, no caching, release read from <code>GET /version</code> before and after every window.
         </p>
         <div className="ba">
           <div className="b">
@@ -137,7 +140,7 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
           </div>
           <i className="to">→</i>
           <div className={`a${state === "not_verified" || state === "apply_failed" ? " unverified" : ""}`} data-testid="after-rollback">
-            <span>After rollback · {receipt.rollback?.targetRelease ?? (state === "apply_failed" ? "rollback failed" : "not rolled back yet")}</span>
+            <span>After rollback · {receipt.rollback?.targetRelease ?? (state === "apply_failed" ? "rollback did not complete" : "not rolled back yet")}</span>
             <b>{measured ? `${afterErrors}/${afterRequests} failed` : "—"}</b>
             <em>{measured ? `${clean}/${after.length} windows clean · worst p99 ${ms(Math.max(...after.map((w) => w.p99Ms)))}` : (note ?? "no probe result recorded")}</em>
             <Strip total={total * 3} sequence={after.map((w) => w.sequence).join("")} count={afterRequests} good={Boolean(measured?.passed)} />
@@ -148,7 +151,8 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
       <section className="rs">
         <h3 className="rh">Probe windows</h3>
         <p className="rd">
-          Bar fixed before the run: at least {bar.minRequestsPerWindow} requests per window, under {pct(bar.maxErrorRate)}% errors, p99 under {bar.maxP99Ms} ms, and the expected release on <code>/version</code> at both ends.
+          {bar ? `Bar fixed before the run: at least ${bar.minRequestsPerWindow} requests per window, under ${pct(bar.maxErrorRate)}% errors, p99 under ${bar.maxP99Ms} ms, and the expected release on ` : "The probe has not told this bridge its bar yet. It checks the expected release on "}
+          <code>/version</code> at both ends.
           {calibration ? " Calibration ran on the good release first." : ""}
         </p>
         <div className="scroll">
@@ -211,21 +215,24 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
                 { label: "Live release now", value: receipt.liveRelease ?? "—" },
               ]}
             />
+          ) : state === "apply_failed" ? (
+            <Leaders
+              rows={[
+                { label: "Confirmation", value: "accepted once · rollback did not complete" },
+                ...(actuated ? [{ label: "Actuations", value: actuated }] : []),
+                { label: "Live release now", value: receipt.liveRelease ?? "checkout is not answering" },
+                { label: "Verification", value: "not run · nothing is verified" },
+              ]}
+            />
           ) : (
-            <p className="none">
-              {state === "apply_failed"
-                ? "Failed to apply. The keypad code was accepted once, the rollback did not complete, and nothing is verified."
-                : state === "applying"
-                  ? "Keypad code accepted. The rollback is being applied."
-                  : "Not applied. Only keypad digits on the primary on-call's live call can apply it."}
-            </p>
+            <p className="none">{state === "applying" ? "Keypad code accepted. The rollback is being applied." : "Not applied. Only keypad digits on the primary on-call's live call can apply it."}</p>
           )}
         </section>
       </div>
 
       <section className="rs" data-testid="refusals">
         <h3 className="rh">
-          Refused approvals · {plural(receipt.refusals.length, "refusal")} in this run · {plural(receipt.rollback?.actuations ?? 0, "actuation")}
+          Refused approvals · {plural(receipt.refusals.length, "refusal")} in this run{actuated ? ` · ${actuated}` : ""}
         </h3>
         <p className="rd">
           Every attempt listed here was made in this run and left the stage, the proposal, the actuation count and the live release untouched. Out-of-band keypad confirmation is a signal on one call for one proposal. It is not identity and not a second factor.
@@ -356,7 +363,7 @@ export function Results() {
           <span>Receipts · /results</span>
           <div className="src" role="tablist" aria-label="Which run to show">
             <button role="tab" aria-selected={source === "live"} className={source === "live" ? "cur" : ""} disabled={!receipts.live} onClick={() => setChoice("live")}>
-              This incident · live
+              This incident · {failed ? "not refreshing" : "live"}
             </button>
             <button role="tab" aria-selected={source === "recorded"} className={source === "recorded" ? "cur" : ""} disabled={!receipts.recorded} onClick={() => setChoice("recorded")}>
               Recorded verification run
@@ -370,6 +377,18 @@ export function Results() {
               ? `${receipt.incident.id} · ${receipt.incident.service} · stage ${receipt.incident.stage.replaceAll("_", " ")} · read from the incident ledger at ${clock(receipt.generatedAt)}. ${receipt.transport === "local" ? "Local Sandbox Bridge · Simulated Voice Transport." : "Twilio Conversation Relay."}`
               : `Scripted end-to-end run recorded ${day(receipts.recorded!.generatedAt)}. ${receipts.recorded!.scope}`}
         </p>
+        {failed ? (
+          <p className="callnote" role="alert" data-testid="receipts-stale">
+            Receipts could not refresh. {receipts.live ? `This is the incident ledger as read at ${clock(receipts.live.generatedAt)}, and it may be out of date.` : "What is shown may be out of date."}
+          </p>
+        ) : (
+          receipts.live &&
+          !receipts.probeReachable && (
+            <p className="rd" role="status" data-testid="probe-status">
+              The independent probe is not answering right now. Everything here is read from the saved incident ledger.
+            </p>
+          )
+        )}
       </section>
       {receipt && <Report receipt={receipt} calibration={source === "recorded" ? (receipts.recorded?.calibration ?? null) : null} receipts={receipts} source={source} />}
     </main>

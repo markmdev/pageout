@@ -1,6 +1,6 @@
 import { useCallback, type ReactNode } from "react";
 import type { Config, Role, Snapshot } from "../api.ts";
-import { clock, mmss, plural, seconds, usd } from "../format.ts";
+import { clock, mmss, plural, seconds, unfinishedAttempts, usd } from "../format.ts";
 import { ROLE_NAME, type Feed } from "../model.ts";
 import type { CallControls } from "../useCall.ts";
 import type { View } from "../view.ts";
@@ -124,7 +124,7 @@ export function Inspector({ open, onClose, view, snapshot, config, feed, control
                       ]
                     : []),
                   { label: "Applies only by", value: `${config.codeLength} keypad digits, then #, on the live call` },
-                  { label: "Actuations", value: String(snapshot.actuations) },
+                  { label: "Actuations", value: `${snapshot.actuations.completed}${unfinishedAttempts(snapshot.actuations)}` },
                 ]}
               />
             </Section>

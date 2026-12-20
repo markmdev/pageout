@@ -55,28 +55,8 @@ const shot = async (page: Page, project: string, name: string) => {
   if (project === "iphone") await page.screenshot({ path: join(dir, `${name}-full.png`), fullPage: true, animations: "disabled" });
 };
 
-test("a rollback that failed to apply is shown as failed: nothing says applying and no keypad is armed", async ({ page }, testInfo) => {
-  await showIncidentAs(page, (real) => ({ ...real, incident: { ...real.incident!, stage: "apply_failed" }, proposals: [consumed], actuations: 1, timeline: [...real.timeline, entry("keypad_confirmed"), entry("rollback_failed")] }));
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Rollback failed to apply");
-  await expect(page.locator(".sev")).toHaveText("SEV2 · Rollback failed");
-  const card = page.getByTestId("proposal-card");
-  await expect(card).toHaveAttribute("data-tone", "refused");
-  await expect(card).toContainText("accepted once · not applied");
-  await expect(card).toContainText("v2.14.2-bad");
-  await expect(page.locator("body")).not.toContainText("applying");
-  await expect(page.getByTestId("keypad")).toHaveCount(0);
-  await expect(page.getByTestId("restage")).toBeVisible();
-  await shot(page, testInfo.project.name, "6a-apply-failed");
-  await page.getByRole("link", { name: "Receipts" }).click();
-  await expect(page.getByTestId("after-rollback")).toContainText("rollback failed");
-  await expect(page.getByTestId("after-rollback")).toContainText("the keypad code was accepted once, but the rollback failed to apply");
-  await expect(page.getByTestId("allowed-change")).toContainText("Failed to apply.");
-  await expect(page.locator("body")).not.toContainText(/no keypad confirmation yet|Not applied\./);
-  await shot(page, testInfo.project.name, "6e-apply-failed-receipts");
-});
-
 test("a probe that stopped before any window reads as not finished, never as verifying or as zero windows that missed", async ({ page }, testInfo) => {
-  await showIncidentAs(page, (real) => ({ ...real, incident: { ...real.incident!, stage: "verify_failed", targetRelease: GOOD }, proposals: [consumed], actuations: 1, liveRelease: liveGood, timeline: [...real.timeline, applied(), entry("verify_failed", { reason: "probe stream closed" })] }));
+  await showIncidentAs(page, (real) => ({ ...real, incident: { ...real.incident!, stage: "verify_failed", targetRelease: GOOD }, proposals: [consumed], actuations: { attempts: 1, completed: 1 }, liveRelease: liveGood, timeline: [...real.timeline, applied(), entry("verify_failed", { reason: "probe stream closed" })] }));
   await expect(page.locator(".sev")).toHaveText("SEV2 · Not verified");
   await expect(page.getByTestId("hero-kicker")).toHaveText("Independent probe · did not finish");
   await expect(page.locator(".hero .sub")).toHaveText("The probe stopped before it finished, so recovery is unknown. Say “verify” on the call to probe again.");
@@ -87,7 +67,7 @@ test("a probe that stopped before any window reads as not finished, never as ver
 
 test("a latency-only miss names the window and its p99 next to the bar", async ({ page }, testInfo) => {
   const run = verifyRun("generated-slow", [measured(1, 155), measured(2, 76.5), measured(3, 8.1)]);
-  await showIncidentAs(page, (real) => ({ ...real, incident: { ...real.incident!, stage: "verify_failed", targetRelease: GOOD }, proposals: [consumed], actuations: 1, liveRelease: liveGood, receipts: [...real.receipts, run], timeline: [...real.timeline, applied(), entry("verify_failed", { receiptId: "generated-slow" })] }));
+  await showIncidentAs(page, (real) => ({ ...real, incident: { ...real.incident!, stage: "verify_failed", targetRelease: GOOD }, proposals: [consumed], actuations: { attempts: 1, completed: 1 }, liveRelease: liveGood, receipts: [...real.receipts, run], timeline: [...real.timeline, applied(), entry("verify_failed", { receiptId: "generated-slow" })] }));
   await expect(page.locator(".sev")).toHaveText("SEV2 · Not verified");
   await expect(page.locator(".hero .sub")).toHaveText("1 probe window missed the bar (p99 155 ms ≥ 150 ms). Say “verify” on the call to probe again.");
   await expect(page.getByTestId("verification")).toContainText("1 window missed the bar · window 1: p99 155 ms ≥ 150 ms");
@@ -97,7 +77,7 @@ test("a latency-only miss names the window and its p99 next to the bar", async (
 
 test("after a clean run the hero's p99 is the labelled worst window and matches the handoff", async ({ page }, testInfo) => {
   const run = verifyRun("generated-clean", [measured(1, 103), measured(2, 76.5), measured(3, 8.1)]);
-  await showIncidentAs(page, (real) => ({ ...real, incident: { ...real.incident!, stage: "resolved", targetRelease: GOOD }, proposals: [consumed], actuations: 1, liveRelease: liveGood, receipts: [...real.receipts, run], timeline: [...real.timeline, applied(), entry("verified", { receiptId: "generated-clean" })] }));
+  await showIncidentAs(page, (real) => ({ ...real, incident: { ...real.incident!, stage: "resolved", targetRelease: GOOD }, proposals: [consumed], actuations: { attempts: 1, completed: 1 }, liveRelease: liveGood, receipts: [...real.receipts, run], timeline: [...real.timeline, applied(), entry("verified", { receiptId: "generated-clean" })] }));
   await expect(page.locator(".sev")).toHaveText("SEV2 · Resolved");
   await expect(page.getByTestId("hero-p99-label")).toHaveText("Worst window p99");
   await expect(page.locator(".stats div", { has: page.getByTestId("hero-p99-label") }).locator("dd")).toHaveText("103 ms");

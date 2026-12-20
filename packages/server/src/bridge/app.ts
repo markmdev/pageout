@@ -20,7 +20,7 @@ import { LlmBudget } from "./planner/budget.ts";
 import { LlmPlanner } from "./planner/llm.ts";
 import { DeterministicPlanner, type Planner } from "./planner/planner.ts";
 import { ProbeClient, ProbeSuperseded } from "./probe-client.ts";
-import { buildReceipt } from "./receipt.ts";
+import { readLedger } from "./receipt.ts";
 import { RelayServer } from "./relay/server.ts";
 import { stageFault } from "./sandbox.ts";
 import { standingOf } from "./standing.ts";
@@ -198,7 +198,7 @@ export async function createBridge(config: BridgeConfig) {
       keypad.attempts(incident.id),
       keypad.proposals(incident.id),
       admissions.pools(),
-      actuator.count(incident.id),
+      actuator.tally(incident.id),
       liveRelease(),
       buildBriefing(ledger, keypad, incident.id),
       trafficJson("/stats"),
@@ -233,17 +233,19 @@ export async function createBridge(config: BridgeConfig) {
 
   async function receipts() {
     const incident = await ledger.latestIncident();
-    const [live, standing, recorded, tests] = await Promise.all([
-      incident
-        ? Promise.all([probe.settings(), liveRelease()]).then(([settings, release]) =>
-            buildReceipt({ ledger, keypad, actuator, admissions, transport: config.transport, probe: settings, liveRelease: release.release, planner: planner.info, llmBudget }, incident.id),
-          )
-        : null,
-      incident ? Promise.all([ledger.timeline(incident.id), ledger.probeReceipts(incident.id)]).then(([timeline, receipts]) => standingOf(incident.stage, timeline, receipts)) : null,
+    const [probed, release, recorded, tests] = await Promise.all([
+      probe.report(),
+      liveRelease().then(
+        (served) => served.release,
+        () => null,
+      ),
       readReceiptFile("verification.json"),
       readReceiptFile("tests.json"),
     ]);
-    return { live, standing, recorded, tests };
+    const read = incident
+      ? await readLedger({ ledger, keypad, actuator, admissions, transport: config.transport, probe: probed.settings, liveRelease: release, planner: planner.info, llmBudget }, incident.id)
+      : null;
+    return { live: read?.receipt ?? null, standing: read?.standing ?? null, actuations: read?.actuations ?? null, probeReachable: probed.reachable, recorded, tests };
   }
 
   async function serveApp(res: ServerResponse, path: string): Promise<void> {
@@ -345,13 +347,14 @@ export async function createBridge(config: BridgeConfig) {
 
     if (method === "POST" && path === "/api/alerts/ingest") return ingestAlert(req, res);
     if (method === "GET" && path === "/api/config") {
-      const [settings, traffic] = await Promise.all([probe.settings(), trafficJson("/stats") as Promise<{ rps: number }>]);
+      const [probed, traffic] = await Promise.all([probe.report(), trafficJson("/stats") as Promise<{ rps: number }>]);
+      if (!probed.settings) throw new HttpError(503, "probe_unreachable");
       return sendJson(res, 200, {
         now: Date.now(),
         transport: config.transport.kind,
         phoneNumber: config.transport.kind === "twilio" ? config.transport.phoneNumber : null,
         rollbackTarget: GOOD_RELEASE,
-        probe: settings,
+        probe: probed.settings,
         trafficRps: traffic.rps,
         proposalTtlMs: config.proposalTtlMs,
         codeLength: CODE_LENGTH,

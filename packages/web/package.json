@@ -8,7 +8,7 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "e2e": "vite build && playwright test"
+    "e2e": "vite build && playwright test && playwright test -c playwright.faults.config.ts"
   },
   "dependencies": {
     "@fontsource-variable/martian-mono": "^5.2.8",

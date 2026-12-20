@@ -77,11 +77,11 @@ Set the six required values in `.env` locally or in Render's environment (`TWILI
 ```sh
 npm run typecheck
 npm test          # server suite on real Postgres 16, then the page's unit tests
-npm run e2e       # headless walk of the whole incident at desktop and phone size
+npm run e2e       # headless walk of the whole incident, then outages and overlapping calls on a stack it breaks itself, at desktop and phone size
 npm run verify    # scripted end-to-end run; rewrites the recorded receipt
 ```
 
-`npm test` and `npm run verify` reset the database, so stop `npm start` first. `npm run verify` needs a clean stack: `npm run stack:clean -w @pageout/server`.
+`npm test`, `npm run e2e` and `npm run verify` reset the database, so stop `npm start` first. `npm run verify` needs a clean stack: `npm run stack:clean -w @pageout/server`.
 
 ## Layout
 

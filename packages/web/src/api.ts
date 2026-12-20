@@ -109,6 +109,8 @@ export type TrafficStats = { windowMs: number; rps: number; requests: number; ok
 export type TrafficSample = { seq: number; sentAt: number; ok: boolean; ms: number };
 export type Pool = { pool: string; capMicros: number; reservedMicros: number; maxConcurrent: number; active: number };
 
+export type ActuationTally = { attempts: number; completed: number };
+
 export type Snapshot = {
   incident: Incident | null;
   standing: Standing;
@@ -116,7 +118,7 @@ export type Snapshot = {
   receipts: { kind: RunReceipt["kind"]; receipt: RunReceipt }[];
   proposals: ProposalView[];
   pools: Pool[];
-  actuations: number;
+  actuations: ActuationTally;
   liveRelease: { release: string; since: string };
   traffic: TrafficStats;
   localCalls: { callSid: string; role: Role; route: Route }[];
@@ -140,7 +142,7 @@ export type Receipt = {
   generatedAt: string;
   transport: TransportKind;
   incident: Omit<Incident, "severity" | "openQuestions">;
-  probe: ProbeSettings;
+  probe: ProbeSettings | null;
   baseline: RunReceipt | null;
   verify: RunReceipt | null;
   diagnosis: { at: string; summary: string; snapshot: LockSnapshot } | null;
@@ -165,7 +167,7 @@ export type RecordedRun = {
 };
 
 export type TestReceipt = { generatedAt: string; passed: number; failed: number; tests: { file: string; name: string; passed: boolean; durationMs: number }[] };
-export type Receipts = { live: Receipt | null; standing: Standing | null; recorded: RecordedRun | null; tests: TestReceipt | null };
+export type Receipts = { live: Receipt | null; standing: Standing | null; actuations: ActuationTally | null; probeReachable: boolean; recorded: RecordedRun | null; tests: TestReceipt | null };
 
 export class ApiError extends Error {
   readonly status: number;

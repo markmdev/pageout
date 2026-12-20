@@ -199,7 +199,7 @@ await test("the valid code confirms once: premature digits don't leak in, replay
   const consumed = (await stack.bridge.keypad.proposals("INC-409")).at(-1)!;
   const retry = await stack.bridge.actuator.execute(consumed);
   assert.equal(retry.replayed, true);
-  assert.equal(await stack.bridge.actuator.count("INC-409"), 1);
+  assert.deepEqual(await stack.bridge.actuator.tally("INC-409"), { attempts: 1, completed: 1 });
   assert.deepEqual(await incidentState(stack), after);
   const accepted = (await attempts()).filter((a) => a.outcome === "accepted");
   assert.equal(accepted.length, 1);

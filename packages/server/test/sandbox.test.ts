@@ -104,8 +104,8 @@ await test("restaging waits for the call to end, then opens a fresh incident wit
   assert.equal((await json<{ release: string }>(await fetch(`${stack.checkoutUrl}/version`))).release, BAD_RELEASE);
   assert.deepEqual(stack.bridge.bus.replay()[0], { ...stack.bridge.bus.replay()[0], type: "incident_opened", incidentId: "INC-410" });
   await stack.bridge.settle();
-  const snapshot = (await stack.bridge.snapshot()) as { incident: { id: string; stage: string }; receipts: { kind: string }[]; actuations: number };
-  assert.deepEqual([snapshot.incident.id, snapshot.incident.stage, snapshot.actuations], ["INC-410", "ingested", 0]);
+  const snapshot = (await stack.bridge.snapshot()) as { incident: { id: string; stage: string }; receipts: { kind: string }[]; actuations: { attempts: number; completed: number } };
+  assert.deepEqual([snapshot.incident.id, snapshot.incident.stage, snapshot.actuations], ["INC-410", "ingested", { attempts: 0, completed: 0 }]);
   assert.deepEqual(snapshot.receipts.map((r) => r.kind), ["baseline"]);
   const fresh = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
   const next = await stack.sim.openRelay(fresh);
@@ -113,7 +113,7 @@ await test("restaging waits for the call to end, then opens a fresh incident wit
   const mark = next.received.length;
   next.dtmf(code + "#");
   await next.waitForText("Nothing is waiting for a code", 5_000, mark);
-  assert.equal(await stack.bridge.actuator.count("INC-410"), 0);
+  assert.deepEqual(await stack.bridge.actuator.tally("INC-410"), { attempts: 0, completed: 0 });
   await next.close();
   await stack.sim.connectAction(fresh.callSid, next.setup.sessionId, "completed");
 });

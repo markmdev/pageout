@@ -149,8 +149,8 @@ export function App() {
   const now = useNow(250, bridge.clockSkewMs);
   const { config, snapshot } = bridge;
   const incident = snapshot?.incident ?? null;
-  const view = config && snapshot && incident ? deriveView(snapshot, bridge.feed, config, now) : null;
-  const controls = useCall(config?.transport ?? null, incident && snapshot ? snapshot.localCalls : NO_LOCAL_CALLS, view?.activeCall ?? null, bridge.refresh);
+  const controls = useCall(config?.transport ?? null, incident && snapshot ? snapshot.localCalls : NO_LOCAL_CALLS, bridge.feed.calls, bridge.refresh);
+  const view = config && snapshot && incident ? deriveView(snapshot, bridge.feed, config, now, controls.callSid) : null;
 
   const title = page === "results" ? "PageOut · Receipts" : `PageOut · ${incident ? `${incident.id} · ${incident.service}` : "Incident Bridge"}`;
 

@@ -1,6 +1,6 @@
 type Listens = { on(event: string, listener: (failure: Error) => void): unknown };
 
-export type VoiceCall = Listens & { sendDigits(digits: string): void; disconnect(): void };
+export type VoiceCall = Listens & { parameters: { CallSid?: string }; sendDigits(digits: string): void; disconnect(): void };
 export type VoiceDevice = Listens & { connect(): Promise<VoiceCall>; destroy(): void };
 
 export type BrowserCallHooks = { live(call: VoiceCall): void; ended(): void; failed(message: string): void };

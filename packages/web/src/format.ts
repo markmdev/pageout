@@ -23,3 +23,6 @@ export function phone(e164: string): string {
 }
 
 export const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+export const unfinishedAttempts = (tally: { attempts: number; completed: number }): string =>
+  tally.attempts > tally.completed ? ` · ${plural(tally.attempts - tally.completed, "attempt")} did not complete` : "";

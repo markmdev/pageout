@@ -4,7 +4,7 @@ import { placeBrowserCall, type VoiceCall, type VoiceDevice } from "./browserCal
 
 function fakes(connect?: () => Promise<VoiceCall>) {
   const log: string[] = [];
-  const call = Object.assign(new EventEmitter(), { sendDigits: () => {}, disconnect: () => void log.push("call.disconnect") }) as EventEmitter & VoiceCall;
+  const call = Object.assign(new EventEmitter(), { parameters: {}, sendDigits: () => {}, disconnect: () => void log.push("call.disconnect") }) as EventEmitter & VoiceCall;
   const device = Object.assign(new EventEmitter(), { connect: connect ?? (() => Promise.resolve(call)), destroy: () => void log.push("device.destroy") }) as EventEmitter & VoiceDevice;
   let live: VoiceCall | null = null;
   const hooks = {

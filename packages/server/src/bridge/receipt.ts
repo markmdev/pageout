@@ -1,6 +1,6 @@
 import type { RunReceipt } from "../probe/runs.ts";
 import { RATES_MICROS_PER_MIN, type Admissions } from "./admission.ts";
-import type { RollbackActuator } from "./actuator.ts";
+import type { ActuationTally, RollbackActuator } from "./actuator.ts";
 import type { Transport } from "./config.ts";
 import type { LockSnapshot } from "./diagnostics.ts";
 import type { KeypadConfirmations } from "./keypad.ts";
@@ -8,6 +8,7 @@ import type { Ledger } from "./ledger.ts";
 import type { LlmBudget } from "./planner/budget.ts";
 import type { PlannerInfo } from "./planner/planner.ts";
 import type { ProbeSettings } from "./probe-client.ts";
+import { standingOf, type Standing } from "./standing.ts";
 import { redactSid } from "./twilio.ts";
 
 export type CallReceipt = {
@@ -46,7 +47,7 @@ export type Receipt = {
   generatedAt: string;
   transport: Transport["kind"];
   incident: { id: string; service: string; title: string; stage: string; suspectRelease: string | null; targetRelease: string | null; openedAt: string; resolvedAt: string | null };
-  probe: ProbeSettings;
+  probe: ProbeSettings | null;
   baseline: RunReceipt | null;
   verify: RunReceipt | null;
   diagnosis: { at: string; summary: string; snapshot: LockSnapshot } | null;
@@ -70,7 +71,7 @@ export type ReceiptSources = {
   actuator: RollbackActuator;
   admissions: Admissions;
   transport: Transport;
-  probe: ProbeSettings;
+  probe: ProbeSettings | null;
   liveRelease: string | null;
   planner: PlannerInfo;
   llmBudget: LlmBudget | null;
@@ -97,14 +98,16 @@ async function plannerReceipt(sources: ReceiptSources, incidentId: string): Prom
   };
 }
 
-export async function buildReceipt(sources: ReceiptSources, incidentId: string): Promise<Receipt> {
+export type LedgerReading = { receipt: Receipt; standing: Standing; actuations: ActuationTally };
+
+export async function readLedger(sources: ReceiptSources, incidentId: string): Promise<LedgerReading> {
   const incident = await sources.ledger.incident(incidentId);
   if (!incident) throw new Error(`no incident ${incidentId}`);
   const [timeline, receipts, attempts, actuations, admissions, pools, planner] = await Promise.all([
     sources.ledger.timeline(incidentId),
     sources.ledger.probeReceipts(incidentId),
     sources.keypad.attempts(incidentId),
-    sources.actuator.count(incidentId),
+    sources.actuator.tally(incidentId),
     sources.admissions.since(incident.openedAt),
     sources.admissions.pools(),
     plannerReceipt(sources, incidentId),
@@ -115,13 +118,15 @@ export async function buildReceipt(sources: ReceiptSources, incidentId: string):
   const applied = last("rollback_applied");
   const verified = last("verified");
   const between = (from: string, to: string) => new Date(to).getTime() - new Date(from).getTime();
-  return {
+  const standing = standingOf(incident.stage, timeline, receipts);
+  const judged = standing.verification && standing.verification.outcome !== "interrupted" ? standing.verification.receiptId : null;
+  const receipt: Receipt = {
     generatedAt: new Date().toISOString(),
     transport: sources.transport.kind,
     incident: { id: incident.id, service: incident.service, title: incident.title, stage: incident.stage, suspectRelease: incident.suspectRelease, targetRelease: incident.targetRelease, openedAt: incident.openedAt, resolvedAt: incident.resolvedAt },
     probe: sources.probe,
     baseline: (receipts.filter((r) => r.kind === "baseline").at(-1)?.receipt as RunReceipt | undefined) ?? null,
-    verify: (receipts.filter((r) => r.kind === "verify").at(-1)?.receipt as RunReceipt | undefined) ?? null,
+    verify: (receipts.find((r) => r.id === judged)?.receipt as RunReceipt | undefined) ?? null,
     diagnosis: diagnostic ? { at: diagnostic.at, summary: diagnostic.summary, snapshot: diagnostic.detail.snapshot as LockSnapshot } : null,
     rollback: applied
       ? {
@@ -129,7 +134,7 @@ export async function buildReceipt(sources: ReceiptSources, incidentId: string):
           terminatedPids: (applied.detail.terminatedPids as number[]) ?? [],
           keypadToAppliedMs: typeof applied.detail.appliedMs === "number" ? applied.detail.appliedMs : null,
           keypadToVerifiedMs: confirmed && verified ? between(confirmed.at, verified.at) : null,
-          actuations,
+          actuations: actuations.attempts,
         }
       : null,
     refusals: attempts
@@ -165,4 +170,5 @@ export async function buildReceipt(sources: ReceiptSources, incidentId: string):
     liveRelease: sources.liveRelease,
     openQuestions: incident.openQuestions,
   };
+  return { receipt, standing, actuations };
 }

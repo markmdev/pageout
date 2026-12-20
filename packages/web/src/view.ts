@@ -1,5 +1,5 @@
 import type { Blocker, Config, ProbeWindow, ProposalView, Role, Snapshot, Stage, Standing } from "./api.ts";
-import { clock, ms, pct, plural } from "./format.ts";
+import { clock, ms, pct, plural, unfinishedAttempts } from "./format.ts";
 import { CLEAR_KEY, liveCall, REFUSAL_COPY, type CallView, type Feed } from "./model.ts";
 
 export type ProposalState = "none" | "pending" | "accepted" | "expired";
@@ -7,7 +7,7 @@ export type CallState = "none" | "primary" | "secondary" | "ended";
 
 export type KeypadReveal = "hidden" | "on-demand" | "armed";
 
-export type WindowRow = { index: number; state: "waiting" | "measuring" | "clean" | "failed"; requests: number; errors: number; sequence: string; p99Ms: number | null };
+export type WindowRow = { index: number; state: "waiting" | "measuring" | "clean" | "failed" | "unmeasured"; requests: number; errors: number; sequence: string; p99Ms: number | null };
 
 export type View = {
   stage: Stage | null;
@@ -41,7 +41,7 @@ export const handOpenedKeypadKey = (view: Pick<View, "activeCall" | "proposalVie
   view.activeCall ? `${view.activeCall.callSid} ${view.proposalView?.id ?? "before any proposal"}` : null;
 
 const VERIFY_WINDOWS = 3;
-const STATUS: Record<Standing["state"], string> = { open: "", applying: "", apply_failed: " · Rollback failed", verifying: " · Verifying", not_verified: " · Not verified", recovered: " · Resolved" };
+const STATUS: Record<Standing["state"], string> = { open: "", applying: "", apply_failed: " · Rollback incomplete", verifying: " · Verifying", not_verified: " · Not verified", recovered: " · Resolved" };
 const PROBE_AGAIN = "Say “verify” on the call to probe again.";
 const NOTE_LIFETIME_MS = 6000;
 
@@ -80,17 +80,19 @@ function verifyRows(feed: Feed, snapshot: Snapshot, applied: boolean): WindowRow
   const recorded = judged && judged.outcome !== "interrupted" ? (snapshot.receipts.find((r) => r.receipt.id === judged.receiptId)?.receipt.windows ?? []) : [];
   const done = feed.verify.windows.length || feed.verify.progress ? feed.verify.windows : recorded;
   const progress = feed.verify.progress;
+  const stopped = judged?.outcome === "interrupted";
   return Array.from({ length: VERIFY_WINDOWS }, (_, i) => {
     const index = i + 1;
     const window = done.find((w) => w.index === index);
     if (window) return { index, state: window.passed ? "clean" : "failed", requests: window.requests, errors: window.errors, sequence: window.sequence, p99Ms: window.p99Ms };
+    if (stopped) return { index, state: "unmeasured", requests: 0, errors: 0, sequence: "", p99Ms: null };
     if (progress?.index === index) return { index, state: "measuring", requests: progress.requests, errors: progress.errors, sequence: "", p99Ms: null };
     const measuring = applied && snapshot.incident?.stage === "verifying" && !progress && done.length === i;
     return { index, state: measuring ? "measuring" : "waiting", requests: 0, errors: 0, sequence: "", p99Ms: null };
   });
 }
 
-export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: number): View {
+export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: number, ownCallSid: string | null): View {
   const incident = snapshot.incident;
   const stage = incident?.stage ?? null;
   const standing = snapshot.standing;
@@ -112,7 +114,7 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
   const locks = lockSnapshot ? { blocker: lockSnapshot.blockers[0]!, waiting: lockSnapshot.waitingTotal } : null;
   const proposalView = snapshot.proposals.at(-1) ?? null;
   const proposal = proposalState(proposalView, now);
-  const activeCall = liveCall(feed);
+  const activeCall = liveCall(feed, ownCallSid);
   const call: CallState = activeCall ? (activeCall.role === "primary-oncall" ? "primary" : "secondary") : feed.calls.length ? "ended" : "none";
   const handoff = stage === "handed_off" ? 2 : verified && snapshot.timeline.some((t) => t.kind === "handoff_prepared") ? 1 : 0;
 
@@ -123,7 +125,7 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
   const baseline = snapshot.receipts.findLast((r) => r.kind === "baseline")?.receipt.windows[0] ?? null;
   const baselineProgress = baseline || applied ? null : feed.baseline.progress;
   const windows = verifyRows(feed, snapshot, applied);
-  const measured = windows.filter((w) => w.state !== "waiting");
+  const measured = windows.filter((w) => w.state !== "waiting" && w.state !== "unmeasured");
   const finished = windows.filter((w) => w.p99Ms !== null);
   const verifyTotals = {
     requests: measured.reduce((n, w) => n + w.requests, 0),
@@ -134,7 +136,7 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
   const traffic = snapshot.traffic;
   const hero = {
     big: applied ? (verifyTotals.requests ? pct(verifyTotals.errors / verifyTotals.requests) : "—") : baseline ? pct(baseline.errorRate) : pct(traffic.errorRate),
-    caption: applied ? (interrupted && !verifyTotals.requests ? "no probe result since the rollback" : "of probe checkouts fail since the rollback") : baseline ? "of checkouts return 503" : "of storefront checkouts fail · last 10 s",
+    caption: applied ? (interrupted && !verifyTotals.requests ? "no probe result since the rollback" : "of probe checkouts fail since the rollback") : baseline ? (applyFailed ? "of checkouts returned 503 before the rollback" : "of checkouts return 503") : "of storefront checkouts fail · last 10 s",
     kicker: verified
       ? `Independent probe · ${VERIFY_WINDOWS} × ${Math.round(config.probe.windowMs / 1000)} s · uncached`
       : verifyFailed
@@ -144,7 +146,7 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
           : baseline
             ? "No-action baseline · independent probe"
             : `Baseline probe measuring${baselineProgress ? ` · ${baselineProgress.requests} requests` : ""}`,
-    title: verified ? "Recovered, verified from outside" : verifyFailed ? "Rolled back, not verified yet" : applied ? "Rolled back, verifying from outside" : applyFailed ? "Rollback failed to apply" : "Checkout is failing",
+    title: verified ? "Recovered, verified from outside" : verifyFailed ? "Rolled back, not verified yet" : applied ? "Rolled back, verifying from outside" : applyFailed ? "Rollback did not complete" : "Checkout is failing",
     sub: !incident
       ? ""
       : verified
@@ -179,11 +181,19 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
         tone: "applied",
         rows: [
           { label: "Confirmation", value: `accepted once · applied ${appliedMs ?? "—"} ms after #`, kind: "state" },
-          { label: "Actuations", value: `exactly ${snapshot.actuations}${terminatedPids.length ? ` · PID ${terminatedPids.join(", ")} terminated` : ""}` },
+          { label: "Actuations", value: `exactly ${snapshot.actuations.completed}${unfinishedAttempts(snapshot.actuations)}${terminatedPids.length ? ` · PID ${terminatedPids.join(", ")} terminated` : ""}` },
         ],
       }
     : applyFailed
-      ? { tag: "failed", tone: "refused", rows: [{ label: "Confirmation", value: "accepted once · not applied", kind: "state" }, { label: "Release on /version", value: snapshot.liveRelease.release }] }
+      ? {
+          tag: "incomplete",
+          tone: "refused",
+          rows: [
+            { label: "Confirmation", value: "accepted once · rollback did not complete", kind: "state" },
+            { label: "Actuations", value: `${plural(snapshot.actuations.completed, "actuation")}${unfinishedAttempts(snapshot.actuations)}` },
+            { label: "Release on /version", value: snapshot.liveRelease.release },
+          ],
+        }
       : proposal === "accepted"
       ? { tag: "confirmed", tone: "applied", rows: [{ label: "Confirmation", value: "accepted on the call · applying", kind: "state" }, { label: "Bound to", value: bound }] }
       : proposal === "pending"

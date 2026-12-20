@@ -168,8 +168,8 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
     await page.waitForTimeout(1500);
     expect(keypadRequests.slice(before), "keypad requests sent while Inspect was open").toEqual([]);
     await expect(page.getByTestId("entry")).toHaveText("#");
-    const held = (await (await request.get("/api/incident")).json()) as { actuations: number; proposals: { status: string }[]; liveRelease: { release: string } };
-    expect([held.actuations, held.proposals.at(-1)?.status, held.liveRelease.release]).toEqual([0, "pending", "v2.14.2-bad"]);
+    const held = (await (await request.get("/api/incident")).json()) as { actuations: { attempts: number; completed: number }; proposals: { status: string }[]; liveRelease: { release: string } };
+    expect([held.actuations, held.proposals.at(-1)?.status, held.liveRelease.release]).toEqual([{ attempts: 0, completed: 0 }, "pending", "v2.14.2-bad"]);
     await expect(binding).toContainText(/Actuations\s*0/);
     await closeInspector();
 
