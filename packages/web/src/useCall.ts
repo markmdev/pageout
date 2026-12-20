@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
-import { api, ApiError, type Role, type Route, type Snapshot, type TransportKind } from "./api.ts";
-import { placeBrowserCall, type VoiceCall } from "./browserCall.ts";
+import { api, type Role, type Route, type Snapshot, type TransportKind } from "./api.ts";
+import { callFailure, placeBrowserCall, type VoiceCall } from "./browserCall.ts";
 import { redactSid } from "./format.ts";
 import type { CallView } from "./model.ts";
 
@@ -20,18 +20,6 @@ export type CallControls = {
   press(key: string): void;
   hangup(): void;
 };
-
-const REJECTED: Record<string, string> = {
-  over_budget: "The bridge's spend reservation is full, so this call was rejected before it was answered.",
-  over_concurrency: "Every line on the bridge is in use, so this call was rejected before it was answered.",
-  twiml_reject: "The bridge answered <Reject/> before picking up: no room for another call right now.",
-  no_live_call: "That call has already ended.",
-};
-
-function explain(error: unknown): string {
-  if (error instanceof ApiError) return REJECTED[error.code] ?? `The bridge refused: ${error.code}.`;
-  return error instanceof Error ? error.message : "The call could not start.";
-}
 
 export function useCall(transport: TransportKind | null, localCalls: Snapshot["localCalls"], calls: LiveCalls, onChange: () => void): CallControls {
   const simulated = transport === "local";
@@ -56,7 +44,7 @@ export function useCall(transport: TransportKind | null, localCalls: Snapshot["l
     (work: Promise<unknown>) => {
       work.then(
         () => onChange(),
-        (failure: unknown) => setError(explain(failure)),
+        (failure: unknown) => setError(callFailure(failure, "during")),
       );
     },
     [onChange],
@@ -79,10 +67,10 @@ export function useCall(transport: TransportKind | null, localCalls: Snapshot["l
                 browserCall.current = null;
                 setBrowserLive(false);
               },
-              failed: setError,
+              failed: (failure) => setError(callFailure(failure, browserCall.current ? "during" : "start")),
             });
           })();
-      dial.then(onChange, (failure: unknown) => setError(explain(failure))).finally(() => setStarting(false));
+      dial.then(onChange, (failure: unknown) => setError(callFailure(failure, "start"))).finally(() => setStarting(false));
     },
     [simulated, onChange],
   );

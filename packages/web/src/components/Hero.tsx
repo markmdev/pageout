@@ -1,6 +1,7 @@
 import type { View } from "../view.ts";
 
-const STAGES = ["Ingest", "Diagnose", "Propose", "Keypad confirm", "Apply", "Verify", "Handoff"];
+const GATE = "Keypad confirm";
+const STAGES = ["Ingest", "Diagnose", "Propose", GATE, "Apply", "Verify", "Handoff"];
 
 export function Beacon({ steady }: { steady: boolean }) {
   return (
@@ -55,10 +56,17 @@ export function Stages({ view }: { view: View }) {
   return (
     <ol className="stages" aria-label="Incident stages">
       {STAGES.map((name, i) => (
-        <li key={name} className={i < view.stageIndex ? "done" : i === view.stageIndex ? "on" : ""} aria-current={i === view.stageIndex ? "step" : undefined}>
+        <li key={name} className={`${i < view.stageIndex ? "done" : i === view.stageIndex ? "on" : ""}${name === GATE ? " gate" : ""}`} aria-current={i === view.stageIndex ? "step" : undefined}>
           <svg viewBox="0 0 14 14" aria-hidden="true">
             <circle className="halo" cx="7" cy="7" r="6" />
-            <circle className="dot" cx="7" cy="7" r="3" />
+            {name === GATE ? (
+              <>
+                <rect className="cap" x="1.5" y="1" width="11" height="12" rx="2.5" />
+                <path className="hash" d="M5.5 4.2v5.6M8.5 4.2v5.6M4.2 5.6h5.6M4.2 8.4h5.6" />
+              </>
+            ) : (
+              <circle className="dot" cx="7" cy="7" r="3" />
+            )}
           </svg>
           <span>{name}</span>
         </li>

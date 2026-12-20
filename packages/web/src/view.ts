@@ -1,5 +1,5 @@
-import type { Blocker, Config, ProbeWindow, ProposalView, Role, Snapshot, Stage, Standing } from "./api.ts";
-import { clock, ms, pct, plural, unfinishedAttempts } from "./format.ts";
+import type { Blocker, Config, ProbeWindow, ProposalView, Role, Snapshot, Stage, Standing, TransportKind } from "./api.ts";
+import { ms, pct, plural, stamp, unfinishedAttempts } from "./format.ts";
 import { CLEAR_KEY, liveCall, REFUSAL_COPY, type CallView, type Feed } from "./model.ts";
 
 export type ProposalState = "none" | "pending" | "accepted" | "expired";
@@ -44,6 +44,18 @@ const VERIFY_WINDOWS = 3;
 const STATUS: Record<Standing["state"], string> = { open: "", applying: "", apply_failed: " · Rollback incomplete", verifying: " · Verifying", not_verified: " · Not verified", recovered: " · Resolved" };
 const PROBE_AGAIN = "Say “verify” on the call to probe again.";
 const NOTE_LIFETIME_MS = 6000;
+const BOUND_CALL: Record<TransportKind, string> = { twilio: "the bound Twilio Conversation Relay call", local: "the bound simulated Conversation Relay call" };
+
+const PICKUP = "The primary on-call is away from the laptop. Pick up the way they would: by phone.";
+
+export function pickupNote(config: Pick<Config, "transport" | "phoneNumber">): string {
+  if (config.transport === "local") return `${PICKUP} Here the phone is simulated: typed Relay frames, no audio.`;
+  if (config.phoneNumber) return PICKUP;
+  return `${PICKUP} Here the phone is this browser tab: the Twilio Voice JS SDK places a real call and Twilio Conversation Relay carries it to the bridge. This deployment has no phone number.`;
+}
+
+export const approvalBoundary = (transport: TransportKind): string =>
+  `Spoken words can be faked or carry a prompt injection, so they approve nothing. Only single-use DTMF keypad digits on ${BOUND_CALL[transport]} can trigger the one allowlisted sandbox rollback.`;
 
 function stageIndex(stage: Stage, locksRead: boolean): number {
   switch (stage) {
@@ -136,7 +148,7 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
   const traffic = snapshot.traffic;
   const hero = {
     big: applied ? (verifyTotals.requests ? pct(verifyTotals.errors / verifyTotals.requests) : "—") : baseline ? pct(baseline.errorRate) : pct(traffic.errorRate),
-    caption: applied ? (interrupted && !verifyTotals.requests ? "no probe result since the rollback" : "of probe checkouts fail since the rollback") : baseline ? (applyFailed ? "of checkouts returned 503 before the rollback" : "of checkouts return 503") : "of storefront checkouts fail · last 10 s",
+    caption: applied ? (interrupted && !verifyTotals.requests ? "no probe result since the rollback" : "of probe checkouts fail since the rollback") : baseline ? (applyFailed ? "of checkouts failed before the rollback" : "of checkouts failed in the no-action baseline") : "of storefront checkouts fail · last 10 s",
     kicker: verified
       ? `Independent probe · ${VERIFY_WINDOWS} × ${Math.round(config.probe.windowMs / 1000)} s · uncached`
       : verifyFailed
@@ -161,7 +173,7 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
             ? `Release switched ${appliedMs ?? "—"} ms after the keypad confirmation. Probe window ${Math.min(VERIFY_WINDOWS, finished.length + 1)} of ${VERIFY_WINDOWS} is measuring.`
             : applyFailed
               ? `The keypad code was accepted once, but the rollback did not complete. /version reports ${snapshot.liveRelease.release}. Nothing is verified.`
-              : `Since ${incident.suspectRelease ?? "the last release"} went out. Alert ingested ${clock(incident.openedAt)} by signed webhook.`,
+              : `Since ${incident.suspectRelease ?? "the last release"} went out. Alert ingested ${stamp(incident.openedAt)} by signed webhook.`,
     severity: `${(incident?.severity ?? "").toUpperCase()}${STATUS[standing.state]}`,
     failed: applied ? (verifyTotals.requests ? `${verifyTotals.errors}/${verifyTotals.requests}` : "—") : baseline ? `${baseline.errors}/${baseline.requests}` : `${traffic.errors}/${traffic.requests}`,
     p99: applied ? (verifyTotals.worstP99Ms !== null ? ms(verifyTotals.worstP99Ms) : verifyFailed ? "—" : "measuring") : baseline ? ms(baseline.p99Ms) : ms(traffic.p99Ms),

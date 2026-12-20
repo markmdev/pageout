@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from "react";
 import { api, type Config, type Snapshot } from "./api.ts";
 import { CallPanel } from "./components/CallPanel.tsx";
+import { Foot } from "./components/Foot.tsx";
 import { Handset } from "./components/Handset.tsx";
 import { Hero, Stages } from "./components/Hero.tsx";
 import { Inspector } from "./components/Inspector.tsx";
@@ -91,7 +92,7 @@ function BridgeScreen({ bridge, config, snapshot, view, controls, now, inspectin
         <Stages view={view} />
         <Scope feed={bridge.feed} ticks={ticks} skewMs={bridge.clockSkewMs} trafficRps={config.trafficRps} callerLabel={callerLabel} />
         {bridge.feed.lines.length > 0 && <CallPanel feed={bridge.feed} view={view} controls={controls} keypadDocked={dockPx > 0} />}
-        <p className="foot">Sandbox · one isolated checkout-service and its Postgres · no production systems</p>
+        <Foot />
       </div>
       <Handset view={view} feed={bridge.feed} snapshot={snapshot} config={config} controls={controls} now={now} inspecting={inspecting} onRestaged={bridge.refresh} onInspect={() => inspect(true)} onKeypadDock={setDockPx} />
       <Inspector open={inspecting} onClose={() => inspect(false)} view={view} snapshot={snapshot} config={config} feed={bridge.feed} controls={controls} />
@@ -163,6 +164,7 @@ export function App() {
         </a>
         {incident && (
           <div className="inc">
+            {page === "results" && <small>On the bridge now</small>}
             <b>{incident.id}</b>
             <span>{incident.service}</span>
             <em className="sev">{view?.hero.severity}</em>

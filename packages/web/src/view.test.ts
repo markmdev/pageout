@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { Config, ProbeWindow, ProposalView, Snapshot, Stage, TimelineEntry } from "./api.ts";
 import { standingOf } from "../../server/src/bridge/standing.ts";
 import { applyEvent, emptyFeed, type Feed } from "./model.ts";
-import { deriveView, handOpenedKeypadKey } from "./view.ts";
+import { approvalBoundary, deriveView, handOpenedKeypadKey, pickupNote } from "./view.ts";
 
 const NOW = Date.parse("2026-12-17T19:07:00.000Z");
 const config: Config = {
@@ -70,6 +70,20 @@ describe("before any change", () => {
     expect(view.hero).toMatchObject({ big: "54.0", title: "Checkout is failing", failed: "81/150", p99: "825 ms", release: "v2.14.2-bad", severity: "SEV2" });
     expect([view.applied, view.verified, view.call, view.stageIndex]).toEqual([false, false, "none", 1]);
     expect(view.card).toMatchObject({ tag: "sandbox", tone: "idle" });
+  });
+
+  test("the hero number is named as the baseline, and the alert carries its date", () => {
+    const view = deriveView(snapshotAt("ingested"), emptyFeed(), config, NOW, null);
+    expect(view.hero.caption).toBe("of checkouts failed in the no-action baseline");
+    expect(view.hero.sub).toBe("Since v2.14.2-bad went out. Alert ingested 17 Dec 2026, 19:06:38 by signed webhook.");
+  });
+
+  test("the baseline counts every failed checkout, timeouts included, so its caption never calls them all 503s", () => {
+    const window = { ...baselineRun.receipt.windows[0]!, requests: 120, errors: 120, errorRate: 1 };
+    const everyRequestFailed = { ...baselineRun, receipt: { ...baselineRun.receipt, windows: [window] } };
+    const view = deriveView(snapshotAt("ingested", { receipts: [everyRequestFailed] }), emptyFeed(), config, NOW, null);
+    expect(view.hero).toMatchObject({ big: "100.0", failed: "120/120", caption: "of checkouts failed in the no-action baseline" });
+    expect(view.hero.caption).not.toContain("503");
   });
 
   test("until the baseline lands the hero shows live storefront traffic and says so", () => {
@@ -197,7 +211,7 @@ describe("after the rollback", () => {
     const consumed = { ...pending, status: "consumed" as const };
     const failed = snapshotAt("apply_failed", { timeline: [entry("keypad_confirmed"), entry("rollback_failed")], actuations: { attempts: 1, completed: 0 }, proposals: [consumed] });
     const idle = deriveView(failed, emptyFeed(), config, NOW, null);
-    expect(idle.hero).toMatchObject({ title: "Rollback did not complete", severity: "SEV2 · Rollback incomplete", release: "v2.14.2-bad", caption: "of checkouts returned 503 before the rollback", kicker: "No-action baseline · independent probe" });
+    expect(idle.hero).toMatchObject({ title: "Rollback did not complete", severity: "SEV2 · Rollback incomplete", release: "v2.14.2-bad", caption: "of checkouts failed before the rollback", kicker: "No-action baseline · independent probe" });
     expect(idle.hero.sub).toBe("The keypad code was accepted once, but the rollback did not complete. /version reports v2.14.2-bad. Nothing is verified.");
     expect(idle.card).toEqual({
       tag: "incomplete",
@@ -289,5 +303,36 @@ describe("what the bridge puts on screen, and when", () => {
   test("handoff appears once the recovery is verified, and the keypad goes when the call ends", () => {
     const view = deriveView(snapshotAt("resolved", { timeline: [applied], actuations: { attempts: 1, completed: 1 } }), emptyFeed(), config, NOW, null);
     expect(view.reveal).toEqual({ keypad: "hidden", proposal: true, verification: true, handoff: true });
+  });
+});
+
+describe("the approval boundary on the first screen", () => {
+  test("it says why speech approves nothing and what alone can trigger the one rollback", () => {
+    const twilio = approvalBoundary("twilio");
+    expect(twilio).toBe("Spoken words can be faked or carry a prompt injection, so they approve nothing. Only single-use DTMF keypad digits on the bound Twilio Conversation Relay call can trigger the one allowlisted sandbox rollback.");
+  });
+
+  test("the local sandbox does not claim a Twilio call", () => {
+    const local = approvalBoundary("local");
+    expect(local).toContain("on the bound simulated Conversation Relay call");
+    expect(local).not.toContain("Twilio");
+  });
+});
+
+describe("how the call gets in, said under the call button", () => {
+  test("on Twilio without a phone number it names the browser path and says no number exists", () => {
+    expect(pickupNote({ transport: "twilio", phoneNumber: null })).toBe(
+      "The primary on-call is away from the laptop. Pick up the way they would: by phone. Here the phone is this browser tab: the Twilio Voice JS SDK places a real call and Twilio Conversation Relay carries it to the bridge. This deployment has no phone number.",
+    );
+  });
+
+  test("with a phone number the number speaks for itself", () => {
+    expect(pickupNote({ transport: "twilio", phoneNumber: "+14155550142" })).toBe("The primary on-call is away from the laptop. Pick up the way they would: by phone.");
+  });
+
+  test("the local sandbox says the phone is simulated and never claims a real call", () => {
+    const local = pickupNote({ transport: "local", phoneNumber: null });
+    expect(local).toContain("Here the phone is simulated: typed Relay frames, no audio.");
+    expect(local).not.toMatch(/Twilio|real call/);
   });
 });

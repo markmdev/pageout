@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { TrafficSample } from "./api.ts";
-import { areaPath, layoutCaptions, rollingErrorRate, since, smoothPath, splitAt, spreadKeys } from "./scope.ts";
+import { areaPath, layoutCaptions, liveReading, rollingErrorRate, since, smoothPath, splitAt, spreadKeys } from "./scope.ts";
 
 const ticks = (pattern: string, everyMs = 200, start = 1000): TrafficSample[] => [...pattern].map((c, i) => ({ seq: i + 1, sentAt: start + i * everyMs, ok: c === "0", ms: 5 }));
 
@@ -94,5 +94,24 @@ describe("labels on the tape", () => {
     const marks = [{ at: 1 }, { at: 5 }, { at: 9 }];
     expect(since(marks, 5)).toEqual([{ at: 5 }, { at: 9 }]);
     expect(since(marks, 10)).toEqual([]);
+  });
+});
+
+describe("the live rate beside the chart", () => {
+  const head = { at: 60_000, rate: 0.767 };
+
+  test("a sample inside the window reads as the live rate over that window", () => {
+    expect(liveReading(head, 60_600, 3000)).toEqual({ rate: "76.7%", note: "live · last 3 s", label: "Checkout error rate 76.7% over the last 3 seconds" });
+    expect(liveReading(head, 63_000, 3000).note).toBe("live · last 3 s");
+  });
+
+  test("once the newest sample is older than the window, neither the number, the note nor the accessible label calls it live", () => {
+    const stale = liveReading(head, 69_500, 3000);
+    expect(stale).toEqual({ rate: "—", note: "no data · 9 s", label: "Checkout error rate unknown, no traffic sample for 9 seconds" });
+    expect(JSON.stringify(stale)).not.toMatch(/live|76\.7/);
+  });
+
+  test("before any traffic arrives it says so", () => {
+    expect(liveReading(undefined, 60_000, 3000)).toEqual({ rate: "—", note: "no data yet", label: "Checkout error rate, waiting for traffic" });
   });
 });
