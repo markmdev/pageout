@@ -23,6 +23,7 @@ import { ProbeClient, ProbeSuperseded } from "./probe-client.ts";
 import { buildReceipt } from "./receipt.ts";
 import { RelayServer } from "./relay/server.ts";
 import { stageFault } from "./sandbox.ts";
+import { standingOf } from "./standing.ts";
 import { admissionIdFromClient, CallControl, clientIdentity, hangupTwiml, mintVoiceToken, redactSid, rejectTwiml, relayTwiml, validateTwilioSignature, type TwilioConfig } from "./twilio.ts";
 import { Watchdog } from "./watchdog.ts";
 
@@ -204,6 +205,7 @@ export async function createBridge(config: BridgeConfig) {
     ]);
     return {
       incident,
+      standing: standingOf(incident.stage, timeline, receipts),
       timeline: timeline.map((t) => ({ ...t, callSid: t.callSid ? redactSid(t.callSid) : null })),
       receipts,
       attempts: attempts.map((a) => ({ ...a, callSid: a.callSid ? redactSid(a.callSid) : null })),
@@ -231,16 +233,17 @@ export async function createBridge(config: BridgeConfig) {
 
   async function receipts() {
     const incident = await ledger.latestIncident();
-    const [live, recorded, tests] = await Promise.all([
+    const [live, standing, recorded, tests] = await Promise.all([
       incident
         ? Promise.all([probe.settings(), liveRelease()]).then(([settings, release]) =>
             buildReceipt({ ledger, keypad, actuator, admissions, transport: config.transport, probe: settings, liveRelease: release.release, planner: planner.info, llmBudget }, incident.id),
           )
         : null,
+      incident ? Promise.all([ledger.timeline(incident.id), ledger.probeReceipts(incident.id)]).then(([timeline, receipts]) => standingOf(incident.stage, timeline, receipts)) : null,
       readReceiptFile("verification.json"),
       readReceiptFile("tests.json"),
     ]);
-    return { live, recorded, tests };
+    return { live, standing, recorded, tests };
   }
 
   async function serveApp(res: ServerResponse, path: string): Promise<void> {

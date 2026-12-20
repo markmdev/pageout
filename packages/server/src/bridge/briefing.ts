@@ -1,7 +1,8 @@
-import type { RunReceipt } from "../probe/runs.ts";
+import type { Miss, RunReceipt } from "../probe/runs.ts";
 import type { KeypadConfirmations } from "./keypad.ts";
 import type { Ledger } from "./ledger.ts";
 import type { LockSnapshot } from "./diagnostics.ts";
+import { standingOf, type MissedWindow, type Standing, type StandingState } from "./standing.ts";
 
 export type Briefing = {
   incidentId: string;
@@ -14,7 +15,7 @@ export type Briefing = {
   cause: { pid: number; applicationName: string; release: string | null; relation: string | null; heldMs: number; waiting: number } | null;
   decision: { action: string; targetRelease: string; approvedByRole: string; approvedVia: string; approvedAt: string; terminatedPids: number[] } | null;
   baseline: { release: string; requests: number; errors: number; errorRatePct: number; p50Ms: number; p99Ms: number } | null;
-  verification: { expectedRelease: string; passed: boolean; windows: { requests: number; errors: number; p99Ms: number; release: string }[] } | null;
+  standing: Standing;
   refusedApprovals: Record<string, number>;
   openQuestions: string[];
 };
@@ -26,7 +27,6 @@ export async function buildBriefing(ledger: Ledger, keypad: KeypadConfirmations,
   const receipts = await ledger.probeReceipts(incidentId);
   const attempts = await keypad.attempts(incidentId);
   const baselineReceipt = receipts.filter((r) => r.kind === "baseline").at(-1)?.receipt as RunReceipt | undefined;
-  const verifyReceipt = receipts.filter((r) => r.kind === "verify").at(-1)?.receipt as RunReceipt | undefined;
   const confirmed = timeline.filter((t) => t.kind === "keypad_confirmed").at(-1);
   const applied = timeline.filter((t) => t.kind === "rollback_applied").at(-1);
   const refused: Record<string, number> = {};
@@ -60,13 +60,7 @@ export async function buildBriefing(ledger: Ledger, keypad: KeypadConfirmations,
           }
         : null,
     baseline: b ? { release: b.releaseBefore, requests: b.requests, errors: b.errors, errorRatePct: round1(b.errorRate * 100), p50Ms: b.p50Ms, p99Ms: b.p99Ms } : null,
-    verification: verifyReceipt
-      ? {
-          expectedRelease: verifyReceipt.expectedRelease ?? "",
-          passed: verifyReceipt.passed,
-          windows: verifyReceipt.windows.map((w) => ({ requests: w.requests, errors: w.errors, p99Ms: w.p99Ms, release: w.releaseAfter })),
-        }
-      : null,
+    standing: standingOf(incident.stage, timeline, receipts),
     refusedApprovals: refused,
     openQuestions: incident.openQuestions,
   };
@@ -80,10 +74,81 @@ function ms(n: number): string {
   return `${Math.round(n)} milliseconds`;
 }
 
+const STATUS: Record<StandingState, string> = {
+  open: "checkout is still failing, and nothing has been changed",
+  applying: "the keypad-confirmed rollback is being applied",
+  apply_failed: "the keypad-confirmed rollback failed to apply",
+  verifying: "rolled back, and the independent probe is still measuring",
+  not_verified: "rolled back, but recovery is not verified",
+  recovered: "resolved, and verified from outside",
+};
+
+function spokenMiss(miss: Miss): string {
+  switch (miss.kind) {
+    case "release":
+      return `checkout reported ${spokenRelease(miss.after)}, not ${spokenRelease(miss.expected)}`;
+    case "volume":
+      return `only ${miss.requests} checkouts were measured, and the bar needs ${miss.min}`;
+    case "errors":
+      return `the bar is under ${Number((miss.maxErrorRate * 100).toFixed(1))} percent`;
+    case "latency":
+      return `p99 was ${ms(miss.p99Ms)}, and the bar is under ${ms(miss.maxP99Ms)}`;
+  }
+}
+
+function spokenWindow(w: MissedWindow): string {
+  const counted = `${w.errors} of ${w.requests} checkouts failed`;
+  const reasons = w.misses.map(spokenMiss);
+  return `Window ${w.window}: ${counted}, ${w.misses.some((m) => m.kind === "errors") ? "and" : "but"} ${reasons.join(", and ")}.`;
+}
+
+export function spokenVerification(standing: Standing): string | null {
+  const v = standing.verification;
+  if (!v) return null;
+  if (v.outcome === "passed") return `All ${v.windows} probe windows were clean, ${v.errors} failures in ${v.requests} checkouts, worst p99 ${ms(v.worstP99Ms)}.`;
+  if (v.outcome === "interrupted") return "The independent probe did not finish, so recovery is unknown.";
+  return `${v.missed.length} of ${v.windows} probe windows missed the bar. ${v.missed.map(spokenWindow).join(" ")}`;
+}
+
+export function spokenStanding(standing: Standing, targetRelease: string): string {
+  const target = spokenRelease(targetRelease);
+  const verification = spokenVerification(standing);
+  switch (standing.state) {
+    case "open":
+      return "Checkout is still failing, and nothing has been changed.";
+    case "applying":
+      return `The rollback to ${target} was confirmed on the keypad and is being applied now.`;
+    case "apply_failed":
+      return "The keypad-confirmed rollback failed to apply, so nothing is verified, and I can't open another rollback on this incident.";
+    case "verifying":
+      return `Checkout was rolled back to ${target}, and the independent probe is measuring recovery now.`;
+    case "not_verified":
+      return `Checkout was rolled back to ${target}, but recovery is not verified.${verification ? ` ${verification}` : ""} Say verify and I'll probe again.`;
+    case "recovered":
+      return `Checkout was rolled back to ${target} and verified from outside.${verification ? ` ${verification}` : ""}`;
+  }
+}
+
+export function rollbackRefusal(standing: Standing): string {
+  switch (standing.state) {
+    case "open":
+      throw new Error("a rollback can be proposed while the incident is open");
+    case "applying":
+      return "The rollback is already confirmed and being applied, so there's nothing to roll back.";
+    case "apply_failed":
+      return "The rollback already failed to apply on this incident, and I can't open another one for it. Nothing else changed.";
+    case "verifying":
+      return "Checkout is already rolled back and the probe is measuring, so there's nothing to roll back.";
+    case "not_verified":
+      return "Checkout is already rolled back, so there's nothing to roll back. Say verify and I'll probe again.";
+    case "recovered":
+      return "Checkout is already rolled back and verified, so there's nothing to roll back.";
+  }
+}
+
 export function spokenBriefing(b: Briefing): string {
   const parts: string[] = [`PageOut briefing, ${spokenId(b.incidentId)}.`];
-  if (b.stage === "resolved" || b.stage === "handed_off") parts.push("Status: resolved, and verified from outside.");
-  else parts.push(`Status: ${b.stage.replace("_", " ")}. Nothing is resolved yet.`);
+  parts.push(b.standing.state === "recovered" ? `Status: ${STATUS.recovered}.` : `Status: ${STATUS[b.standing.state]}. Nothing is resolved yet.`);
   if (b.cause) {
     parts.push(
       `Cause: Postgres process ${b.cause.pid}, the ${b.cause.release ? `${spokenRelease(b.cause.release)} ` : ""}reconciler, held a table lock on ${b.cause.relation ?? "the shop tables"} with ${b.cause.waiting} ${b.cause.waiting === 1 ? "checkout" : "checkouts"} stuck behind it.`,
@@ -95,14 +160,8 @@ export function spokenBriefing(b: Briefing): string {
     );
   }
   if (b.baseline) parts.push(`Before: with no action, ${b.baseline.errors} of ${b.baseline.requests} checkouts failed.`);
-  if (b.verification) {
-    const w = b.verification.windows;
-    parts.push(
-      b.verification.passed
-        ? `After: all ${w.length} probe windows were clean, ${w.reduce((n, x) => n + x.errors, 0)} failures in ${w.reduce((n, x) => n + x.requests, 0)} checkouts, worst p99 ${ms(Math.max(...w.map((x) => x.p99Ms)))}.`
-        : `After: the independent probe did not clear. ${w.filter((x) => x.errors > 0).length} of ${w.length} windows still had errors.`,
-    );
-  }
+  const after = spokenVerification(b.standing);
+  if (after) parts.push(`After: ${b.standing.verification!.outcome === "passed" ? `${after[0]!.toLowerCase()}${after.slice(1)}` : after}`);
   if (b.openQuestions.length) parts.push(`Still open: ${b.openQuestions.join(" ")}`);
   parts.push("Say repeat, or hand off when you have it.");
   return parts.join(" ");

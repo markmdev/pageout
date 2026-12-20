@@ -5,13 +5,14 @@ import { BAD_RELEASE, GOOD_RELEASE } from "../../checkout/releases.ts";
 import type { RunReceipt } from "../../probe/runs.ts";
 import type { Admissions, Role } from "../admission.ts";
 import type { RollbackActuator } from "../actuator.ts";
-import { buildBriefing, lockSummary, spokenBriefing, spokenId, spokenRelease } from "../briefing.ts";
+import { buildBriefing, lockSummary, rollbackRefusal, spokenBriefing, spokenId, spokenRelease, spokenStanding, spokenVerification } from "../briefing.ts";
 import type { Bus, FrameEvent } from "../bus.ts";
 import { inspectLocks } from "../diagnostics.ts";
 import { APPROVER_ROLE, type KeypadConfirmations, type Proposal } from "../keypad.ts";
-import type { Ledger } from "../ledger.ts";
+import type { Incident, Ledger } from "../ledger.ts";
 import type { ChatMessage, Planner, ToolOutcome, Turn } from "../planner/planner.ts";
 import type { ProbeClient } from "../probe-client.ts";
+import { standingOf, type Standing } from "../standing.ts";
 import { classify, isRefusal, type Refusal, type Request } from "./intents.ts";
 import { maskSpeech } from "./speech.ts";
 import type { DtmfMessage, InfoMessage, InterruptMessage, OutboundMessage, SetupMessage } from "./protocol.ts";
@@ -294,19 +295,25 @@ export class RelaySession {
     const cleared = await this.deps.keypad.clearForNewCall(this.incidentId, this.callSid);
     await this.deps.ledger.record(this.incidentId, "call_started", this.role, `${roleName(this.role)} joined on a new call${cleared ? "; the unfinished keypad proposal was cleared" : ""}.`, { cleared }, this.callSid);
     this.note("call_started", { role: this.role, cleared });
-    const incident = (await this.deps.ledger.incident(this.incidentId))!;
-    if (this.role === APPROVER_ROLE && !["resolved", "handed_off"].includes(incident.stage)) {
-      const baseline = await this.latestReceipt("baseline");
-      const w = baseline?.windows[0];
-      const impact = w
-        ? `With no action, the independent probe saw ${w.errors} of ${w.requests} checkouts fail, p99 ${Math.round(w.p99Ms)} milliseconds.`
-        : "The independent baseline probe is still running.";
-      await this.say(
-        `PageOut, ${spokenId(this.incidentId)}. Checkout is returning 503s since ${spokenRelease(incident.suspectRelease ?? BAD_RELEASE)} went out. ${impact} Based on the deploy timing, I propose rolling checkout back to ${spokenRelease(GOOD_RELEASE)}. Say roll back and I'll give you a keypad code, or tell me what to check first.`,
-      );
+    const { incident, standing } = await this.standing();
+    if (this.role !== APPROVER_ROLE || standing.state === "recovered") return this.brief();
+    if (!standing.canProposeRollback) {
+      await this.say(`PageOut, ${spokenId(this.incidentId)}. ${spokenStanding(standing, incident.targetRelease ?? GOOD_RELEASE)}`);
       return;
     }
-    await this.brief();
+    const baseline = await this.latestReceipt("baseline");
+    const w = baseline?.windows[0];
+    const impact = w
+      ? `With no action, the independent probe saw ${w.errors} of ${w.requests} checkouts fail, p99 ${Math.round(w.p99Ms)} milliseconds.`
+      : "The independent baseline probe is still running.";
+    await this.say(
+      `PageOut, ${spokenId(this.incidentId)}. Checkout is returning 503s since ${spokenRelease(incident.suspectRelease ?? BAD_RELEASE)} went out. ${impact} Based on the deploy timing, I propose rolling checkout back to ${spokenRelease(GOOD_RELEASE)}. Say roll back and I'll give you a keypad code, or tell me what to check first.`,
+    );
+  }
+
+  private async standing(): Promise<{ incident: Incident; standing: Standing }> {
+    const [incident, timeline, receipts] = await Promise.all([this.deps.ledger.incident(this.incidentId), this.deps.ledger.timeline(this.incidentId), this.deps.ledger.probeReceipts(this.incidentId)]);
+    return { incident: incident!, standing: standingOf(incident!.stage, timeline, receipts) };
   }
 
   private async brief(): Promise<void> {
@@ -438,10 +445,11 @@ export class RelaySession {
       await this.say("Only the primary on-call can approve a rollback. I can brief you on what happened.");
       return { result: { proposed: false, reason: "only the primary on-call can open a rollback proposal" }, spoken: true };
     }
-    const incident = (await this.deps.ledger.incident(this.incidentId))!;
-    if (!["ingested", "diagnosing", "proposed"].includes(incident.stage)) {
-      await this.say(`The incident is ${incident.stage.replace("_", " ")}, so there's nothing to roll back.`);
-      return { result: { proposed: false, reason: `the incident is ${incident.stage}` }, spoken: true };
+    const { standing } = await this.standing();
+    if (!standing.canProposeRollback) {
+      const reason = rollbackRefusal(standing);
+      await this.say(reason);
+      return { result: { proposed: false, reason }, spoken: true };
     }
     const { proposal, code } = await this.deps.keypad.propose({ incidentId: this.incidentId, callSid: this.callSid, sessionId: this.sessionId, role: this.role });
     this.dtmfBuffer = "";
@@ -549,13 +557,14 @@ export class RelaySession {
       await this.deps.ledger.transition(this.incidentId, "verify_failed");
       await this.deps.ledger.record(this.incidentId, "verify_failed", "probe", receipt.summary, { receiptId: receipt.id }, this.callSid);
       this.note("verify_failed", { failed: receipt.windows.filter((w) => !w.passed).length });
-      await this.say(`Not recovered yet. ${receipt.summary} Say verify and I'll probe again.`);
+      const { standing } = await this.standing();
+      await this.say(`Not recovered yet. ${spokenVerification(standing) ?? receipt.summary} Say verify and I'll probe again.`);
     }
   }
 
   private async reverify(): Promise<ToolOutcome> {
-    const incident = (await this.deps.ledger.incident(this.incidentId))!;
-    if (incident.stage !== "verify_failed" || !incident.targetRelease) return { result: { started: false, reason: `the incident is ${incident.stage}; the probe only reruns after a failed verification` }, spoken: false };
+    const { incident, standing } = await this.standing();
+    if (!standing.canReverify || !incident.targetRelease) return { result: { started: false, reason: `the incident is ${incident.stage}; the probe only reruns after a failed verification` }, spoken: false };
     const targetRelease = incident.targetRelease;
     await this.deps.ledger.transition(this.incidentId, "verifying");
     await this.deps.ledger.record(this.incidentId, "verify_restarted", this.role, "The caller asked for the independent probe again. Nothing else changed.", {}, this.callSid);
@@ -567,35 +576,27 @@ export class RelaySession {
   }
 
   private async incidentStatus(): Promise<Record<string, unknown>> {
-    const [incident, baseline, verify, pending, liveRelease] = await Promise.all([
-      this.deps.ledger.incident(this.incidentId),
-      this.latestReceipt("baseline"),
-      this.latestReceipt("verify"),
-      this.deps.keypad.pending(this.incidentId),
-      this.deps.liveRelease(),
-    ]);
-    const window = (w: RunReceipt["windows"][number]) => ({ index: w.index, failed: w.errors, requests: w.requests, p99Ms: w.p99Ms, passed: w.passed });
+    const [{ incident, standing }, baseline, pending, liveRelease] = await Promise.all([this.standing(), this.latestReceipt("baseline"), this.deps.keypad.pending(this.incidentId), this.deps.liveRelease()]);
+    const w = baseline?.windows[0];
     return {
       incidentId: this.incidentId,
-      stage: incident!.stage,
-      suspectRelease: incident!.suspectRelease,
-      rollbackTarget: incident!.targetRelease ?? GOOD_RELEASE,
+      stage: incident.stage,
+      suspectRelease: incident.suspectRelease,
+      rollbackTarget: incident.targetRelease ?? GOOD_RELEASE,
       checkoutReportsRelease: liveRelease,
-      noActionBaseline: baseline ? window(baseline.windows[0]!) : "not measured",
-      verification: verify ? { recovered: verify.passed, windows: verify.windows.map(window) } : "not run yet",
+      noActionBaseline: w ? { index: w.index, failed: w.errors, requests: w.requests, p99Ms: w.p99Ms, passed: w.passed } : "not measured",
+      rollbackCanBeProposed: standing.canProposeRollback,
+      probeCanRunAgain: standing.canReverify,
+      verification: standing.verification ?? (standing.state === "verifying" ? "the probe is measuring now" : "not run yet"),
       keypadProposalPending: pending !== null,
-      openQuestions: incident!.openQuestions,
+      openQuestions: incident.openQuestions,
     };
   }
 
   private async status(): Promise<void> {
-    const incident = (await this.deps.ledger.incident(this.incidentId))!;
-    const verify = await this.latestReceipt("verify");
-    if (verify) {
-      const worst = Math.round(Math.max(...verify.windows.map((x) => x.p99Ms)));
-      await this.say(
-        `${spokenId(this.incidentId)} is ${incident.stage.replace("_", " ")}. ${verify.passed ? `All ${verify.windows.length} probe windows were clean, worst p99 ${worst} milliseconds.` : `${verify.windows.filter((x) => !x.passed).length} of ${verify.windows.length} probe windows failed.`}`,
-      );
+    const { incident, standing } = await this.standing();
+    if (!standing.canProposeRollback) {
+      await this.say(`${spokenId(this.incidentId)}. ${spokenStanding(standing, incident.targetRelease ?? GOOD_RELEASE)}`);
       return;
     }
     const w = (await this.latestReceipt("baseline"))?.windows[0];

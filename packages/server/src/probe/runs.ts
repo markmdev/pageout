@@ -19,16 +19,40 @@ export type RunReceipt = {
   endedAt: string;
 };
 
-export function judgeWindow(window: WindowReceipt, thresholds: Thresholds, expectedRelease: string | null): WindowVerdict {
-  const failures: string[] = [];
+export type Miss =
+  | { kind: "release"; before: string; after: string; expected: string }
+  | { kind: "volume"; requests: number; min: number }
+  | { kind: "errors"; errorRate: number; maxErrorRate: number }
+  | { kind: "latency"; p99Ms: number; maxP99Ms: number };
+
+type Measured = Pick<WindowReceipt, "requests" | "errorRate" | "p99Ms" | "releaseBefore" | "releaseAfter">;
+
+export function windowMisses(window: Measured, thresholds: Thresholds, expectedRelease: string | null): Miss[] {
+  const misses: Miss[] = [];
   if (expectedRelease && (window.releaseBefore !== expectedRelease || window.releaseAfter !== expectedRelease)) {
-    failures.push(`release marker ${window.releaseBefore}/${window.releaseAfter} is not ${expectedRelease}`);
+    misses.push({ kind: "release", before: window.releaseBefore, after: window.releaseAfter, expected: expectedRelease });
   }
-  if (window.requests < thresholds.minRequestsPerWindow) failures.push(`${window.requests} requests < ${thresholds.minRequestsPerWindow}`);
-  if (window.errorRate >= thresholds.maxErrorRate) {
-    failures.push(`error rate ${(window.errorRate * 100).toFixed(1)}% ≥ ${(thresholds.maxErrorRate * 100).toFixed(1)}%`);
+  if (window.requests < thresholds.minRequestsPerWindow) misses.push({ kind: "volume", requests: window.requests, min: thresholds.minRequestsPerWindow });
+  if (window.errorRate >= thresholds.maxErrorRate) misses.push({ kind: "errors", errorRate: window.errorRate, maxErrorRate: thresholds.maxErrorRate });
+  if (window.p99Ms >= thresholds.maxP99Ms) misses.push({ kind: "latency", p99Ms: window.p99Ms, maxP99Ms: thresholds.maxP99Ms });
+  return misses;
+}
+
+export function describeMiss(miss: Miss): string {
+  switch (miss.kind) {
+    case "release":
+      return `release marker ${miss.before}/${miss.after} is not ${miss.expected}`;
+    case "volume":
+      return `${miss.requests} requests < ${miss.min}`;
+    case "errors":
+      return `error rate ${(miss.errorRate * 100).toFixed(1)}% ≥ ${(miss.maxErrorRate * 100).toFixed(1)}%`;
+    case "latency":
+      return `p99 ${miss.p99Ms} ms ≥ ${miss.maxP99Ms} ms`;
   }
-  if (window.p99Ms >= thresholds.maxP99Ms) failures.push(`p99 ${window.p99Ms} ms ≥ ${thresholds.maxP99Ms} ms`);
+}
+
+export function judgeWindow(window: WindowReceipt, thresholds: Thresholds, expectedRelease: string | null): WindowVerdict {
+  const failures = windowMisses(window, thresholds, expectedRelease).map(describeMiss);
   return { ...window, passed: failures.length === 0, failures };
 }
 

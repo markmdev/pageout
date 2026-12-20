@@ -4,12 +4,13 @@ import { HttpError } from "../shared/http.ts";
 import type { Admissions } from "./admission.ts";
 import { CHECKOUT_ALERT_FINGERPRINT, checkoutAlert, signAlert, SIGNATURE_HEADER } from "./alerts.ts";
 import type { Ledger } from "./ledger.ts";
+import { canRestage } from "./standing.ts";
 
 export type FaultStager = { checkoutUrl: string; checkoutAdminSecret: string; alertSecret: string; ledger: Ledger; admissions: Admissions; ingestUrl: () => string };
 
 export async function stageFault(stager: FaultStager): Promise<{ incidentId: string }> {
   const current = await stager.ledger.latestIncident();
-  if (current && !["resolved", "handed_off", "verify_failed", "apply_failed"].includes(current.stage)) throw new HttpError(409, "incident_in_progress");
+  if (current && !canRestage(current.stage)) throw new HttpError(409, "incident_in_progress");
   if ((await stager.admissions.liveCount()) > 0) throw new HttpError(409, "call_in_progress");
   const deploy = await fetch(`${stager.checkoutUrl}/admin/release`, {
     method: "POST",
