@@ -55,7 +55,7 @@ export function voiceFromEnv(env: NodeJS.ProcessEnv = process.env): { transport:
   };
 }
 
-export const DEFAULT_LLM_MODEL = "claude-haiku-4-5-20251001";
+export const DEFAULT_LLM_MODEL = "claude-haiku-5-5";
 
 export function llmFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig | null {
   const apiKey = optionalEnv("ANTHROPIC_API_KEY", env);
@@ -66,8 +66,8 @@ export function llmFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig | nu
     model: optionalEnv("PAGEOUT_LLM_MODEL", env) ?? DEFAULT_LLM_MODEL,
     baseUrl: (optionalEnv("PAGEOUT_ANTHROPIC_BASE_URL", env) ?? "https://api.anthropic.com").replace(/\/+$/, ""),
     capMicros: Math.round(usd("PAGEOUT_LLM_CAP_USD", 10) * 1_000_000),
-    inputMicrosPerToken: usd("PAGEOUT_LLM_INPUT_USD_PER_MTOK", 1),
-    outputMicrosPerToken: usd("PAGEOUT_LLM_OUTPUT_USD_PER_MTOK", 5),
+    inputMicrosPerToken: usd("PAGEOUT_LLM_INPUT_USD_PER_MTOK", 0.1),
+    outputMicrosPerToken: usd("PAGEOUT_LLM_OUTPUT_USD_PER_MTOK", 0.5),
   };
 }
 
