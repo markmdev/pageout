@@ -160,9 +160,9 @@ export type Receipt = {
 export type RecordedRun = {
   generatedAt: string;
   scope: string;
-  calibration: RunReceipt;
-  intake: { tamperedAlertStatus: number; httpApproveStatus: number };
-  briefing: { words: number; spoken: string };
+  calibration: RunReceipt | null;
+  intake: { tamperedAlertStatus: number; httpApproveStatus: number } | null;
+  briefing: { words: number; spoken: string } | null;
   receipt: Receipt;
 };
 
