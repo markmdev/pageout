@@ -8,7 +8,6 @@ import { Countdown, Diagnosis, Handoff, Proposal, Verification } from "./Evidenc
 
 const KEYS: [string, string][] = [["1", ""], ["2", "ABC"], ["3", "DEF"], ["4", "GHI"], ["5", "JKL"], ["6", "MNO"], ["7", "PQRS"], ["8", "TUV"], ["9", "WXYZ"], ["*", ""], ["0", "+"], ["#", ""]];
 const NO_CALL_NOTE = "No live call from this browser · the keypad only counts on the call";
-export const TRANSPORT_LABEL = { local: "Local Sandbox Bridge · Simulated Voice Transport", twilio: "Voice by Twilio Conversation Relay" } as const;
 
 type HandsetProps = {
   view: View;
@@ -139,9 +138,6 @@ export function Handset({ view, feed, snapshot, config, controls, now, inspectin
       <div className="disp">
         <span data-testid="call-line">{callLine}</span>
         <b>{live ? mmss((now - live.startedAt) / 1000) : "--:--"}</b>
-        <span className="via" data-testid="transport-label">
-          {TRANSPORT_LABEL[config.transport]}
-        </span>
       </div>
       {!live && (
         <div className="pickup">
@@ -150,13 +146,7 @@ export function Handset({ view, feed, snapshot, config, controls, now, inspectin
               <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" />
             </svg>
             <span>{controls.starting ? "Connecting" : role === "secondary-responder" ? "Call in as Secondary Responder" : "Call from this browser"}</span>
-            <small>
-              {role === "secondary-responder"
-                ? "Second-responder redial · fresh CallSid"
-                : config.transport === "local"
-                  ? `As ${roleName} · local call simulator · no audio`
-                  : `As ${roleName} · Twilio Voice JS SDK · no install`}
-            </small>
+            <small>{role === "secondary-responder" ? "Second-responder redial · fresh CallSid" : `As ${roleName} · ${config.transport === "local" ? "typed, no audio" : "nothing to install"}`}</small>
           </button>
           {config.transport === "twilio" && config.phoneNumber ? (
             <a className="dial" href={`tel:${config.phoneNumber}`}>

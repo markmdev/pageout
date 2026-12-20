@@ -1,15 +1,19 @@
 import { useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from "react";
 import { api, type Config, type Snapshot } from "./api.ts";
 import { CallPanel } from "./components/CallPanel.tsx";
-import { Field } from "./components/Field.tsx";
-import { Handset, TRANSPORT_LABEL } from "./components/Handset.tsx";
+import { Handset } from "./components/Handset.tsx";
 import { Hero, Stages } from "./components/Hero.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { Results } from "./components/Results.tsx";
 import { Scope } from "./components/Scope.tsx";
-import { useBridge, useNow, type Bridge } from "./useBridge.ts";
-import { useCall } from "./useCall.ts";
+import { mmss } from "./format.ts";
+import { ROLE_NAME } from "./model.ts";
+import { useBridge, useNow, useTraffic, type Bridge } from "./useBridge.ts";
+import { useCall, type CallControls } from "./useCall.ts";
 import { deriveView, type View } from "./view.ts";
+
+const TRANSPORT_LABEL = { local: "Local Sandbox Bridge · Simulated Voice Transport", twilio: "Voice by Twilio Conversation Relay" } as const;
+const NO_LOCAL_CALLS: Snapshot["localCalls"] = [];
 
 type Page = "bridge" | "results";
 const pageOf = (path: string): Page => (path === "/results" ? "results" : "bridge");
@@ -73,10 +77,10 @@ function useInspector(): [boolean, (open: boolean) => void] {
   return [open, set];
 }
 
-type BridgeScreenProps = { bridge: Bridge; config: Config; snapshot: Snapshot; view: View; now: number; inspecting: boolean; inspect(open: boolean): void };
+type BridgeScreenProps = { bridge: Bridge; config: Config; snapshot: Snapshot; view: View; controls: CallControls; now: number; inspecting: boolean; inspect(open: boolean): void };
 
-function BridgeScreen({ bridge, config, snapshot, view, now, inspecting, inspect }: BridgeScreenProps) {
-  const controls = useCall(config, snapshot, view.activeCall, bridge.refresh);
+function BridgeScreen({ bridge, config, snapshot, view, controls, now, inspecting, inspect }: BridgeScreenProps) {
+  const ticks = useTraffic();
   const callerLabel = view.call === "secondary" ? "Secondary" : "Caller";
   const [dockPx, setDockPx] = useState(0);
   const dock: CSSProperties & { "--dock": string } = { "--dock": `${dockPx}px` };
@@ -85,13 +89,37 @@ function BridgeScreen({ bridge, config, snapshot, view, now, inspecting, inspect
       <div className="left">
         <Hero view={view} />
         <Stages view={view} />
-        <Scope feed={bridge.feed} ticks={bridge.ticks} skewMs={bridge.clockSkewMs} trafficRps={config.trafficRps} callerLabel={callerLabel} />
+        <Scope feed={bridge.feed} ticks={ticks} skewMs={bridge.clockSkewMs} trafficRps={config.trafficRps} callerLabel={callerLabel} />
         {bridge.feed.lines.length > 0 && <CallPanel feed={bridge.feed} view={view} controls={controls} keypadDocked={dockPx > 0} />}
-        <p className="foot">Sandbox · one isolated checkout-service and Postgres 16 · no production systems</p>
+        <p className="foot">Sandbox · one isolated checkout-service and its Postgres · no production systems</p>
       </div>
       <Handset view={view} feed={bridge.feed} snapshot={snapshot} config={config} controls={controls} now={now} inspecting={inspecting} onRestaged={bridge.refresh} onInspect={() => inspect(true)} onKeypadDock={setDockPx} />
       <Inspector open={inspecting} onClose={() => inspect(false)} view={view} snapshot={snapshot} config={config} feed={bridge.feed} controls={controls} />
     </main>
+  );
+}
+
+function CallBar({ view, controls, now, back }: { view: View; controls: CallControls; now: number; back(event: MouseEvent<HTMLAnchorElement>): void }) {
+  const call = view.activeCall;
+  if (!call) return null;
+  return (
+    <aside className="callbar" aria-label="Live call" data-testid="call-bar">
+      <p>
+        <b>{controls.mine ? "You are on the call" : "A call is live on the bridge"}</b>
+        <span>
+          {ROLE_NAME[call.role]} · {mmss((now - call.startedAt) / 1000)}
+          {view.proposal === "pending" ? ` · keypad code waiting, ${Math.ceil(view.ttlMs / 1000)} s left` : ""}
+        </span>
+      </p>
+      <a className="chip" href="/" onClick={back}>
+        Back to the call
+      </a>
+      {controls.mine && (
+        <button className="chip end" onClick={controls.hangup}>
+          Hang up
+        </button>
+      )}
+    </aside>
   );
 }
 
@@ -121,16 +149,14 @@ export function App() {
   const now = useNow(250, bridge.clockSkewMs);
   const { config, snapshot } = bridge;
   const incident = snapshot?.incident ?? null;
-  const view = config && snapshot && incident ? deriveView(snapshot, bridge.feed, config, now) : null;
+  const controls = useCall(config?.transport ?? null, incident && snapshot ? snapshot.localCalls : NO_LOCAL_CALLS, bridge.feed.calls, bridge.refresh);
+  const view = config && snapshot && incident ? deriveView(snapshot, bridge.feed, config, now, controls.callSid) : null;
 
   const title = page === "results" ? "PageOut · Receipts" : `PageOut · ${incident ? `${incident.id} · ${incident.service}` : "Incident Bridge"}`;
 
   return (
     <div className="app" {...rootState(page, view)}>
       <title>{title}</title>
-      {page === "bridge" && view && snapshot && (
-        <Field turbulence={view.verified ? 0 : view.applied ? 0.2 : snapshot.traffic.errorRate} voiceAt={view.activeCall ? (bridge.feed.toks.at(-1)?.at ?? 0) - bridge.clockSkewMs : null} />
-      )}
       <header className="top">
         <a className="brand" href="/" onClick={go} aria-label="PageOut">
           Page<i />Out
@@ -172,9 +198,12 @@ export function App() {
       </header>
       {bridge.offline && <p className="offline" role="status">The bridge is not answering. Retrying.</p>}
       {page === "results" ? (
-        <Results />
+        <>
+          {view && <CallBar view={view} controls={controls} now={now} back={go} />}
+          <Results />
+        </>
       ) : config && snapshot && view ? (
-        <BridgeScreen bridge={bridge} config={config} snapshot={snapshot} view={view} now={now} inspecting={inspecting} inspect={inspect} />
+        <BridgeScreen bridge={bridge} config={config} snapshot={snapshot} view={view} controls={controls} now={now} inspecting={inspecting} inspect={inspect} />
       ) : snapshot && !incident ? (
         <NoIncident onStaged={bridge.refresh} />
       ) : (

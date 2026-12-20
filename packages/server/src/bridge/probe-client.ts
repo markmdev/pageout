@@ -2,11 +2,13 @@ import type { WindowProgress } from "../probe/load.ts";
 import type { RunReceipt, Thresholds, WindowVerdict } from "../probe/runs.ts";
 
 export type ProbeSettings = { windowMs: number; rps: number; thresholds: Thresholds };
+export type ProbeReport = { reachable: boolean; settings: ProbeSettings | null };
 
 export class ProbeSuperseded extends Error {}
 
 export class ProbeClient {
   private readonly probeUrl: string;
+  private lastSettings: ProbeSettings | null = null;
 
   constructor(probeUrl: string) {
     this.probeUrl = probeUrl;
@@ -50,9 +52,17 @@ export class ProbeClient {
   }
 
   async settings(): Promise<ProbeSettings> {
-    const res = await fetch(`${this.probeUrl}/healthz`);
+    const res = await fetch(`${this.probeUrl}/healthz`, { signal: AbortSignal.timeout(2000) });
     if (!res.ok) throw new Error(`probe /healthz answered ${res.status}`);
     const body: ProbeSettings = await res.json();
-    return { windowMs: body.windowMs, rps: body.rps, thresholds: body.thresholds };
+    this.lastSettings = { windowMs: body.windowMs, rps: body.rps, thresholds: body.thresholds };
+    return this.lastSettings;
+  }
+
+  report(): Promise<ProbeReport> {
+    return this.settings().then(
+      (settings) => ({ reachable: true, settings }),
+      () => ({ reachable: false, settings: this.lastSettings }),
+    );
   }
 }

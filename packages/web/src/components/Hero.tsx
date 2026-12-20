@@ -37,7 +37,7 @@ export function Hero({ view }: { view: View }) {
           <dd data-testid="hero-failed">{hero.failed}</dd>
         </div>
         <div>
-          <dt>p99</dt>
+          <dt data-testid="hero-p99-label">{hero.p99Label}</dt>
           <dd>{hero.p99}</dd>
         </div>
         <div>

@@ -106,27 +106,17 @@ export function Verification({ view, config }: { view: View; config: Config }) {
         <span className="pl">No action</span>
         <Strip total={total} sequence={base?.sequence ?? ""} count={base?.requests ?? 0} good={false} />
         <b>{base ? `${base.errors}/${base.requests}` : "—"}</b>
-        <span>{base ? ms(base.p99Ms) : "not measured"}</span>
+        <span>{base ? ms(base.p99Ms) : "skipped"}</span>
       </div>
       {view.windows.map((w) => (
         <div key={w.index} className={`prow ${w.state}`} data-testid={`window-${w.index}`}>
           <span className="pl">Window {w.index}</span>
           <Strip total={total} sequence={w.sequence} count={w.requests} good={w.state === "clean"} />
-          <b>{w.state === "waiting" ? "—" : `${w.errors}/${w.requests}`}</b>
-          <span>{w.p99Ms !== null ? ms(w.p99Ms) : w.state}</span>
+          <b>{w.state === "waiting" || w.state === "unmeasured" ? "—" : `${w.errors}/${w.requests}`}</b>
+          <span>{w.p99Ms !== null ? ms(w.p99Ms) : w.state === "unmeasured" ? "not run" : w.state}</span>
         </div>
       ))}
-      {view.verifyFailed && (
-        <Leaders
-          rows={[
-            {
-              label: "Verdict",
-              value: `${plural(view.windows.filter((w) => w.state === "failed").length, "window")} missed the bar · p99 must stay under ${config.probe.thresholds.maxP99Ms} ms`,
-              kind: "bad",
-            },
-          ]}
-        />
-      )}
+      {view.verdict && <Leaders rows={[{ label: "Verdict", value: view.verdict, kind: "bad" }]} />}
     </section>
   );
 }

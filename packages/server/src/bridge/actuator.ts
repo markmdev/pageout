@@ -14,6 +14,8 @@ export type ActuationResult = {
   releaseResponse: unknown;
 };
 
+export type ActuationTally = { attempts: number; completed: number };
+
 export class RollbackActuator {
   private readonly db: pg.Pool;
   private readonly checkoutUrl: string;
@@ -79,7 +81,11 @@ export class RollbackActuator {
     }
   }
 
-  async count(incidentId: string): Promise<number> {
-    return Number((await this.db.query("SELECT count(*) FROM pageout.actuations WHERE incident_id = $1", [incidentId])).rows[0].count);
+  async tally(incidentId: string): Promise<ActuationTally> {
+    const counted = await this.db.query<ActuationTally>(
+      "SELECT count(*)::int AS attempts, (count(*) FILTER (WHERE status = 'applied'))::int AS completed FROM pageout.actuations WHERE incident_id = $1",
+      [incidentId],
+    );
+    return counted.rows[0]!;
   }
 }

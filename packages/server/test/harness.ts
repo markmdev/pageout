@@ -8,6 +8,7 @@ import { createCheckoutService, type CheckoutService } from "../src/checkout/ser
 import { createProbeService } from "../src/probe/service.ts";
 import type { Thresholds } from "../src/probe/runs.ts";
 import { createBridge, type Bridge, type BridgeConfig } from "../src/bridge/app.ts";
+import type { Role } from "../src/bridge/admission.ts";
 import { bridgeConfigFromEnv, localSandboxCredentials } from "../src/bridge/config.ts";
 import { TwilioSim } from "../src/mock-relay/twilio-sim.ts";
 import { signAlert, checkoutAlert } from "../src/bridge/alerts.ts";
@@ -26,6 +27,7 @@ export type Stack = {
   logs: string[];
   probeServer: Server;
   injectFault(): Promise<void>;
+  loseNextReleaseResponse(): void;
   fireAlert(): Promise<{ status: number; body: { incidentId: string; created: boolean } }>;
   stop(): Promise<void>;
 };
@@ -57,6 +59,15 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
   const servers: Server[] = [];
   const checkout = createCheckoutService({ databaseUrl: requireEnv("CHECKOUT_DATABASE_URL"), adminSecret: requireEnv("CHECKOUT_ADMIN_SECRET"), log });
   await checkout.ready;
+  let releaseResponseLost = false;
+  checkout.server.prependListener("request", (req, res) => {
+    if (!releaseResponseLost || req.method !== "POST" || req.url !== "/admin/release") return;
+    releaseResponseLost = false;
+    res.end = () => {
+      req.socket.destroy();
+      return res;
+    };
+  });
   const checkoutUrl = `http://127.0.0.1:${await listen(checkout.server, 0)}`;
   servers.push(checkout.server);
   // WHY: these tests prove the incident logic, not host speed. The p99 bar is unit-tested on its own; here it is set where a loaded host cannot fail a healthy window.
@@ -110,6 +121,9 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
       });
       if (!res.ok) throw new Error(`fault injection answered ${res.status}`);
     },
+    loseNextReleaseResponse() {
+      releaseResponseLost = true;
+    },
     async fireAlert() {
       const body = JSON.stringify(checkoutAlert(BAD_RELEASE));
       const res = await fetch(`${bridgeUrl}/api/alerts/ingest`, {
@@ -146,16 +160,73 @@ export async function waitUntil(deadline: Date): Promise<void> {
   while (Date.now() <= deadline.getTime()) await timer(Math.max(1, deadline.getTime() - Date.now() + 1));
 }
 
+export type Call = Awaited<ReturnType<typeof placeCall>>;
+
+export async function placeCall(stack: Stack, role: Role, greeted: string | RegExp) {
+  const dial = await stack.sim.dialPstn(stack.config.roster[role], stack.config.judgeNumbers[0]!);
+  const line = await stack.sim.openRelay(dial);
+  await line.waitForText(greeted, 15_000);
+  await line.waitForReplyEnd(0);
+  const settled = async () => {
+    const session = stack.bridge.relay.bySid(dial.callSid)!;
+    await session.idle();
+    await line.waitFor(() => line.received.filter((r) => r.frame.type === "text").length >= session.metrics.tokensSent, 5_000, "every spoken token to arrive");
+  };
+  const hangUp = async () => {
+    await line.close();
+    await stack.sim.connectAction(dial.callSid, line.setup.sessionId, "completed");
+  };
+  const ask = async (text: string, until: string | RegExp, timeoutMs = 15_000) => {
+    const from = line.received.length;
+    line.prompt(text);
+    await line.waitForText(until, timeoutMs, from);
+    await line.waitForReplyEnd(from);
+    await settled();
+    return line.texts(from);
+  };
+  const key = async (digits: string, until: string | RegExp, timeoutMs = 30_000) => {
+    const from = line.received.length;
+    line.dtmf(digits);
+    await line.waitForText(until, timeoutMs, from);
+    await settled();
+    return line.texts(from);
+  };
+  return { dial, line, greeting: line.texts(), hangUp, ask, key };
+}
+
+export async function freshIncident(stack: Stack): Promise<string> {
+  for (const session of [...stack.bridge.relay.sessions.values()]) await stack.sim.connectAction(session.callSid, session.sessionId, "completed");
+  const current = await stack.bridge.ledger.latestIncident();
+  if (current) await stack.bridge.ledger.pool.query("UPDATE pageout.incidents SET stage = 'handed_off' WHERE id = $1", [current.id]);
+  const staged = await fetch(`${stack.bridgeUrl}/api/sandbox/restage`, { method: "POST" });
+  if (staged.status !== 201) throw new Error(`restaging the fault answered ${staged.status}`);
+  await stack.bridge.settle();
+  return ((await staged.json()) as { incidentId: string }).incidentId;
+}
+
+export async function whileDown<Result>(server: Server, work: () => Promise<Result>): Promise<Result> {
+  const { port } = server.address() as { port: number };
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+  try {
+    return await work();
+  } finally {
+    await listen(server, port);
+  }
+}
+
 export type IncidentState = { stage: string; proposals: string[]; actuations: number; release: string };
 
 export async function incidentState(stack: Stack, incidentId = "INC-409"): Promise<IncidentState> {
   const [incident, proposals, actuations, version] = await Promise.all([
     stack.bridge.ledger.incident(incidentId),
     stack.bridge.keypad.proposals(incidentId),
-    stack.bridge.actuator.count(incidentId),
+    stack.bridge.actuator.tally(incidentId),
     fetch(`${stack.checkoutUrl}/version`).then((r) => r.json() as Promise<{ release: string }>),
   ]);
-  return { stage: incident!.stage, proposals: proposals.map((p) => p.status), actuations, release: version.release };
+  return { stage: incident!.stage, proposals: proposals.map((p) => p.status), actuations: actuations.attempts, release: version.release };
 }
 
 export function spokenWords(code: string): string {

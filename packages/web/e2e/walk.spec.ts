@@ -1,9 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { freshIncident, SHOTS } from "./incident.ts";
 
-const SHOTS = process.env.PAGEOUT_SHOTS ?? "test-results/shots";
-const RESTAGEABLE = ["resolved", "handed_off", "verify_failed", "apply_failed"];
 const VERIFY_ATTEMPTS = 4;
 
 test("the on-call walks the whole incident by phone: barge-in, locks, keypad rollback, outside verification, handoff, receipts", async ({ page, request }, testInfo) => {
@@ -17,10 +16,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
     if (response.status() >= 400) problems.push(`HTTP ${response.status()}: ${response.url()}`);
   });
 
-  const before = (await (await request.get("/api/incident")).json()) as { incident: { stage: string } | null };
-  if (!before.incident || RESTAGEABLE.includes(before.incident.stage)) expect((await request.post("/api/sandbox/restage")).status()).toBe(201);
-  else expect(before.incident.stage, "start the walk on a freshly staged incident").toBe("ingested");
-  const incidentId = ((await (await request.get("/api/incident")).json()) as { incident: { id: string } }).incident.id;
+  const incidentId = await freshIncident(request);
 
   const dir = join(SHOTS, testInfo.project.name);
   mkdirSync(dir, { recursive: true });
@@ -63,7 +59,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   const title = page.getByRole("heading", { level: 1 });
   const release = page.getByTestId("live-release");
   await expect(page.getByTestId("transport-badge")).toHaveText("Local Sandbox Bridge · Simulated Voice Transport");
-  await expect(page.getByTestId("transport-label")).toHaveText("Local Sandbox Bridge · Simulated Voice Transport");
+  await expect(page.getByText("Simulated Voice Transport"), "the transport is named once").toHaveCount(1);
   await expect(title).toHaveText("Checkout is failing");
   await expect(page.locator(".inc")).toContainText(`${incidentId}checkout-service`);
   await expect(release).toHaveText("v2.14.2-bad");
@@ -172,8 +168,8 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
     await page.waitForTimeout(1500);
     expect(keypadRequests.slice(before), "keypad requests sent while Inspect was open").toEqual([]);
     await expect(page.getByTestId("entry")).toHaveText("#");
-    const held = (await (await request.get("/api/incident")).json()) as { actuations: number; proposals: { status: string }[]; liveRelease: { release: string } };
-    expect([held.actuations, held.proposals.at(-1)?.status, held.liveRelease.release]).toEqual([0, "pending", "v2.14.2-bad"]);
+    const held = (await (await request.get("/api/incident")).json()) as { actuations: { attempts: number; completed: number }; proposals: { status: string }[]; liveRelease: { release: string } };
+    expect([held.actuations, held.proposals.at(-1)?.status, held.liveRelease.release]).toEqual([{ attempts: 0, completed: 0 }, "pending", "v2.14.2-bad"]);
     await expect(binding).toContainText(/Actuations\s*0/);
     await closeInspector();
 
@@ -234,6 +230,8 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   const handoff = page.getByTestId("handoff");
   await expect(handoff).toContainText("briefed on a fresh call · no repeated triage", { timeout: 20_000 });
   await expect(handoff).toContainText(/Before.*failed.*After.*0\/\d+ failed · 3\/3 windows clean/s);
+  await expect(page.getByTestId("hero-p99-label")).toHaveText("Worst window p99");
+  await expect(handoff, "the hero and the handoff quote the same worst p99").toContainText(`worst p99 ${await page.locator(".stats div", { has: page.getByTestId("hero-p99-label") }).locator("dd").innerText()}`);
   await expect(page.locator(".stages li.done")).toHaveCount(7);
   await shot("3b-recovered-handoff");
 
@@ -258,8 +256,10 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(page.getByTestId("planner")).toContainText("Deterministic router · $0 local mode");
   await expect(page.getByTestId("planner")).toContainText("keypad digits on the live call only");
   await expect(results).toContainText("1 actuation");
-  await expect(results).toContainText("$0.00 · simulated");
-  await expect(results).toContainText("unmeasured until the live call hour");
+  await expect(results).toContainText("simulated, nothing billed");
+  await expect(results).toContainText("not measured by the bridge");
+  await expect(page.getByTestId("refusals").locator("tbody tr")).toHaveCount(refusedLive.length);
+  await expect(results).not.toContainText(/not tried|pending usage|Billed by Twilio|Cost reconciliation|Postgres 1\d/);
   await expect(results).toContainText("out-of-band keypad digits");
   await shot("4-receipts", { fullPage: true });
 

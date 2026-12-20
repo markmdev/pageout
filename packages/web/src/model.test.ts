@@ -91,10 +91,42 @@ describe("keypad", () => {
 describe("calls and probe", () => {
   test("a second responder joins on a fresh CallSid after the first call ends", () => {
     const feed = feedOf([note("call_started", { role: "primary-oncall" }, 1000), note("call_ended", {}, 2000)]);
-    expect(liveCall(feed)).toBeNull();
+    expect(liveCall(feed, null)).toBeNull();
     applyEvent(feed, note("call_started", { role: "secondary-responder" }, 3000, "CA…1e62"));
-    expect(liveCall(feed)).toMatchObject({ callSid: "CA…1e62", role: "secondary-responder", startedAt: 3000 });
+    expect(liveCall(feed, null)).toMatchObject({ callSid: "CA…1e62", role: "secondary-responder", startedAt: 3000 });
     expect(feed.lines.at(-1)?.text).toBe("Connected · Secondary Responder · CA…1e62 · fresh CallSid");
+  });
+
+  test("when two calls overlap and the later one ends, the earlier call is still the live call", () => {
+    const feed = feedOf([note("call_started", { role: "primary-oncall" }, 1000, "CA…aaaa"), note("call_started", { role: "secondary-responder" }, 2000, "CA…bbbb"), note("call_ended", {}, 3000, "CA…bbbb")]);
+    expect(feed.calls.filter((call) => call.endedAt === null)).toHaveLength(1);
+    expect(liveCall(feed, null)).toMatchObject({ callSid: "CA…aaaa", role: "primary-oncall", endedAt: null });
+    applyEvent(feed, note("call_ended", {}, 4000, "CA…aaaa"));
+    expect(liveCall(feed, null)).toBeNull();
+  });
+
+  test("the browser that owns an earlier call keeps it as its live call while a later call overlaps, and a browser with no call follows the newest", () => {
+    const feed = feedOf([note("call_started", { role: "primary-oncall" }, 1000, "CA…aaaa"), note("call_started", { role: "secondary-responder" }, 2000, "CA…bbbb")]);
+    expect(liveCall(feed, "CA…aaaa")).toMatchObject({ callSid: "CA…aaaa", role: "primary-oncall", startedAt: 1000 });
+    expect(liveCall(feed, "CA…bbbb")).toMatchObject({ callSid: "CA…bbbb", role: "secondary-responder" });
+    expect(liveCall(feed, null)).toMatchObject({ callSid: "CA…bbbb" });
+    applyEvent(feed, note("call_ended", {}, 3000, "CA…aaaa"));
+    expect(liveCall(feed, "CA…aaaa")).toMatchObject({ callSid: "CA…bbbb" });
+  });
+
+  test("a probe run that ends without finishing leaves no window in progress", () => {
+    const feed = emptyFeed();
+    applyEvent(feed, { type: "probe_window", incidentId: "INC-409", kind: "verify", at: 1, window: window(1) });
+    applyEvent(feed, { type: "probe_progress", incidentId: "INC-409", kind: "verify", at: 2, progress: { index: 2, requests: 22, errors: 0 } });
+    applyEvent(feed, note("verify_failed", { failed: 0, reason: "terminated" }));
+    expect(feed.verify).toEqual({ windows: [window(1)], progress: null });
+  });
+
+  test("a probe that did not finish is written to the transcript as unfinished, not as zero windows that missed", () => {
+    const feed = feedOf([note("verify_failed", { failed: 0, reason: "probe stream closed" })]);
+    expect(feed.lines.at(-1)?.text).toBe("not verified · the probe did not finish · incident stays open");
+    applyEvent(feed, note("verify_failed", { failed: 2 }));
+    expect(feed.lines.at(-1)?.text).toBe("not verified · 2 probe windows missed the bar · incident stays open");
   });
 
   test("probe progress is replaced by the finished window, and each verify window marks the tape", () => {

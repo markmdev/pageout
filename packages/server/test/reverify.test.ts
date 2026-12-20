@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startStack, codeFrom, freshDatabase, incidentState, type Stack } from "./harness.ts";
+import { startStack, codeFrom, freshDatabase, freshIncident, incidentState, placeCall, viewerEvents, type Stack } from "./harness.ts";
 import { GOOD_RELEASE } from "../src/checkout/releases.ts";
+import type { Standing } from "../src/bridge/standing.ts";
 
 let stack: Stack;
 
@@ -43,6 +44,42 @@ await test("a failed verification is not a dead end: saying verify probes again 
   const verifies = (await stack.bridge.ledger.probeReceipts("INC-409")).filter((r) => r.kind === "verify");
   assert.deepEqual(verifies.map((r) => r.passed), [false, true]);
   await primary.close();
+  await stack.sim.connectAction(dial.callSid, primary.setup.sessionId, "completed");
+});
+
+await test("a retried probe that is cut off mid-run: the verdict is that it did not finish, the earlier run's windows are not served under it, and the live stream ends the run after its last progress", async () => {
+  const receipts = async () => (await (await fetch(`${stack.bridgeUrl}/api/receipts`)).json()) as { standing: Standing; live: { incident: { stage: string }; verify: { id: string } | null } };
+  const id = await freshIncident(stack);
+  const viewer = await viewerEvents(stack);
+  const primary = await placeCall(stack, "primary-oncall", "tell me what to check first.");
+  const code = codeFrom(await primary.ask("ok roll back", "Saying it won't count."));
+  stack.probeThresholds.maxP99Ms = 0.001;
+  await primary.key(code + "#", "Say verify and I'll probe again.");
+  const missed = await receipts();
+  assert.equal(missed.standing.verification?.outcome, "missed");
+  assert.equal(missed.live.verify?.id, missed.standing.verification?.outcome === "missed" ? missed.standing.verification.receiptId : null, "a finished run is served as the run its verdict judged");
+
+  stack.probeThresholds.maxP99Ms = 5000;
+  const from = primary.line.received.length;
+  const retriedAt = Date.now();
+  primary.line.prompt("verify again");
+  await primary.line.waitForText("Window 1:", 30_000, from);
+  assert.equal((await receipts()).live.verify, null, "while the probe runs again, the earlier run is not served as a verdict's run");
+  await viewer.waitFor((e) => e.type === "probe_progress" && e.kind === "verify" && Number(e.at) > retriedAt && (e.progress as { index: number }).index === 2);
+  stack.probeServer.closeAllConnections();
+  await primary.line.waitForText("the probe did not finish", 15_000, from);
+  await stack.bridge.relay.bySid(primary.dial.callSid)!.idle();
+
+  const cut = await receipts();
+  assert.deepEqual([cut.live.incident.stage, cut.standing.state, cut.standing.verification?.outcome], ["verify_failed", "not_verified", "interrupted"]);
+  assert.equal(cut.live.verify, null, "the earlier run is not served as the run this verdict judged");
+  const retry = viewer.events.filter((e) => Number(e.at) > retriedAt);
+  const lastProgress = retry.findLastIndex((e) => e.type === "probe_progress" && e.kind === "verify");
+  const ended = retry.findIndex((e) => e.type === "relay_note" && e.note === "verify_failed" && typeof (e.detail as { reason?: unknown }).reason === "string");
+  assert.ok(lastProgress >= 0 && ended > lastProgress, "viewers are told the run ended after its last progress");
+  assert.deepEqual(await incidentState(stack, id), { stage: "verify_failed", proposals: ["consumed"], actuations: 1, release: GOOD_RELEASE });
+  await primary.hangUp();
+  await viewer.close();
 });
 
 await stack.stop();

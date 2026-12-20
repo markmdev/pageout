@@ -1,14 +1,17 @@
 import { useCallback, useRef, useState } from "react";
-import { api, ApiError, type Config, type Role, type Route, type Snapshot } from "./api.ts";
+import { api, ApiError, type Role, type Route, type Snapshot, type TransportKind } from "./api.ts";
 import { placeBrowserCall, type VoiceCall } from "./browserCall.ts";
 import { redactSid } from "./format.ts";
 import type { CallView } from "./model.ts";
+
+type LiveCalls = readonly Pick<CallView, "callSid" | "endedAt">[];
 
 export const BARGE_IN_LINE = "Hold on — check the Postgres locks before rolling back";
 
 export type CallControls = {
   simulated: boolean;
   mine: boolean;
+  callSid: string | null;
   starting: boolean;
   error: string | null;
   start(role: Role, route: Route): void;
@@ -30,20 +33,24 @@ function explain(error: unknown): string {
   return error instanceof Error ? error.message : "The call could not start.";
 }
 
-export function useCall(config: Config, snapshot: Snapshot, activeCall: CallView | null, onChange: () => void): CallControls {
-  const simulated = config.transport === "local";
+export function useCall(transport: TransportKind | null, localCalls: Snapshot["localCalls"], calls: LiveCalls, onChange: () => void): CallControls {
+  const simulated = transport === "local";
   const [startedSid, setStartedSid] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [browserLive, setBrowserLive] = useState(false);
   const browserCall = useRef<VoiceCall | null>(null);
 
-  const recovered = activeCall ? snapshot.localCalls.find((c) => redactSid(c.callSid) === activeCall.callSid)?.callSid : undefined;
-  const localSid = simulated ? (recovered ?? (activeCall && startedSid && redactSid(startedSid) === activeCall.callSid ? startedSid : null)) : null;
+  const live = (sid: string) => calls.some((call) => call.endedAt === null && call.callSid === redactSid(sid));
+  const anyLive = calls.some((call) => call.endedAt === null);
+  const recovered = localCalls.findLast((c) => live(c.callSid))?.callSid;
+  const localSid = simulated ? (recovered ?? (startedSid && live(startedSid) ? startedSid : null)) : null;
   const sidRef = useRef<string | null>(null);
   sidRef.current = localSid ?? startedSid;
+  const browserSid = browserLive ? (browserCall.current?.parameters.CallSid ?? null) : null;
+  const ownSid = simulated ? localSid : browserSid;
 
-  if (!starting && !activeCall && startedSid) setStartedSid(null);
+  if (!starting && !anyLive && startedSid) setStartedSid(null);
 
   const guard = useCallback(
     (work: Promise<unknown>) => {
@@ -110,5 +117,5 @@ export function useCall(config: Config, snapshot: Snapshot, activeCall: CallView
     } else browserCall.current?.disconnect();
   }, [simulated, guard]);
 
-  return { simulated, mine: simulated ? localSid !== null : browserLive, starting, error, start, say, bargeIn, press, hangup };
+  return { simulated, mine: simulated ? localSid !== null : browserLive, callSid: ownSid ? redactSid(ownSid) : null, starting, error, start, say, bargeIn, press, hangup };
 }

@@ -11,7 +11,6 @@ type State = {
   config: Config | null;
   snapshot: Snapshot | null;
   feed: Feed;
-  ticks: TrafficSample[];
   clockSkewMs: number;
   offline: boolean;
 };
@@ -20,7 +19,7 @@ export type Bridge = State & { refresh(): void };
 
 let snapshotSoon = () => {};
 
-const bridge = liveStore<State>({ config: null, snapshot: null, feed: emptyFeed(), ticks: [], clockSkewMs: 0, offline: false }, (store) => {
+const bridge = liveStore<State>({ config: null, snapshot: null, feed: emptyFeed(), clockSkewMs: 0, offline: false }, (store) => {
   const set = (patch: Partial<State>) => store.set({ ...store.get(), ...patch });
   let closed = false;
   let pending: BridgeEvent[] = [];
@@ -74,24 +73,6 @@ const bridge = liveStore<State>({ config: null, snapshot: null, feed: emptyFeed(
   };
   source.onerror = () => set({ offline: true });
 
-  let lastSeq = 0;
-  let first = true;
-  const ticks = store.get().ticks;
-  const pollTraffic = () => {
-    api.traffic(lastSeq).then(
-      ({ samples }) => {
-        if (closed || samples.length === 0) return;
-        lastSeq = samples.at(-1)!.seq;
-        const fresh = first ? samples.slice(-TICK_LIMIT) : samples;
-        first = false;
-        ticks.push(...fresh);
-        if (ticks.length > TICK_LIMIT) ticks.splice(0, ticks.length - TICK_LIMIT);
-      },
-      () => {},
-    );
-  };
-  pollTraffic();
-  const trafficTimer = window.setInterval(pollTraffic, TRAFFIC_EVERY_MS);
   const pollTimer = window.setInterval(loadSnapshot, SNAPSHOT_EVERY_MS);
 
   return () => {
@@ -100,13 +81,40 @@ const bridge = liveStore<State>({ config: null, snapshot: null, feed: emptyFeed(
     cancelAnimationFrame(frame);
     window.clearTimeout(snapshotTimer);
     window.clearTimeout(configTimer);
-    window.clearInterval(trafficTimer);
     window.clearInterval(pollTimer);
     snapshotSoon = () => {};
   };
 });
 
 const refresh = () => snapshotSoon();
+
+// WHY: only the bridge chart draws storefront requests, so the 400 ms poll runs while that chart is on screen and stops on every other page.
+const traffic = liveStore<TrafficSample[]>([], (store) => {
+  const ticks = store.get();
+  let closed = false;
+  let lastSeq = ticks.at(-1)?.seq ?? 0;
+  const poll = () => {
+    api.traffic(lastSeq).then(
+      ({ samples }) => {
+        if (closed || samples.length === 0) return;
+        lastSeq = samples.at(-1)!.seq;
+        ticks.push(...samples.slice(-TICK_LIMIT));
+        if (ticks.length > TICK_LIMIT) ticks.splice(0, ticks.length - TICK_LIMIT);
+      },
+      () => {},
+    );
+  };
+  poll();
+  const timer = window.setInterval(poll, TRAFFIC_EVERY_MS);
+  return () => {
+    closed = true;
+    window.clearInterval(timer);
+  };
+});
+
+export function useTraffic(): TrafficSample[] {
+  return useSyncExternalStore(traffic.subscribe, traffic.get);
+}
 
 export function useBridge(): Bridge {
   return { ...useSyncExternalStore(bridge.subscribe, bridge.get), refresh };

@@ -75,7 +75,7 @@ await test("full incident: signed alert -> interrupt -> real pg_locks -> keypad 
   mark = primary.received.length;
   primary.dtmf(code + "#");
   await primary.waitForText("That code was already used once", 5_000, mark);
-  assert.equal(await stack.bridge.actuator.count("INC-409"), 1);
+  assert.deepEqual(await stack.bridge.actuator.tally("INC-409"), { attempts: 1, completed: 1 });
 
   primary.prompt("that's all, hand off");
   const end = await primary.waitForEnd();
