@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, test } from "vitest";
-import { placeBrowserCall, type VoiceCall, type VoiceDevice } from "./browserCall.ts";
+import { ApiError, BridgeUnreachable } from "./api.ts";
+import { callFailure, placeBrowserCall, type VoiceCall, type VoiceDevice } from "./browserCall.ts";
 
 function fakes(connect?: () => Promise<VoiceCall>) {
   const log: string[] = [];
@@ -10,7 +11,7 @@ function fakes(connect?: () => Promise<VoiceCall>) {
   const hooks = {
     live: (c: VoiceCall) => void ((live = c), log.push("live")),
     ended: () => void ((live = null), log.push("ended")),
-    failed: (message: string) => void log.push(`failed: ${message}`),
+    failed: (failure: Error) => void log.push(`failed: ${failure.message}`),
   };
   return { log, call, device, hooks, isLive: () => live !== null };
 }
@@ -57,5 +58,35 @@ describe("a call placed from the browser", () => {
     await placing;
     expect(f.log).toEqual(["failed: SignalingConnectionDisconnected (31000)", "ended", "device.destroy", "call.disconnect"]);
     expect(f.isLive()).toBe(false);
+  });
+});
+
+describe("what the caller is told when a call does not start", () => {
+  test("a bridge that cannot be reached says so and what to do, never the browser's raw fetch error", () => {
+    expect(callFailure(new BridgeUnreachable(new TypeError("Failed to fetch")), "start")).toBe("Could not reach the voice bridge to start the call. Check your connection and try again.");
+    expect(callFailure(new BridgeUnreachable(new TypeError("Failed to fetch")), "during")).toBe("Could not reach the voice bridge. Check your connection and try again.");
+  });
+
+  test("a bridge that is still waking up asks for a moment instead of showing a status code alone", () => {
+    expect(callFailure(new ApiError(502, "request_failed"), "start")).toBe("The voice bridge is not ready yet (HTTP 502). Give it a moment and try again.");
+  });
+
+  test("a rejected call keeps its own reason", () => {
+    expect(callFailure(new ApiError(429, "over_concurrency"), "start")).toBe("Every line on the bridge is in use, so this call was rejected before it was answered.");
+    expect(callFailure(new ApiError(403, "judge_code_required"), "start")).toBe("The bridge refused the call (judge_code_required).");
+  });
+
+  test("a blocked or missing microphone names the microphone", () => {
+    expect(callFailure(Object.assign(new Error("PermissionDeniedError (31401)"), { code: 31401 }), "start")).toBe("The browser blocked the microphone. Allow microphone access for this page, then call again.");
+    expect(callFailure(Object.assign(new Error("AcquisitionFailedError (31402)"), { code: 31402 }), "start")).toBe("No microphone could be opened. Connect or free up a microphone, then call again.");
+  });
+
+  test("any other failure is a sentence that keeps the technical reason for whoever debugs it", () => {
+    expect(callFailure(new Error("ConnectionError (31005)"), "start")).toBe("The call did not connect (ConnectionError (31005)). Try again in a moment.");
+    expect(callFailure("boom", "start")).toBe("The call did not connect. Try again in a moment.");
+  });
+
+  test("a call that was already live reads as dropped, not as never connected", () => {
+    expect(callFailure(new Error("ConnectionError (31005)"), "during")).toBe("The call dropped (ConnectionError (31005)). Call again to rejoin the bridge.");
   });
 });

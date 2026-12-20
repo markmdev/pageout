@@ -6,6 +6,7 @@ import { checkoutAlert, signAlert, SIGNATURE_HEADER } from "../src/bridge/alerts
 import type { BusEvent } from "../src/bridge/bus.ts";
 import type { Receipt } from "../src/bridge/receipt.ts";
 import { redactSid } from "../src/bridge/twilio.ts";
+import { simulatedRunScope } from "../src/mock-relay/scope.ts";
 import type { RunReceipt } from "../src/probe/runs.ts";
 import { requireEnv } from "../src/shared/env.ts";
 
@@ -189,7 +190,7 @@ if (!receipt.verify?.passed || receipt.rollback?.actuations !== 1) {
 const recorded = JSON.stringify(
   {
     generatedAt: new Date().toISOString(),
-    scope: "Local Sandbox Bridge · Simulated Voice Transport. Typed Conversation Relay frames over a real WebSocket and signed TwiML webhooks. No PSTN, no Twilio account, no speech audio.",
+    scope: simulatedRunScope(receipt.calls),
     calibration,
     intake: { tamperedAlertStatus: tampered.status, httpApproveStatus: httpApprove.status },
     briefing: { words: briefing.split(/\s+/).length, spoken: briefing },

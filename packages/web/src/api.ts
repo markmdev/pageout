@@ -180,10 +180,21 @@ export class ApiError extends Error {
   }
 }
 
+export class BridgeUnreachable extends Error {
+  constructor(cause: unknown) {
+    super("the bridge could not be reached", { cause });
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
-  const body = (await res.json()) as Record<string, unknown>;
-  if (!res.ok) throw new ApiError(res.status, String(body.error ?? body.rejected ?? "request_failed"));
+  const res = await fetch(path, init).catch((failure: unknown) => {
+    throw new BridgeUnreachable(failure);
+  });
+  const body = (await res.json().catch((failure: unknown) => {
+    if (failure instanceof SyntaxError) return null;
+    throw failure;
+  })) as Record<string, unknown> | null;
+  if (!res.ok || body === null) throw new ApiError(res.status, String(body?.error ?? body?.rejected ?? "request_failed"));
   return body as T;
 }
 

@@ -3,10 +3,11 @@ import { api, type Config, type Role, type Snapshot } from "../api.ts";
 import { mmss, phone } from "../format.ts";
 import type { Feed } from "../model.ts";
 import type { CallControls } from "../useCall.ts";
-import { handOpenedKeypadKey, type View } from "../view.ts";
+import { approvalBoundary, handOpenedKeypadKey, pickupNote, type View } from "../view.ts";
 import { Countdown, Diagnosis, Handoff, Proposal, Verification } from "./Evidence.tsx";
 
 const KEYS: [string, string][] = [["1", ""], ["2", "ABC"], ["3", "DEF"], ["4", "GHI"], ["5", "JKL"], ["6", "MNO"], ["7", "PQRS"], ["8", "TUV"], ["9", "WXYZ"], ["*", ""], ["0", "+"], ["#", ""]];
+const KEYPAD_GLYPH = "M2 2h2v2H2zM6 2h2v2H6zM10 2h2v2h-2zM2 6h2v2H2zM6 6h2v2H6zM10 6h2v2h-2zM2 10h2v2H2zM6 10h2v2H6zM10 10h2v2h-2z";
 const NO_CALL_NOTE = "No live call from this browser · the keypad only counts on the call";
 
 type HandsetProps = {
@@ -141,6 +142,15 @@ export function Handset({ view, feed, snapshot, config, controls, now, inspectin
       </div>
       {!live && (
         <div className="pickup">
+          <p className="boundary" data-testid="approval-boundary">
+            <b>
+              <svg viewBox="0 0 14 14" aria-hidden="true">
+                <path d={KEYPAD_GLYPH} />
+              </svg>
+              Approval boundary · keypad only
+            </b>
+            {approvalBoundary(config.transport)}
+          </p>
           <button className="cta" disabled={controls.starting} onClick={() => controls.start(role, "voice_sdk")} data-testid="call-button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2" />
@@ -149,7 +159,7 @@ export function Handset({ view, feed, snapshot, config, controls, now, inspectin
             <small>{role === "secondary-responder" ? "Second-responder redial · fresh CallSid" : `As ${roleName} · ${config.transport === "local" ? "typed, no audio" : "nothing to install"}`}</small>
           </button>
           {config.transport === "twilio" && config.phoneNumber ? (
-            <a className="dial" href={`tel:${config.phoneNumber}`}>
+            <a className="dial" href={`tel:${config.phoneNumber}`} data-testid="dial-in">
               <small>or dial from any phone</small>
               <b>{phone(config.phoneNumber)}</b>
             </a>
@@ -166,16 +176,15 @@ export function Handset({ view, feed, snapshot, config, controls, now, inspectin
             </button>
           )}
           {(controls.error ?? restageNote) && (
-            <p className="callnote" role="alert">
+            <p className="callnote" role="alert" data-testid="call-error">
               {controls.error ?? restageNote}
             </p>
           )}
         </div>
       )}
       {view.call === "none" && (
-        <p className="away">
-          The primary on-call is away from the laptop. Pick up the way they would: by phone.
-          {config.transport === "local" ? " Here the phone is simulated: typed Relay frames, no audio." : ""}
+        <p className="away" data-testid="pickup-note">
+          {pickupNote(config)}
         </p>
       )}
       <Diagnosis view={view} onInspect={onInspect} />
@@ -188,7 +197,7 @@ export function Handset({ view, feed, snapshot, config, controls, now, inspectin
       {view.reveal.keypad === "on-demand" && !padOpen && (
         <button className="padopen" onClick={() => setPadOpenFor(handOpenKey)} data-testid="keypad-open">
           <svg viewBox="0 0 14 14" aria-hidden="true">
-            <path d="M2 2h2v2H2zM6 2h2v2H6zM10 2h2v2h-2zM2 6h2v2H2zM6 6h2v2H6zM10 6h2v2h-2zM2 10h2v2H2zM6 10h2v2H6zM10 10h2v2h-2z" />
+            <path d={KEYPAD_GLYPH} />
           </svg>
           Open the phone keypad
         </button>

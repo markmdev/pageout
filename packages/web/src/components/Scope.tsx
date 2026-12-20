@@ -1,9 +1,8 @@
 import { useCallback, useRef, useState } from "react";
 import type { TrafficSample } from "../api.ts";
-import { pct } from "../format.ts";
 import { useReducedMotion } from "../motion.ts";
 import type { Feed, Mark, Tok } from "../model.ts";
-import { areaPath, layoutCaptions, rollingErrorRate, since, smoothPath, splitAt, spreadKeys, type Point, type RatePoint } from "../scope.ts";
+import { areaPath, layoutCaptions, liveReading, rollingErrorRate, since, smoothPath, splitAt, spreadKeys, type Point, type RatePoint } from "../scope.ts";
 
 type ScopeProps = { feed: Feed; ticks: TrafficSample[]; skewMs: number; trafficRps: number; callerLabel: string };
 
@@ -19,7 +18,7 @@ type Frame = { nowX: number; pps: number; span: number; y1: number; y2: number; 
 function frameOf(width: number, height: number): Frame {
   const small = width < 520;
   const span = small ? 9 : width < 760 ? 14 : 20;
-  const nowX = width - (small ? 14 : 46);
+  const nowX = width - (small ? 34 : 46);
   const band = Math.min((height - 20) * 0.42, 108);
   return {
     nowX,
@@ -132,6 +131,7 @@ export function Scope({ feed, ticks, skewMs, trafficRps, callerLabel }: ScopePro
     if (after.length > 1) recovered.push(plot(after));
   }
   const head = runs.at(-1)?.at(-1);
+  const reading = liveReading(head, now, RATE_WINDOW_MS);
   const requests = requestPaths(ticks, from, appliedAt, x, f.ticksY);
   const toks = since(feed.toks, from);
   const grid = secondsGrid(from, now, x, 20, h);
@@ -156,11 +156,13 @@ export function Scope({ feed, ticks, skewMs, trafficRps, callerLabel }: ScopePro
         </span>
         <span className="l3" style={{ top: (f.top + f.base) / 2 }}>
           <b>Checkout</b>
+          <em data-testid="live-rate">{reading.rate}</em>
+          <small data-testid="live-rate-note">{reading.note}</small>
           <small>error rate · {trafficRps} / s</small>
         </span>
       </div>
       <div className="plot" ref={measure}>
-        <svg width={w} height={h} role="img" aria-label={head ? `Checkout error rate ${pct(head.rate)}% over the last ${RATE_WINDOW_MS / 1000} seconds` : "Checkout error rate, waiting for traffic"}>
+        <svg width={w} height={h} role="img" aria-label={reading.label}>
           <defs>
             <linearGradient id="scope-fault" x1="0" y1={f.top} x2="0" y2={f.base} gradientUnits="userSpaceOnUse">
               <stop offset="0" className="g-fault" stopOpacity=".3" />
@@ -177,13 +179,11 @@ export function Scope({ feed, ticks, skewMs, trafficRps, callerLabel }: ScopePro
           <path className="lane" d={`M0 ${f.y1.toFixed(1)}H${w}M0 ${f.y2.toFixed(1)}H${w}`} />
           <path className="level" d={`M0 ${f.top.toFixed(1)}H${w}M0 ${((f.top + f.base) / 2).toFixed(1)}H${w}`} />
           <path className="floor" d={`M0 ${f.base + 0.5}H${w}`} />
-          {!f.small && (
-            <g className="scale">
-              <text x={w - 6} y={f.top + 3}>100</text>
-              <text x={w - 6} y={(f.top + f.base) / 2 + 3}>50</text>
-              <text x={w - 6} y={f.base + 3}>0%</text>
-            </g>
-          )}
+          <g className="scale">
+            <text x={w - 6} y={f.top + 3}>100</text>
+            <text x={w - 6} y={(f.top + f.base) / 2 + 3}>50</text>
+            <text x={w - 6} y={f.base - 4}>0%</text>
+          </g>
           <g clipPath="url(#scope-clip)">
             <g ref={scroll} transform={`translate(${offset.toFixed(2)} 0)`}>
               <path className="sec" d={grid.minor} />

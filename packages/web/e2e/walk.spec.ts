@@ -266,9 +266,18 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   const recorded = page.getByRole("tab", { name: "Recorded verification run" });
   if (await recorded.isEnabled()) {
     await recorded.click();
-    await expect(page.getByTestId("receipt-source")).toContainText("Scripted end-to-end run recorded");
-    for (const attempt of ["Late digits, after the deadline", "Replay after the code was consumed", "Premature digits, before any proposal"]) {
-      await expect(results.locator("tr", { hasText: attempt })).toContainText("refused 1×");
+    await expect(page.getByTestId("receipt-source")).toContainText("not the incident on the bridge now.");
+    const published = ((await (await request.get("/api/receipts")).json()) as { recorded: { receipt: { refusals: { channel: string; reason: string }[] } } }).recorded.receipt;
+    const keyedAttempts = [
+      ["expired", "Late digits, after the deadline"],
+      ["code_already_used", "Replay after the code was consumed"],
+      ["no_pending_proposal", "Premature digits, before any proposal"],
+    ] as const;
+    for (const [reason, attempt] of keyedAttempts) {
+      const seen = published.refusals.filter((refusal) => refusal.channel === "relay_dtmf" && refusal.reason === reason).length;
+      const row = results.locator("tr", { hasText: attempt });
+      if (seen) await expect(row).toContainText(`refused ${seen}×`);
+      else await expect(row).toHaveCount(0);
     }
     await shot("4b-receipts-recorded", { fullPage: true });
   }

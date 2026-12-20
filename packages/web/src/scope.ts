@@ -1,4 +1,5 @@
 import type { TrafficSample } from "./api.ts";
+import { pct } from "./format.ts";
 
 export type RatePoint = { at: number; rate: number };
 export type Point = { x: number; y: number };
@@ -25,6 +26,16 @@ export function rollingErrorRate(samples: TrafficSample[], from: number, stepMs:
   }
   if (run.length) runs.push(run);
   return runs;
+}
+
+export type LiveReading = { rate: string; note: string; label: string };
+
+export function liveReading(head: RatePoint | undefined, now: number, windowMs: number): LiveReading {
+  if (!head) return { rate: "—", note: "no data yet", label: "Checkout error rate, waiting for traffic" };
+  const age = Math.floor((now - head.at) / 1000);
+  if (now - head.at > windowMs) return { rate: "—", note: `no data · ${age} s`, label: `Checkout error rate unknown, no traffic sample for ${age} seconds` };
+  const rate = `${pct(head.rate)}%`;
+  return { rate, note: `live · last ${windowMs / 1000} s`, label: `Checkout error rate ${rate} over the last ${windowMs / 1000} seconds` };
 }
 
 export function splitAt(run: RatePoint[], at: number): [RatePoint[], RatePoint[]] {

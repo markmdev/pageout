@@ -1,5 +1,7 @@
 # PageOut
 
+[![CI](https://github.com/markmdev/pageout/actions/workflows/ci.yml/badge.svg)](https://github.com/markmdev/pageout/actions/workflows/ci.yml)
+
 PageOut answers the page by phone. When checkout starts failing, the on-call picks up a call, interrupts the briefing mid-sentence, asks for the Postgres locks, and approves one rollback on the phone keypad. An independent probe then proves the recovery from outside, and the next responder gets the verified briefing on a fresh call.
 
 Built for the Twilio Voice AI Hackathon on Twilio Conversation Relay and the Twilio Voice JS SDK.
@@ -23,6 +25,16 @@ Keypad confirmation is a signal on one call for one proposal. It is not identity
 | Cost | $0 | Twilio usage |
 
 The page always shows which one is running. A half-filled Twilio configuration refuses to start. On Twilio the keypad code is spoken to the caller only: the page and its event stream get bullets for the code and for every keyed digit.
+
+### How a call reaches the bridge on Twilio
+
+The hosted demo takes browser calls only. It has no phone number, so the page shows none.
+
+1. **Call from this browser** asks the bridge for a short-lived token. The bridge reserves the call's spend before it mints one, and the [Twilio Voice JS SDK](https://www.twilio.com/docs/voice/sdks/javascript) places a real call to a TwiML App.
+2. Twilio posts a signed webhook to `/twilio/voice/sdk`. The bridge binds the reservation to that one CallSid and answers with `<Connect><ConversationRelay>`.
+3. Speech, interruptions and keypad DTMF arrive on the signed Conversation Relay WebSocket. The page's keypad sends real DTMF on that call with the SDK's `sendDigits`.
+
+Conversation Relay is the voice integration. The Voice JS SDK is only the way in, the route [Twilio's tutorial](https://www.twilio.com/en-us/blog/developers/tutorials/product/voice-ai-conversationrelay-twilio-voice-sdk) uses to reach Conversation Relay without a phone number. Setting `TWILIO_PHONE_NUMBER` adds PSTN dial-in through `/twilio/voice` into the same Conversation Relay session code, and the page then shows the number under the call button.
 
 ## The planner
 
@@ -80,6 +92,8 @@ npm test          # server suite on real Postgres 16, then the page's unit tests
 npm run e2e       # headless walk of the whole incident, then outages and overlapping calls on a stack it breaks itself, at desktop and phone size
 npm run verify    # scripted end-to-end run; rewrites the recorded receipt
 ```
+
+GitHub Actions runs `npm run typecheck`, `npm run build` and `npm test` on every push to `main` and every pull request, against the same Postgres container that `compose.yaml` starts locally. The test count on the Receipts page comes from that suite.
 
 `npm test`, `npm run e2e` and `npm run verify` reset the database, so stop `npm start` first. `npm run verify` needs a clean stack: `npm run stack:clean -w @pageout/server`.
 

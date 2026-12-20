@@ -35,6 +35,9 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
     application_name: "checkout-service",
   });
   pool.on("error", (error) => log(`checkout pool error: ${error.message}`));
+  // WHY: the release switch is the rollback. On the checkout pool it queues behind every checkout stuck on the table lock and outlasts the actuator's timeout.
+  const releaseDb = new pg.Pool({ connectionString: options.databaseUrl, max: 1, idleTimeoutMillis: 300_000, keepAlive: true, application_name: "checkout-release" });
+  releaseDb.on("error", (error) => log(`release connection error: ${error.message}`));
   const configured = new WeakSet<pg.PoolClient>();
   const reconciler = new LedgerReconciler(options.databaseUrl, options.reconcilerGapMs ?? 1500, (event: ReconcilerEvent) =>
     log(`reconciler ${JSON.stringify(event)}`),
@@ -43,7 +46,7 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
 
   const ready = (async () => {
     const row = (
-      await pool.query<{ release: string; changed_at: Date; idempotency_key: string | null }>(
+      await releaseDb.query<{ release: string; changed_at: Date; idempotency_key: string | null }>(
         "SELECT release, changed_at, idempotency_key FROM shop.release_state WHERE service = 'checkout-service'",
       )
     ).rows[0];
@@ -113,7 +116,7 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
       sendJson(res, 200, { ...state, replayed: true });
       return;
     }
-    const updated = await pool.query<{ changed_at: Date }>(
+    const updated = await releaseDb.query<{ changed_at: Date }>(
       "UPDATE shop.release_state SET release = $1, changed_at = now(), idempotency_key = $2 WHERE service = 'checkout-service' RETURNING changed_at",
       [body.release, body.idempotencyKey],
     );
@@ -154,6 +157,7 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
     async stop() {
       await reconciler.stop();
       await pool.end();
+      await releaseDb.end();
     },
   };
 }

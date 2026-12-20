@@ -1,6 +1,6 @@
 {
   "generatedAt": "2026-12-19T10:31:22.674Z",
-  "scope": "Local Sandbox Bridge · Simulated Voice Transport. Typed Conversation Relay frames over a real WebSocket and signed TwiML webhooks. No PSTN, no Twilio account, no speech audio.",
+  "scope": "Local Sandbox Bridge · Simulated Voice Transport. Typed Conversation Relay frames over a real WebSocket and signed TwiML webhooks. The calls' pstn route and CA… SIDs are simulated: no phone network, no Twilio account, no speech audio.",
   "calibration": {
     "id": "0924126e-f320-484a-b5d8-b136d38bd5a7",
     "kind": "calibration",
