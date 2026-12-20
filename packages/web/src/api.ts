@@ -77,6 +77,19 @@ export type LockSnapshot = { sampledAt: string; blockers: Blocker[]; waitingTota
 
 export type Stage = "ingested" | "diagnosing" | "proposed" | "confirmed" | "applying" | "verifying" | "resolved" | "verify_failed" | "apply_failed" | "handed_off";
 
+export type MissedWindow = { window: number; requests: number; errors: number; text: string };
+export type Verification =
+  | { outcome: "passed"; receiptId: string; windows: number; requests: number; errors: number; worstP99Ms: number }
+  | { outcome: "missed"; receiptId: string; windows: number; missed: MissedWindow[] }
+  | { outcome: "interrupted"; reason: string };
+export type Standing = {
+  state: "open" | "applying" | "apply_failed" | "verifying" | "not_verified" | "recovered";
+  canProposeRollback: boolean;
+  canReverify: boolean;
+  canRestage: boolean;
+  verification: Verification | null;
+};
+
 export type Incident = {
   id: string;
   service: string;
@@ -98,6 +111,7 @@ export type Pool = { pool: string; capMicros: number; reservedMicros: number; ma
 
 export type Snapshot = {
   incident: Incident | null;
+  standing: Standing;
   timeline: TimelineEntry[];
   receipts: { kind: RunReceipt["kind"]; receipt: RunReceipt }[];
   proposals: ProposalView[];
@@ -151,7 +165,7 @@ export type RecordedRun = {
 };
 
 export type TestReceipt = { generatedAt: string; passed: number; failed: number; tests: { file: string; name: string; passed: boolean; durationMs: number }[] };
-export type Receipts = { live: Receipt | null; recorded: RecordedRun | null; tests: TestReceipt | null };
+export type Receipts = { live: Receipt | null; standing: Standing | null; recorded: RecordedRun | null; tests: TestReceipt | null };
 
 export class ApiError extends Error {
   readonly status: number;

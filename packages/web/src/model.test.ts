@@ -97,6 +97,21 @@ describe("calls and probe", () => {
     expect(feed.lines.at(-1)?.text).toBe("Connected · Secondary Responder · CA…1e62 · fresh CallSid");
   });
 
+  test("when two calls overlap and the later one ends, the earlier call is still the live call", () => {
+    const feed = feedOf([note("call_started", { role: "primary-oncall" }, 1000, "CA…aaaa"), note("call_started", { role: "secondary-responder" }, 2000, "CA…bbbb"), note("call_ended", {}, 3000, "CA…bbbb")]);
+    expect(feed.calls.filter((call) => call.endedAt === null)).toHaveLength(1);
+    expect(liveCall(feed)).toMatchObject({ callSid: "CA…aaaa", role: "primary-oncall", endedAt: null });
+    applyEvent(feed, note("call_ended", {}, 4000, "CA…aaaa"));
+    expect(liveCall(feed)).toBeNull();
+  });
+
+  test("a probe that did not finish is written to the transcript as unfinished, not as zero windows that missed", () => {
+    const feed = feedOf([note("verify_failed", { failed: 0, reason: "probe stream closed" })]);
+    expect(feed.lines.at(-1)?.text).toBe("not verified · the probe did not finish · incident stays open");
+    applyEvent(feed, note("verify_failed", { failed: 2 }));
+    expect(feed.lines.at(-1)?.text).toBe("not verified · 2 probe windows missed the bar · incident stays open");
+  });
+
   test("probe progress is replaced by the finished window, and each verify window marks the tape", () => {
     const feed = emptyFeed();
     applyEvent(feed, { type: "probe_progress", incidentId: "INC-409", kind: "verify", at: 1, progress: { index: 1, requests: 45, errors: 0 } });

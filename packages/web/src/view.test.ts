@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { Config, ProbeWindow, ProposalView, Snapshot, Stage, TimelineEntry } from "./api.ts";
+import { standingOf } from "../../server/src/bridge/standing.ts";
 import { applyEvent, emptyFeed, type Feed } from "./model.ts";
 import { deriveView, handOpenedKeypadKey } from "./view.ts";
 
@@ -26,20 +27,22 @@ const probeWindow = (index: number, errors: number, p99Ms: number, passed = erro
   p50Ms: 7,
   p99Ms,
   maxMs: p99Ms + 5,
-  releaseBefore: "",
-  releaseAfter: "",
+  releaseBefore: "v2.14.1-good",
+  releaseAfter: "v2.14.1-good",
   sequence: "1".repeat(errors) + "0".repeat(150 - errors),
   passed,
   failures: passed ? [] : [`p99 ${p99Ms} ms ≥ 150 ms`],
 });
 
+const baselineRun = { kind: "baseline" as const, receipt: { id: "b", kind: "baseline" as const, expectedRelease: null, thresholds: config.probe.thresholds, windows: [{ ...probeWindow(1, 81, 825, false), releaseBefore: "v2.14.2-bad", releaseAfter: "v2.14.2-bad" }], passed: false, summary: "", startedAt: "", endedAt: "" } };
+
 const entry = (kind: string, detail: Record<string, unknown> = {}): TimelineEntry => ({ id: 1, at: "2026-12-17T19:06:50.000Z", kind, actor: "pageout", summary: "", detail, callSid: null });
 
-function snapshotAt(stage: Stage, extra: Partial<Snapshot> = {}): Snapshot {
-  return {
+function snapshotAt(stage: Stage, extra: Partial<Omit<Snapshot, "standing">> = {}): Snapshot {
+  const snapshot = {
     incident: { id: "INC-409", service: "checkout-service", title: "", severity: "sev2", stage, suspectRelease: "v2.14.2-bad", targetRelease: null, openedAt: "2026-12-17T19:06:38.000Z", resolvedAt: null, openQuestions: [] },
     timeline: [],
-    receipts: [{ kind: "baseline", receipt: { id: "b", kind: "baseline", expectedRelease: null, thresholds: config.probe.thresholds, windows: [probeWindow(1, 81, 825, false)], passed: false, summary: "", startedAt: "", endedAt: "" } }],
+    receipts: [baselineRun],
     proposals: [],
     pools: [],
     actuations: 0,
@@ -48,7 +51,10 @@ function snapshotAt(stage: Stage, extra: Partial<Snapshot> = {}): Snapshot {
     localCalls: [],
     ...extra,
   };
+  return { ...snapshot, standing: standingOf(stage, snapshot.timeline, snapshot.receipts.map((r) => ({ id: r.receipt.id, kind: r.kind, receipt: r.receipt }))) };
 }
+
+const verifyRun = (id: string, windows: ProbeWindow[]) => ({ kind: "verify" as const, receipt: { id, kind: "verify" as const, expectedRelease: "v2.14.1-good", thresholds: config.probe.thresholds, windows, passed: windows.every((w) => w.passed), summary: "", startedAt: "", endedAt: "" } });
 
 const pending: ProposalView = { id: "p1", status: "pending", action: "rollback_checkout", targetRelease: "v2.14.1-good", authorizedRole: "primary-oncall", callSid: "CA…2397", expiresAt: new Date(NOW + 41_000).toISOString() };
 
@@ -132,24 +138,63 @@ describe("after the rollback", () => {
     applyEvent(feed, { type: "probe_window", incidentId: "INC-409", kind: "verify", at: NOW, window: probeWindow(1, 0, 91.3) });
     applyEvent(feed, { type: "probe_progress", incidentId: "INC-409", kind: "verify", at: NOW, progress: { index: 2, requests: 45, errors: 0 } });
     const view = deriveView(snapshotAt("verifying", { timeline: [applied], actuations: 1, proposals: [{ ...pending, status: "consumed" }], liveRelease: { release: "v2.14.1-good", since: "" } }), feed, config, NOW);
-    expect(view.hero).toMatchObject({ big: "0.0", title: "Rolled back, verifying from outside", failed: "0/195", p99: "91.3 ms", severity: "SEV2 · Verifying" });
+    expect(view.hero).toMatchObject({ big: "0.0", title: "Rolled back, verifying from outside", failed: "0/195", p99: "91.3 ms", p99Label: "Worst window p99", severity: "SEV2 · Verifying" });
     expect(view.windows.map((w) => w.state)).toEqual(["clean", "measuring", "waiting"]);
     expect(view.card.rows.map((r) => r.value)).toEqual(["accepted once · applied 558 ms after #", "exactly 1 · PID 218 terminated"]);
     expect([view.applied, view.verified, view.stageIndex]).toEqual([true, false, 5]);
   });
 
   test("a window that misses the bar keeps the incident unverified and says how to probe again", () => {
-    const verify = { id: "v", kind: "verify" as const, expectedRelease: "v2.14.1-good", thresholds: config.probe.thresholds, windows: [probeWindow(1, 0, 90), probeWindow(2, 0, 196, false), probeWindow(3, 0, 93)], passed: false, summary: "", startedAt: "", endedAt: "" };
-    const base = snapshotAt("verify_failed", { timeline: [applied], actuations: 1 });
-    const view = deriveView({ ...base, receipts: [...base.receipts, { kind: "verify", receipt: verify }] }, onCall(), config, NOW);
+    const slow = verifyRun("v", [probeWindow(1, 0, 90), probeWindow(2, 0, 196, false), probeWindow(3, 0, 93)]);
+    const view = deriveView(snapshotAt("verify_failed", { timeline: [applied, entry("verify_failed", { receiptId: "v" })], actuations: 1, receipts: [baselineRun, slow] }), onCall(), config, NOW);
     expect([view.verified, view.verifyFailed, view.canRestage]).toEqual([false, true, false]);
-    expect(view.hero.title).toBe("Rolled back, not verified yet");
+    expect(view.hero).toMatchObject({ title: "Rolled back, not verified yet", kicker: "Independent probe · missed the bar", severity: "SEV2 · Not verified" });
     expect(view.hero.sub).toBe("1 probe window missed the bar (p99 196 ms ≥ 150 ms). Say “verify” on the call to probe again.");
+    expect(view.verdict).toBe("1 window missed the bar · window 2: p99 196 ms ≥ 150 ms");
     expect(view.windows.map((w) => w.state)).toEqual(["clean", "failed", "clean"]);
+  });
+
+  test("a window that fails on checkouts is named as an error-rate miss, not as a latency miss", () => {
+    const failing = verifyRun("v", [probeWindow(1, 0, 90), probeWindow(2, 6, 40), probeWindow(3, 0, 93)]);
+    const view = deriveView(snapshotAt("verify_failed", { timeline: [applied, entry("verify_failed", { receiptId: "v" })], actuations: 1, receipts: [baselineRun, failing] }), emptyFeed(), config, NOW);
+    expect(view.verdict).toBe("1 window missed the bar · window 2: error rate 4.0% ≥ 1.0%");
+    expect(view.hero.sub).toBe("1 probe window missed the bar (error rate 4.0% ≥ 1.0%). Say “verify” on the call to probe again.");
+  });
+
+  test("a probe that stopped before any window is shown as not finished: no Verifying badge, no zero windows that missed, no older run in its place", () => {
+    const earlier = verifyRun("earlier", [probeWindow(1, 0, 196, false), probeWindow(2, 0, 90), probeWindow(3, 0, 93)]);
+    const timeline = [applied, entry("verify_failed", { receiptId: "earlier" }), entry("verify_restarted"), entry("verify_failed", { reason: "probe stream closed" })];
+    const view = deriveView(snapshotAt("verify_failed", { timeline, actuations: 1, receipts: [baselineRun, earlier], liveRelease: { release: "v2.14.1-good", since: "" } }), emptyFeed(), config, NOW);
+    expect(view.hero).toMatchObject({ severity: "SEV2 · Not verified", kicker: "Independent probe · did not finish", title: "Rolled back, not verified yet", big: "—", caption: "no probe result since the rollback", failed: "—", p99: "—" });
+    expect(view.hero.sub).toBe("The probe stopped before it finished, so recovery is unknown. Say “verify” on the call to probe again.");
+    expect(view.verdict).toBe("probe did not finish · recovery unknown");
+    expect(view.windows.map((w) => w.state)).toEqual(["waiting", "waiting", "waiting"]);
+    expect(JSON.stringify(view)).not.toMatch(/Verifying|0 probe windows/);
+  });
+
+  test("the hero p99 is the worst window, labelled, so it agrees with the handoff's worst p99", () => {
+    const clean = verifyRun("v", [probeWindow(1, 0, 103), probeWindow(2, 0, 76.5), probeWindow(3, 0, 8.1)]);
+    const view = deriveView(snapshotAt("resolved", { timeline: [applied, entry("verified", { receiptId: "v" })], actuations: 1, receipts: [baselineRun, clean] }), emptyFeed(), config, NOW);
+    expect([view.hero.p99Label, view.hero.p99, view.verifyTotals.worstP99Ms]).toEqual(["Worst window p99", "103 ms", 103]);
+    expect(deriveView(snapshotAt("ingested"), emptyFeed(), config, NOW).hero.p99Label).toBe("p99");
+  });
+
+  test("a rollback that failed to apply says so: nothing reads as applying, the keypad is not armed, and the sandbox can be restaged", () => {
+    const consumed = { ...pending, status: "consumed" as const };
+    const failed = snapshotAt("apply_failed", { timeline: [entry("keypad_confirmed"), entry("rollback_failed")], actuations: 1, proposals: [consumed] });
+    const idle = deriveView(failed, emptyFeed(), config, NOW);
+    expect(idle.hero).toMatchObject({ title: "Rollback failed to apply", severity: "SEV2 · Rollback failed", release: "v2.14.2-bad" });
+    expect(idle.hero.sub).toBe("The keypad code was accepted once, but the rollback did not complete. /version reports v2.14.2-bad. Nothing is verified.");
+    expect(idle.card).toEqual({ tag: "failed", tone: "refused", rows: [{ label: "Confirmation", value: "accepted once · not applied", kind: "state" }, { label: "Release on /version", value: "v2.14.2-bad" }] });
+    expect([idle.reveal.keypad, idle.applied, idle.verified, idle.canRestage]).toEqual(["hidden", false, false, true]);
+    expect(JSON.stringify(idle)).not.toMatch(/applying/);
+    const calling = deriveView(failed, onCall(), config, NOW);
+    expect([calling.reveal.keypad, calling.canRestage]).toEqual(["on-demand", false]);
   });
 
   test("handoff goes from briefing-ready to briefed, and the next caller is the secondary responder", () => {
     const ready = deriveView(snapshotAt("resolved", { timeline: [applied, entry("handoff_prepared")], actuations: 1 }), emptyFeed(), config, NOW);
+    expect(ready.canRestage).toBe(true);
     expect([ready.handoff, ready.nextRole, ready.stageIndex]).toEqual([1, "secondary-responder", 6]);
     const briefed = deriveView(snapshotAt("handed_off", { timeline: [applied, entry("handoff_prepared")], actuations: 1 }), emptyFeed(), config, NOW);
     expect([briefed.handoff, briefed.stageIndex, briefed.canRestage]).toEqual([2, 7, true]);
@@ -163,12 +208,13 @@ describe("what the bridge puts on screen, and when", () => {
 
   test("an idle bridge shows no keypad, proposal, diagnosis, verification or handoff", () => {
     const view = deriveView(snapshotAt("ingested"), emptyFeed(), config, NOW);
-    expect(view.reveal).toEqual({ keypad: "hidden", proposal: false, diagnosis: false, verification: false, handoff: false });
+    expect(view.reveal).toEqual({ keypad: "hidden", proposal: false, verification: false, handoff: false });
   });
 
   test("on a call the keypad is only available on demand until a proposal is pending", () => {
     const calling = deriveView(snapshotAt("diagnosing", { timeline: [diagnostic] }), onCall(), config, NOW);
-    expect(calling.reveal).toEqual({ keypad: "on-demand", proposal: false, diagnosis: true, verification: false, handoff: false });
+    expect(calling.reveal).toEqual({ keypad: "on-demand", proposal: false, verification: false, handoff: false });
+    expect(calling.locks?.blocker.pid).toBe(218);
     const proposed = deriveView(snapshotAt("proposed", { timeline: [diagnostic], proposals: [pending] }), onCall(), config, NOW);
     expect(proposed.reveal).toMatchObject({ keypad: "armed", proposal: true, verification: false });
   });
@@ -206,6 +252,6 @@ describe("what the bridge puts on screen, and when", () => {
 
   test("handoff appears once the recovery is verified, and the keypad goes when the call ends", () => {
     const view = deriveView(snapshotAt("resolved", { timeline: [applied], actuations: 1 }), emptyFeed(), config, NOW);
-    expect(view.reveal).toEqual({ keypad: "hidden", proposal: true, diagnosis: false, verification: true, handoff: true });
+    expect(view.reveal).toEqual({ keypad: "hidden", proposal: true, verification: true, handoff: true });
   });
 });

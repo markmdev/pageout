@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { api, ApiError, type Config, type Role, type Route, type Snapshot } from "./api.ts";
+import { api, ApiError, type Role, type Route, type Snapshot, type TransportKind } from "./api.ts";
 import { placeBrowserCall, type VoiceCall } from "./browserCall.ts";
 import { redactSid } from "./format.ts";
 import type { CallView } from "./model.ts";
@@ -30,15 +30,15 @@ function explain(error: unknown): string {
   return error instanceof Error ? error.message : "The call could not start.";
 }
 
-export function useCall(config: Config, snapshot: Snapshot, activeCall: CallView | null, onChange: () => void): CallControls {
-  const simulated = config.transport === "local";
+export function useCall(transport: TransportKind | null, localCalls: Snapshot["localCalls"], activeCall: CallView | null, onChange: () => void): CallControls {
+  const simulated = transport === "local";
   const [startedSid, setStartedSid] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [browserLive, setBrowserLive] = useState(false);
   const browserCall = useRef<VoiceCall | null>(null);
 
-  const recovered = activeCall ? snapshot.localCalls.find((c) => redactSid(c.callSid) === activeCall.callSid)?.callSid : undefined;
+  const recovered = activeCall ? localCalls.find((c) => redactSid(c.callSid) === activeCall.callSid)?.callSid : undefined;
   const localSid = simulated ? (recovered ?? (activeCall && startedSid && redactSid(startedSid) === activeCall.callSid ? startedSid : null)) : null;
   const sidRef = useRef<string | null>(null);
   sidRef.current = localSid ?? startedSid;

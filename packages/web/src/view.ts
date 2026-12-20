@@ -1,4 +1,4 @@
-import type { Blocker, Config, ProbeWindow, ProposalView, Role, Snapshot, Stage } from "./api.ts";
+import type { Blocker, Config, ProbeWindow, ProposalView, Role, Snapshot, Stage, Standing } from "./api.ts";
 import { clock, ms, pct, plural } from "./format.ts";
 import { CLEAR_KEY, liveCall, REFUSAL_COPY, type CallView, type Feed } from "./model.ts";
 
@@ -17,6 +17,7 @@ export type View = {
   applied: boolean;
   verified: boolean;
   verifyFailed: boolean;
+  verdict: string | null;
   handoff: 0 | 1 | 2;
   nextRole: Role;
   locks: { blocker: Blocker; waiting: number } | null;
@@ -29,9 +30,9 @@ export type View = {
   baselineProgress: { requests: number; errors: number } | null;
   windows: WindowRow[];
   verifyTotals: { requests: number; errors: number; worstP99Ms: number | null };
-  hero: { big: string; caption: string; kicker: string; title: string; sub: string; severity: string; failed: string; p99: string; release: string };
+  hero: { big: string; caption: string; kicker: string; title: string; sub: string; severity: string; failed: string; p99: string; p99Label: string; release: string };
   card: { tag: string; tone: "idle" | "pending" | "refused" | "applied" | "expired"; rows: { label: string; value: string; kind?: "state" }[] };
-  reveal: { keypad: KeypadReveal; proposal: boolean; diagnosis: boolean; verification: boolean; handoff: boolean };
+  reveal: { keypad: KeypadReveal; proposal: boolean; verification: boolean; handoff: boolean };
   pad: { head: string; note: string; refused: boolean; keyed: string; overflow: boolean };
   canRestage: boolean;
 };
@@ -39,8 +40,9 @@ export type View = {
 export const handOpenedKeypadKey = (view: Pick<View, "activeCall" | "proposalView">): string | null =>
   view.activeCall ? `${view.activeCall.callSid} ${view.proposalView?.id ?? "before any proposal"}` : null;
 
-const APPLIED_STAGES: Stage[] = ["verifying", "resolved", "verify_failed", "handed_off"];
 const VERIFY_WINDOWS = 3;
+const STATUS: Record<Standing["state"], string> = { open: "", applying: "", apply_failed: " · Rollback failed", verifying: " · Verifying", not_verified: " · Not verified", recovered: " · Resolved" };
+const PROBE_AGAIN = "Say “verify” on the call to probe again.";
 const NOTE_LIFETIME_MS = 6000;
 
 function stageIndex(stage: Stage, locksRead: boolean): number {
@@ -74,7 +76,8 @@ function proposalState(proposal: ProposalView | null, now: number): ProposalStat
 }
 
 function verifyRows(feed: Feed, snapshot: Snapshot, applied: boolean): WindowRow[] {
-  const recorded = snapshot.receipts.findLast((r) => r.kind === "verify")?.receipt.windows ?? [];
+  const judged = snapshot.standing.verification;
+  const recorded = judged && judged.outcome !== "interrupted" ? (snapshot.receipts.find((r) => r.receipt.id === judged.receiptId)?.receipt.windows ?? []) : [];
   const done = feed.verify.windows.length || feed.verify.progress ? feed.verify.windows : recorded;
   const progress = feed.verify.progress;
   return Array.from({ length: VERIFY_WINDOWS }, (_, i) => {
@@ -90,9 +93,20 @@ function verifyRows(feed: Feed, snapshot: Snapshot, applied: boolean): WindowRow
 export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: number): View {
   const incident = snapshot.incident;
   const stage = incident?.stage ?? null;
-  const applied = stage !== null && APPLIED_STAGES.includes(stage);
-  const verified = stage === "resolved" || stage === "handed_off";
-  const verifyFailed = stage === "verify_failed";
+  const standing = snapshot.standing;
+  const applied = standing.state === "verifying" || standing.state === "not_verified" || standing.state === "recovered";
+  const verified = standing.state === "recovered";
+  const verifyFailed = standing.state === "not_verified";
+  const applyFailed = standing.state === "apply_failed";
+  const missed = standing.verification?.outcome === "missed" ? standing.verification.missed : [];
+  const interrupted = standing.verification?.outcome === "interrupted";
+  const verdict = !verifyFailed
+    ? null
+    : interrupted
+      ? "probe did not finish · recovery unknown"
+      : missed.length
+        ? `${plural(missed.length, "window")} missed the bar · ${missed.map((m) => `window ${m.window}: ${m.text}`).join(" · ")}`
+        : null;
   const diagnostic = snapshot.timeline.findLast((t) => t.kind === "diagnostic" && ((t.detail.snapshot as { blockers?: Blocker[] } | undefined)?.blockers?.length ?? 0) > 0);
   const lockSnapshot = diagnostic?.detail.snapshot as { blockers: Blocker[]; waitingTotal: number } | undefined;
   const locks = lockSnapshot ? { blocker: lockSnapshot.blockers[0]!, waiting: lockSnapshot.waitingTotal } : null;
@@ -118,33 +132,38 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
   };
 
   const traffic = snapshot.traffic;
-  const failedWindows = windows.filter((w) => w.state === "failed");
-  const firstFailure = snapshot.receipts.findLast((r) => r.kind === "verify")?.receipt.windows.find((w) => !w.passed)?.failures[0];
   const hero = {
     big: applied ? (verifyTotals.requests ? pct(verifyTotals.errors / verifyTotals.requests) : "—") : baseline ? pct(baseline.errorRate) : pct(traffic.errorRate),
-    caption: applied ? "of probe checkouts fail since the rollback" : baseline ? "of checkouts return 503" : "of storefront checkouts fail · last 10 s",
+    caption: applied ? (interrupted && !verifyTotals.requests ? "no probe result since the rollback" : "of probe checkouts fail since the rollback") : baseline ? "of checkouts return 503" : "of storefront checkouts fail · last 10 s",
     kicker: verified
       ? `Independent probe · ${VERIFY_WINDOWS} × ${Math.round(config.probe.windowMs / 1000)} s · uncached`
       : verifyFailed
-        ? "Independent probe · missed the bar"
+        ? `Independent probe · ${interrupted ? "did not finish" : "missed the bar"}`
         : applied
           ? "Independent probe · measuring"
           : baseline
             ? "No-action baseline · independent probe"
             : `Baseline probe measuring${baselineProgress ? ` · ${baselineProgress.requests} requests` : ""}`,
-    title: verified ? "Recovered, verified from outside" : verifyFailed ? "Rolled back, not verified yet" : applied ? "Rolled back, verifying from outside" : "Checkout is failing",
+    title: verified ? "Recovered, verified from outside" : verifyFailed ? "Rolled back, not verified yet" : applied ? "Rolled back, verifying from outside" : applyFailed ? "Rollback failed to apply" : "Checkout is failing",
     sub: !incident
       ? ""
       : verified
         ? `${plural(verifyTotals.errors, "failure")} in ${verifyTotals.requests} checkouts across ${VERIFY_WINDOWS} probe windows, after one keypad-confirmed sandbox rollback.`
         : verifyFailed
-          ? `${plural(failedWindows.length, "probe window")} missed the bar${firstFailure ? ` (${firstFailure})` : ""}. Say “verify” on the call to probe again.`
+          ? interrupted
+            ? `The probe stopped before it finished, so recovery is unknown. ${PROBE_AGAIN}`
+            : missed.length
+              ? `${plural(missed.length, "probe window")} missed the bar (${missed[0]!.text}). ${PROBE_AGAIN}`
+              : `Recovery is not verified. ${PROBE_AGAIN}`
           : applied
             ? `Release switched ${appliedMs ?? "—"} ms after the keypad confirmation. Probe window ${Math.min(VERIFY_WINDOWS, finished.length + 1)} of ${VERIFY_WINDOWS} is measuring.`
-            : `Since ${incident.suspectRelease ?? "the last release"} went out. Alert ingested ${clock(incident.openedAt)} by signed webhook.`,
-    severity: `${(incident?.severity ?? "").toUpperCase()}${verified ? " · Resolved" : applied ? " · Verifying" : ""}`,
-    failed: applied ? `${verifyTotals.errors}/${verifyTotals.requests}` : baseline ? `${baseline.errors}/${baseline.requests}` : `${traffic.errors}/${traffic.requests}`,
-    p99: applied ? (finished.length ? ms(finished.at(-1)!.p99Ms!) : "measuring") : baseline ? ms(baseline.p99Ms) : ms(traffic.p99Ms),
+            : applyFailed
+              ? `The keypad code was accepted once, but the rollback did not complete. /version reports ${snapshot.liveRelease.release}. Nothing is verified.`
+              : `Since ${incident.suspectRelease ?? "the last release"} went out. Alert ingested ${clock(incident.openedAt)} by signed webhook.`,
+    severity: `${(incident?.severity ?? "").toUpperCase()}${STATUS[standing.state]}`,
+    failed: applied ? (verifyTotals.requests ? `${verifyTotals.errors}/${verifyTotals.requests}` : "—") : baseline ? `${baseline.errors}/${baseline.requests}` : `${traffic.errors}/${traffic.requests}`,
+    p99: applied ? (verifyTotals.worstP99Ms !== null ? ms(verifyTotals.worstP99Ms) : verifyFailed ? "—" : "measuring") : baseline ? ms(baseline.p99Ms) : ms(traffic.p99Ms),
+    p99Label: applied ? "Worst window p99" : "p99",
     release: snapshot.liveRelease.release,
   };
 
@@ -163,7 +182,9 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
           { label: "Actuations", value: `exactly ${snapshot.actuations}${terminatedPids.length ? ` · PID ${terminatedPids.join(", ")} terminated` : ""}` },
         ],
       }
-    : proposal === "accepted"
+    : applyFailed
+      ? { tag: "failed", tone: "refused", rows: [{ label: "Confirmation", value: "accepted once · not applied", kind: "state" }, { label: "Release on /version", value: snapshot.liveRelease.release }] }
+      : proposal === "accepted"
       ? { tag: "confirmed", tone: "applied", rows: [{ label: "Confirmation", value: "accepted on the call · applying", kind: "state" }, { label: "Bound to", value: bound }] }
       : proposal === "pending"
         ? {
@@ -205,6 +226,7 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
     applied,
     verified,
     verifyFailed,
+    verdict,
     handoff,
     nextRole: handoff === 1 ? "secondary-responder" : "primary-oncall",
     locks,
@@ -221,12 +243,11 @@ export function deriveView(snapshot: Snapshot, feed: Feed, config: Config, now: 
     card,
     pad,
     reveal: {
-      keypad: proposal === "pending" || (proposal === "accepted" && !applied) ? "armed" : activeCall ? "on-demand" : "hidden",
+      keypad: proposal === "pending" || (proposal === "accepted" && standing.state === "applying") ? "armed" : activeCall ? "on-demand" : "hidden",
       proposal: proposal !== "none" || applied,
-      diagnosis: locks !== null,
       verification: applied,
       handoff: verified,
     },
-    canRestage: !activeCall && stage !== null && ["resolved", "handed_off", "verify_failed", "apply_failed"].includes(stage),
+    canRestage: !activeCall && standing.canRestage,
   };
 }

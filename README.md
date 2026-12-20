@@ -6,7 +6,7 @@ Built for the Twilio Voice AI Hackathon on Twilio Conversation Relay and the Twi
 
 ## What is real
 
-- **The fault.** `checkout-service` release `v2.14.2-bad` ships a reconciler that takes a table lock in Postgres 16. Real checkouts time out behind it and return 503.
+- **The fault.** `checkout-service` release `v2.14.2-bad` ships a reconciler that takes a table lock in Postgres. Real checkouts time out behind it and return 503.
 - **The diagnosis.** The bridge reads `pg_stat_activity`, `pg_locks` and `pg_blocking_pids()` live when the caller asks.
 - **The one allowed change.** An allowlisted, idempotent `rollback_checkout`. It applies only after an out-of-band keypad confirmation: a 4-digit code keyed on the live call, bound to that call and that proposal, single use, expiring after 60 seconds. Spoken digits, a spoken yes while a code is pending, caller ID, a prompt injection and an HTTP POST from the web page are all refused and logged. `*` clears the digits keyed so far.
 - **The verification.** A separate probe service sends real `POST /checkout` requests at a fixed rate with no caching and reads `GET /version` before and after each window. Recovery needs three clean 10-second windows.
@@ -54,7 +54,7 @@ Open http://127.0.0.1:4100/. Click **Call from this browser**, then walk it:
 3. Try the refusals: say the digits, say yes, key a wrong code. Nothing changes.
 4. Key the code, then `#`. The release switches and three probe windows run.
 5. Hand off, then **Call in as Secondary Responder** for the briefing.
-6. Open **Receipts** for the probe numbers, the refusal matrix, latency and cost.
+6. Open **Receipts** for the probe numbers, the approvals your run refused, latency and spend reservations. It stays reachable during a call: the call bar there keeps **Hang up** and the way back.
 
 The bridge shows each piece when it matters: the keypad at proposal time, the probe windows once verification starts. **Inspect** opens the raw Postgres locks, the keypad binding, call admission, Relay notes and the incident ledger at any point.
 

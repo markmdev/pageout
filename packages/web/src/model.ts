@@ -29,7 +29,6 @@ export type Feed = {
   entry: string;
   keypad: KeypadNote | null;
   applied: { at: number; appliedMs: number; terminatedPids: number[]; targetRelease: string } | null;
-  locksReadAt: number | null;
   baseline: ProbeRun;
   verify: ProbeRun;
   nextId: number;
@@ -64,7 +63,6 @@ export function emptyFeed(): Feed {
     entry: "",
     keypad: null,
     applied: null,
-    locksReadAt: null,
     baseline: { windows: [], progress: null },
     verify: { windows: [], progress: null },
     nextId: 1,
@@ -170,7 +168,6 @@ function onNote(feed: Feed, event: Extract<BridgeEvent, { type: "relay_note" }>)
       sys(feed, callSid, `${detail.tool} → ${(detail.reads as string[]).join(" · ")}`, "tool");
       return;
     case "diagnostic":
-      feed.locksReadAt = at;
       mark(feed, at, "tool", "PG_LOCKS READ");
       return;
     case "proposal_created":
@@ -205,7 +202,7 @@ function onNote(feed: Feed, event: Extract<BridgeEvent, { type: "relay_note" }>)
       sys(feed, callSid, `verified · ${detail.windows}/${detail.windows} windows clean · ${detail.errors}/${detail.requests} failed`, "ok");
       return;
     case "verify_failed":
-      sys(feed, callSid, `not verified · ${detail.failed} probe ${detail.failed === 1 ? "window" : "windows"} missed the bar · incident stays open`, "refused");
+      sys(feed, callSid, `not verified · ${typeof detail.reason === "string" ? "the probe did not finish" : `${detail.failed} probe ${detail.failed === 1 ? "window" : "windows"} missed the bar`} · incident stays open`, "refused");
       return;
     case "handoff_briefed":
       sys(feed, callSid, "handoff_briefed · built from the incident ledger · no repeated triage", "ok");
@@ -246,6 +243,5 @@ export function applyEvent(feed: Feed, event: BridgeEvent): void {
 export const isProtocolDetail = (line: Line): boolean => line.kind === "sys" && (line.tone === "tool" || line.tone === "");
 
 export function liveCall(feed: Feed): CallView | null {
-  const call = feed.calls.at(-1);
-  return call && call.endedAt === null ? call : null;
+  return feed.calls.findLast((call) => call.endedAt === null) ?? null;
 }
