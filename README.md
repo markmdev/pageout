@@ -41,7 +41,7 @@ Conversation Relay is the voice integration. The Voice JS SDK is only the way in
 | | Deterministic router | Language model |
 |---|---|---|
 | When | `ANTHROPIC_API_KEY` empty (the default) | `ANTHROPIC_API_KEY` set |
-| Turns | Fixed rules in code | Claude Haiku 4.5 by default, streamed, cut off by an interrupt |
+| Turns | Fixed rules in code | Claude Haiku 5.5 by default, streamed, cut off by an interrupt |
 | Cost | $0 | Real tokens, under a hard `PAGEOUT_LLM_CAP_USD` cap (default $10) kept in Postgres |
 
 The model is optional and never holds the approval. Before it is called, code refuses prompt injection, spoken digits, a spoken yes and caller-ID claims. It gets five tools, all read or propose: `inspect_locks`, `get_incident_status`, `propose_rollback`, `reverify_recovery`, `prepare_handoff`. None can confirm or execute a rollback, and the keypad code is spoken by the server and never sent to the model. At the cap, or if the model API fails, the turn falls back to the deterministic router. Receipts show which planner ran, the model, the host that served it, its time to first token, tokens and spend.

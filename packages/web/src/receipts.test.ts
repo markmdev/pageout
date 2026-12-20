@@ -59,7 +59,7 @@ describe("the published recorded run", () => {
 });
 
 describe("what the bridge-side timings were measured on", () => {
-  const llm: Extract<PlannerReceipt, { mode: "llm" }> = { mode: "llm", model: "claude-haiku-4-5-20251001", endpoint: "api.anthropic.com", capMicros: 3_000_000, committedMicros: 0, requests: 0, inputTokens: 0, outputTokens: 0, costMicros: 0, ttftMs: [], interrupted: 0, failed: 0, turnsOverCap: 0 };
+  const llm: Extract<PlannerReceipt, { mode: "llm" }> = { mode: "llm", model: "claude-haiku-5-5", endpoint: "api.anthropic.com", capMicros: 3_000_000, committedMicros: 0, requests: 0, inputTokens: 0, outputTokens: 0, costMicros: 0, ttftMs: [], interrupted: 0, failed: 0, turnsOverCap: 0 };
   const atTheCap = { ...llm, committedMicros: llm.capMicros, turnsOverCap: 1 };
   const answering = { ...llm, requests: 3, ttftMs: [410, 388, 502] };
 
