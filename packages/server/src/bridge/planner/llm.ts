@@ -53,7 +53,7 @@ export class LlmPlanner implements Planner {
   }
 
   async plan(turn: Turn): Promise<void> {
-    if (turn.request.kind === "repeat") return this.fallback.plan(turn);
+    if (turn.request.kind === "repeat" || turn.request.kind === "handoff") return this.fallback.plan(turn);
     const memory = turn.memory;
     trimmed(memory);
     const restore = memory.length;

@@ -1,12 +1,14 @@
 import { useCallback, useRef, useState, type FormEvent, type UIEvent } from "react";
 import { isProtocolDetail, type Feed } from "../model.ts";
 import { prefersReducedMotion } from "../motion.ts";
-import type { CallControls } from "../useCall.ts";
+import { BARGE_IN_LINE, type CallControls } from "../useCall.ts";
 import type { View } from "../view.ts";
+import { CallError } from "./CallError.tsx";
 
 type Suggestion = { text: string; label?: string; kind?: "try" };
 
 function suggestions(view: View): Suggestion[] {
+  if (!view.runbook) return [{ text: "Acknowledged." }, { text: "Repeat that." }, { text: "Hand off." }];
   if (view.call === "secondary") return [{ text: "Repeat the briefing." }, { text: "Roll it back again.", label: "Try asking for a rollback", kind: "try" }];
   if (view.verified) return [{ text: "That's all. Hand off to the secondary." }, { text: "What's the status?" }];
   if (view.verifyFailed) return [{ text: "Verify again." }, { text: "What's the status?" }];
@@ -21,7 +23,7 @@ function suggestions(view: View): Suggestion[] {
   return [{ text: "OK, roll back." }, { text: "What's the status?" }];
 }
 
-function Simulator({ view, controls }: { view: View; controls: CallControls }) {
+export function Controls({ view, controls, hangUp }: { view: View; controls: CallControls; hangUp: boolean }) {
   const [draft, setDraft] = useState("");
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -29,45 +31,68 @@ function Simulator({ view, controls }: { view: View; controls: CallControls }) {
     setDraft("");
   };
   return (
-    <div className="sim" data-testid="simulator">
-      <p className="simhead">
-        <span>Your side of the call</span>
-        <em>typed Relay frames · no audio</em>
-      </p>
-      <div className="simrow">
-        {view.call === "primary" && (
-          <button className="chip barge" onClick={controls.bargeIn} title="Sends a Relay interrupt, then: “Hold on — check the Postgres locks before rolling back”">
-            Barge in
+    <div className="sim" data-testid={controls.simulated ? "simulator" : "call-controls"}>
+      <div className="simhead">
+        <span>{controls.simulated ? "Type your side of the call" : "You are on the call"}</span>
+        {hangUp && (
+          <button className="chip end" onClick={controls.hangup}>
+            Hang up
           </button>
         )}
-        {suggestions(view).map((s) => (
-          <button key={s.text} className={`chip${s.kind ? ` ${s.kind}` : ""}`} onClick={() => controls.say(s.text)}>
-            {s.label ?? `“${s.text}”`}
-          </button>
-        ))}
       </div>
-      <form className="simsay" onSubmit={submit}>
-        <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Say anything to the bridge" aria-label="Say anything to the bridge" maxLength={400} />
-        <button type="submit">Say</button>
-      </form>
-      <button className="chip end" onClick={controls.hangup}>
-        Hang up
-      </button>
+      {hangUp && <CallError controls={controls} />}
+      {controls.simulated && (
+        <>
+          <div className="simrow">
+            {view.call === "primary" && view.runbook && (
+              <button className="chip barge" onClick={controls.bargeIn} title={`Interrupts PageOut, then says: “${BARGE_IN_LINE}”`}>
+                Barge in
+              </button>
+            )}
+            {suggestions(view).map((s) => (
+              <button key={s.text} className={`chip${s.kind ? ` ${s.kind}` : ""}`} onClick={() => controls.say(s.text)}>
+                {s.label ?? `“${s.text}”`}
+              </button>
+            ))}
+          </div>
+          <form className="simsay" onSubmit={submit}>
+            <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Say anything to the bridge" aria-label="Say anything to the bridge" maxLength={400} />
+            <button type="submit">Say</button>
+          </form>
+        </>
+      )}
     </div>
   );
 }
 
 export function CallPanel({ feed, view, controls, keypadDocked }: { feed: Feed; view: View; controls: CallControls; keypadDocked: boolean }) {
   const pinned = useRef(true);
+  const lastScrollTop = useRef(0);
+  const lastCallId = useRef<string | null>(null);
+  const lastProposal = useRef(view.proposal);
   const [scrolled, setScrolled] = useState(false);
   const lines = feed.lines.filter((line) => !isProtocolDetail(line));
   const last = lines.at(-1);
-  const signature = `${lines.length}:${last?.text.length ?? 0}:${last?.cut ?? ""}`;
+  // WHY: a narrower call layout re-wraps older lines without user input, so re-pin on new calls and armed proposals.
+  const controlsHere = view.runbook && controls.mine && view.activeCall !== null;
+  const activeCallSid = view.activeCall?.callSid ?? null;
+  if (activeCallSid !== lastCallId.current) {
+    lastCallId.current = activeCallSid;
+    if (activeCallSid !== null) pinned.current = true;
+  }
+  if (view.proposal !== lastProposal.current) {
+    lastProposal.current = view.proposal;
+    if (view.proposal === "pending") pinned.current = true;
+  }
+  const signature = `${lines.length}:${last?.text.length ?? 0}:${last?.cut ?? ""}:${activeCallSid ?? ""}:${view.proposal}:${controlsHere ? 1 : 0}`;
 
   const followLatest = useCallback(
     (box: HTMLDivElement | null) => {
       if (!box) return;
-      if (pinned.current) box.scrollTop = box.scrollHeight;
+      if (pinned.current) {
+        box.scrollTop = box.scrollHeight;
+        lastScrollTop.current = box.scrollTop;
+      }
       setScrolled(box.scrollTop > 2);
     },
     [signature],
@@ -75,7 +100,10 @@ export function CallPanel({ feed, view, controls, keypadDocked }: { feed: Feed; 
 
   const onScroll = (event: UIEvent<HTMLDivElement>) => {
     const box = event.currentTarget;
-    pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    const distance = box.scrollHeight - box.scrollTop - box.clientHeight;
+    if (distance < 40) pinned.current = true;
+    else if (box.scrollTop < lastScrollTop.current - 2) pinned.current = false;
+    lastScrollTop.current = box.scrollTop;
     setScrolled(box.scrollTop > 2);
   };
 
@@ -88,14 +116,19 @@ export function CallPanel({ feed, view, controls, keypadDocked }: { feed: Feed; 
     [keypadDocked],
   );
 
-  const mine = controls.mine && view.activeCall !== null;
+  // WHY: an alert without a runbook has no keypad or evidence, so its call controls take the handset column and the transcript gets the full width.
   return (
-    <section className={`call${mine ? " mine" : ""}`} ref={clearTheDock} aria-label="Call">
+    <section className={`call${controlsHere ? " mine" : ""}`} ref={clearTheDock} aria-label="Call">
       <div className={`log${scrolled ? " scrolled" : ""}`} ref={followLatest} onScroll={onScroll} role="log" aria-label="Call transcript" data-testid="transcript">
+        {lines.length === 0 && (
+          <div className="ln sys">
+            <span className="tx">The transcript appears here once live updates arrive.</span>
+          </div>
+        )}
         {lines.map((line) =>
           line.kind === "sys" ? (
             <div key={line.id} className={`ln sys ${line.tone}`}>
-              <span className="tx">{line.text}</span>
+              <span className="tx">{line.plain}</span>
             </div>
           ) : (
             <div key={line.id} className={`ln by-${line.kind}${line.cut ? " cut" : ""}`}>
@@ -105,14 +138,7 @@ export function CallPanel({ feed, view, controls, keypadDocked }: { feed: Feed; 
           ),
         )}
       </div>
-      {mine && controls.simulated && <Simulator view={view} controls={controls} />}
-      {mine && !controls.simulated && (
-        <div className="sim">
-          <button className="chip end" onClick={controls.hangup}>
-            Hang up
-          </button>
-        </div>
-      )}
+      {controlsHere && <Controls view={view} controls={controls} hangUp={!keypadDocked} />}
     </section>
   );
 }

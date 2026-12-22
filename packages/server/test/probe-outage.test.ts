@@ -36,11 +36,21 @@ await test("once the probe has answered, a later outage does not fail the config
   assert.deepEqual([up.status, up.body.probe], [200, settings]);
   assert.deepEqual((await get<ReceiptsJson>("/api/receipts")).body.probeReachable, true);
   await probeDown(async () => {
-    const down = await get<{ probe: ProbeSettings }>("/api/config");
-    assert.deepEqual([down.status, down.body.probe], [200, settings]);
+    const down = await get<{ probe: ProbeSettings; probeReachable: boolean }>("/api/config");
+    assert.deepEqual([down.status, down.body.probe, down.body.probeReachable], [200, settings, false]);
     const receipts = await get<ReceiptsJson>("/api/receipts");
     assert.deepEqual([receipts.status, receipts.body.probeReachable, receipts.body.live?.probe], [200, false, settings]);
   });
+});
+
+await test("a failed traffic service is distinguishable from a failed probe on config reads", async () => {
+  const original = stack.config.trafficUrl;
+  stack.config.trafficUrl = stack.config.probeUrl;
+  try {
+    assert.deepEqual(await get("/api/config"), { status: 503, body: { error: "traffic_unreachable" } });
+  } finally {
+    stack.config.trafficUrl = original;
+  }
 });
 
 await test("a rollback confirmed while the probe is down: Receipts serves the new stage and the interrupted verdict, not the page it showed before the keypad", async () => {

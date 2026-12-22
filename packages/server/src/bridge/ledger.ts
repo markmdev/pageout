@@ -1,9 +1,14 @@
 import type pg from "pg";
 import { sourcesFor, type Stage } from "./stages.ts";
 import { maskSpeech } from "./relay/speech.ts";
+import { HttpError } from "../shared/http.ts";
+
+export const CHECKOUT_SERVICE = "checkout-service";
+export const OPEN_TEST_LIMIT = 5;
 
 export type Incident = {
   id: string;
+  source: "public" | "test" | "recorded";
   service: string;
   title: string;
   severity: string;
@@ -14,6 +19,10 @@ export type Incident = {
   resolvedAt: string | null;
   openQuestions: string[];
 };
+
+export function hasRunbook(incident: Pick<Incident, "service" | "source">): boolean {
+  return incident.source === "public" && incident.service === CHECKOUT_SERVICE;
+}
 
 export type TimelineEntry = {
   id: number;
@@ -28,6 +37,7 @@ export type TimelineEntry = {
 export type TimelineKind =
   | "fault_staged"
   | "alert_ingested"
+  | "acknowledged"
   | "baseline_recorded"
   | "baseline_superseded"
   | "call_started"
@@ -67,18 +77,63 @@ export class Ledger {
     this.onChange(incidentId);
   }
 
-  async openIncident(input: { fingerprint: string; service: string; title: string; severity: string; suspectRelease: string | null }): Promise<{ incident: Incident; created: boolean }> {
-    const inserted = await this.pool.query(
-      `INSERT INTO pageout.incidents (id, service, title, severity, stage, fingerprint, suspect_release)
-       VALUES ('INC-' || nextval('pageout.incident_seq'), $1, $2, $3, 'ingested', $4, $5)
-       ON CONFLICT (fingerprint) DO NOTHING RETURNING id`,
-      [input.service, input.title, input.severity, input.fingerprint, input.suspectRelease],
+  // WHY: a job can outlive its call. A dedicated connection holds only the lock, so progress stays visible and a crash releases ownership.
+  async runExclusive<T>(resource: string, busy: string, work: () => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired", [resource]);
+      if (!rows[0].acquired) throw new HttpError(409, busy);
+      const result = await work();
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async recoverInterruptedVerifications(): Promise<void> {
+    await this.pool.query(
+      `WITH interrupted AS (
+         UPDATE pageout.incidents SET stage = 'verify_failed'
+         WHERE stage = 'verifying' AND pg_try_advisory_xact_lock(hashtextextended(id, 0))
+         RETURNING id
+       )
+       INSERT INTO pageout.timeline (incident_id, kind, actor, summary, detail)
+       SELECT id, 'verify_failed', 'probe', 'The bridge restarted before the independent probe finished. The rollback is applied.',
+              jsonb_build_object('reason', 'Bridge restarted during verification')
+       FROM interrupted`,
     );
-    const created = inserted.rowCount === 1;
-    const id =
-      inserted.rows[0]?.id ??
-      (await this.pool.query<{ id: string }>("SELECT id FROM pageout.incidents WHERE fingerprint = $1", [input.fingerprint])).rows[0]!.id;
-    return { incident: (await this.incident(id))!, created };
+  }
+
+  async openIncident(input: { fingerprint: string; service: string; title: string; severity: string; suspectRelease: string | null; owner?: string }): Promise<{ incident: Incident; created: boolean }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (input.owner) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [input.owner]);
+        const count = await client.query("SELECT count(*)::int AS n FROM pageout.incidents WHERE owner_id = $1 AND stage NOT IN ('resolved', 'handed_off')", [input.owner]);
+        if (count.rows[0].n >= OPEN_TEST_LIMIT) throw new HttpError(429, "open_test_limit");
+      }
+      const inserted = await client.query(
+        `INSERT INTO pageout.incidents (id, service, title, severity, stage, fingerprint, suspect_release, owner_id)
+         VALUES ('INC-' || nextval('pageout.incident_seq'), $1, $2, $3, 'ingested', $4, $5, $6)
+         ON CONFLICT (fingerprint) DO NOTHING RETURNING *`,
+        [input.service, input.title, input.severity, input.fingerprint, input.suspectRelease, input.owner],
+      );
+      const row = inserted.rows[0] ?? (await client.query("SELECT * FROM pageout.incidents WHERE fingerprint = $1 AND owner_id IS NOT DISTINCT FROM $2", [input.fingerprint, input.owner])).rows[0];
+      if (!row) throw new HttpError(409, "duplicate_alert");
+      await client.query("COMMIT");
+      return { incident: toIncident(row), created: inserted.rowCount === 1 };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async incident(id: string): Promise<Incident | null> {
@@ -86,8 +141,16 @@ export class Ledger {
     return row ? toIncident(row) : null;
   }
 
-  async latestIncident(): Promise<Incident | null> {
-    const row = (await this.pool.query("SELECT * FROM pageout.incidents ORDER BY opened_at DESC LIMIT 1")).rows[0];
+  async visibleIncidents(owner?: string, id?: string): Promise<Incident[]> {
+    const rows = await this.pool.query(
+      "SELECT * FROM pageout.incidents WHERE (owner_id IS NULL OR owner_id = $1) AND ($2::text IS NULL OR id = $2) ORDER BY opened_at DESC, id DESC",
+      [owner, id],
+    );
+    return rows.rows.map(toIncident);
+  }
+
+  async latestIncident(service = CHECKOUT_SERVICE): Promise<Incident | null> {
+    const row = (await this.pool.query("SELECT * FROM pageout.incidents WHERE owner_id IS NULL AND service = $1 ORDER BY opened_at DESC LIMIT 1", [service])).rows[0];
     return row ? toIncident(row) : null;
   }
 
@@ -155,6 +218,7 @@ export class Ledger {
 function toIncident(row: Record<string, any>): Incident {
   return {
     id: row.id,
+    source: row.owner_id ? "test" : "public",
     service: row.service,
     title: row.title,
     severity: row.severity,

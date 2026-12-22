@@ -2,7 +2,7 @@ import type { Role, Route } from "./admission.ts";
 import type { MockRelayClient } from "../mock-relay/client.ts";
 import type { TwilioSim } from "../mock-relay/twilio-sim.ts";
 
-export type MockCall = { callSid: string; role: Role; route: Route; client: MockRelayClient; ended: boolean; owner: string };
+export type MockCall = { callSid: string; role: Role; route: Route; client: MockRelayClient; ended: boolean; owner: string; incidentId: string };
 
 export class MockCallDriver {
   readonly calls = new Map<string, MockCall>();
@@ -24,18 +24,18 @@ export class MockCallDriver {
     };
   }
 
-  async start(owner: string, role: Role, route: Route, issueToken: (role: Role) => Promise<{ identity: string } | { rejected: string }>): Promise<{ callSid: string } | { rejected: string }> {
+  async start(owner: string, incidentId: string, role: Role, route: Route, issueToken: (role: Role) => Promise<{ identity: string } | { rejected: string }>): Promise<{ callSid: string } | { rejected: string }> {
     let dial;
     if (route === "voice_sdk") {
       const token = await issueToken(role);
       if ("rejected" in token) return token;
       dial = await this.sim.dialSdk(token.identity);
     } else {
-      dial = await this.sim.dialPstn(this.roster[role], this.inboundNumber);
+      dial = await this.sim.dialPstn(this.roster[role], this.inboundNumber, undefined, incidentId);
     }
     if (dial.rejected) return { rejected: "twiml_reject" };
     const client = await this.sim.openRelay(dial);
-    const call: MockCall = { callSid: dial.callSid, role, route, client, ended: false, owner };
+    const call: MockCall = { callSid: dial.callSid, role, route, client, ended: false, owner, incidentId };
     this.calls.set(dial.callSid, call);
     client.onEnd((end) => {
       if (call.ended) return;

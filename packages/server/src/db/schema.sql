@@ -40,6 +40,7 @@ SET ROLE pageout_app;
 CREATE SEQUENCE pageout.incident_seq START 409;
 CREATE TABLE pageout.incidents (
   id text PRIMARY KEY,
+  owner_id uuid,
   service text NOT NULL,
   title text NOT NULL,
   severity text NOT NULL,
@@ -74,6 +75,7 @@ CREATE TABLE pageout.budget_pools (
 );
 CREATE TABLE pageout.admissions (
   admission_id text PRIMARY KEY,
+  incident_id text NOT NULL REFERENCES pageout.incidents(id),
   call_sid text UNIQUE,
   pool text NOT NULL REFERENCES pageout.budget_pools(pool),
   route text NOT NULL,

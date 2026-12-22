@@ -124,7 +124,7 @@ await test("Voice SDK: the token is minted only after a reservation, binds to ex
   assert.equal(third.status, 429);
   assert.equal(((await third.json()) as { rejected: string }).rejected, "over_concurrency");
   const row = (await stack.bridge.db.query("SELECT deadline_at FROM pageout.admissions WHERE replace(admission_id, '-', '') = $1", [unused.identity.split("_").at(-1)!])).rows[0];
-  await waitUntil(row.deadline_at);
+  await waitUntil(stack, row.deadline_at);
   assert.equal((await stack.bridge.watchdog.sweep()).expiredTokens, 1);
   assert.equal((await pool("public")).active, 1);
   assert.equal((await stack.sim.dialSdk(unused.identity)).rejected, true);
@@ -139,7 +139,7 @@ await test("a browser token that is never used gives its whole reservation back,
     assert.deepEqual([a.status, b.status], [200, 200], `round ${round}: both tokens are issued`);
     assert.equal((await pool("public")).reservedMicros, 2 * perToken);
     const { rows } = await stack.bridge.db.query("SELECT max(deadline_at) AS at FROM pageout.admissions WHERE status = 'token_issued'");
-    await waitUntil(rows[0].at);
+    await waitUntil(stack, rows[0].at);
     assert.equal((await stack.bridge.watchdog.sweep()).expiredTokens, 2);
     assert.deepEqual([(await pool("public")).reservedMicros, (await pool("public")).active], [0, 0], `round ${round}: nothing stays reserved`);
   }
@@ -147,7 +147,28 @@ await test("a browser token that is never used gives its whole reservation back,
   const dial = await stack.sim.dialSdk(used.identity);
   assert.equal(dial.rejected, false);
   await stack.sim.connectAction(dial.callSid, "VX-used", "completed");
-  assert.deepEqual([(await pool("public")).reservedMicros, (await pool("public")).active], [perToken, 0], "a token that became a call keeps its reservation as spend");
+  assert.deepEqual([(await pool("public")).reservedMicros, (await pool("public")).active], [74_000, 0], "one started minute of Voice SDK and Relay");
+});
+
+await test("a completed call settles elapsed voice and recorded model spend exactly once while other lines stay reserved", async () => {
+  await setPools({ cap: 2 * PER_CALL, max: 3 }, { cap: 0, max: 0 });
+  const dial = () => stack.sim.dialPstn("+15005550199", stack.config.judgeNumbers[0]!);
+  const [first, second] = await Promise.all([dial(), dial()]);
+  assert.equal((await dial()).rejected, true);
+  await stack.bridge.db.query("UPDATE pageout.admissions SET admitted_at = now() - interval '65 seconds' WHERE call_sid = $1", [first.callSid]);
+  await stack.bridge.db.query(
+    `INSERT INTO pageout.llm_calls (id, incident_id, call_sid, model, reserved_micros, outcome, cost_micros)
+     VALUES ('completed-turn', 'INC-409', $1, 'test', 2000, 'completed', 1234)`, [first.callSid],
+  );
+  await Promise.all([1, 2].map(() => stack.sim.connectAction(first.callSid, "VX-done", "completed")));
+  const paid = 2 * 78_500 + 1234;
+  const judge = await pool("judge");
+  assert.deepEqual([judge.active, judge.reservedMicros], [1, PER_CALL + paid]);
+  assert.equal((await stack.bridge.admissions.byCallSid(first.callSid))?.reservedMicros, paid);
+  assert.equal((await stack.bridge.admissions.byCallSid(second.callSid))?.reservedMicros, PER_CALL);
+  assert.equal((await dial()).rejected, true);
+  await stack.sim.connectAction(second.callSid, "VX-done", "completed");
+  assert.equal((await dial()).rejected, false);
 });
 
 await test("the watchdog frees the line when Twilio says the call already ended (400 code 21220, or 404), and survives a non-JSON 502", async () => {

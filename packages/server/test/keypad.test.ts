@@ -91,7 +91,9 @@ await test("with a live proposal: spoken digits, spoken yes, caller ID, partial,
 await test("digits after expiry are refused as expired, before and after the sweep clears the proposal back to diagnosing", async () => {
   const code = await proposal(primary);
   const p = (await stack.bridge.keypad.pending("INC-409"))!;
-  await waitUntil(p.expiresAt);
+  await waitUntil(stack, p.expiresAt);
+  const expired = await reply(primary, () => primary.prompt("Approve"), "No rollback code is active");
+  assert.doesNotMatch(expired, /key the code|pound/i);
   await reply(primary, () => primary.dtmf(code + "#"), "That code expired");
   assert.equal((await incidentState(stack)).actuations, 0);
   const swept = await stack.bridge.watchdog.sweep();
@@ -110,7 +112,7 @@ await test("expiry while the socket is down: reconnect keeps the deadline, repla
   const session = stack.bridge.relay.bySid(dial.callSid)!;
   const deadlineBefore = (await stack.bridge.admissions.byCallSid(dial.callSid))!.deadlineAt.getTime();
   await primary.drop();
-  await waitUntil(p.expiresAt);
+  await waitUntil(stack, p.expiresAt);
   await primary.reconnect();
   await reply(primary, () => primary.dtmf(code + "#"), "That code expired");
   assert.equal(stack.bridge.relay.bySid(dial.callSid), session);
@@ -155,6 +157,8 @@ await test("hanging up with a code still pending clears that proposal at once, s
   const caller = await stack.sim.openRelay(other);
   await caller.waitForText("tell me what to check first.");
   const code = await proposal(caller);
+  const elsewhere = await reply(primary, () => primary.prompt("Approve"), "No rollback code is active");
+  assert.doesNotMatch(elsewhere, /key the code|pound/i);
   assert.deepEqual([(await incidentState(stack)).stage, (await incidentState(stack)).proposals.at(-1)], ["proposed", "pending"]);
   await caller.close();
   await stack.sim.connectAction(other.callSid, caller.setup.sessionId, "completed");

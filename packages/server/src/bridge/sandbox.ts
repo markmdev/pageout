@@ -3,15 +3,20 @@ import { BAD_RELEASE } from "../checkout/releases.ts";
 import { HttpError } from "../shared/http.ts";
 import type { Admissions } from "./admission.ts";
 import { CHECKOUT_ALERT_FINGERPRINT, checkoutAlert, signAlert, SIGNATURE_HEADER } from "./alerts.ts";
-import type { Ledger } from "./ledger.ts";
+import { CHECKOUT_SERVICE, type Ledger } from "./ledger.ts";
 import { canRestage } from "./standing.ts";
 
 export type FaultStager = { checkoutUrl: string; checkoutAdminSecret: string; alertSecret: string; ledger: Ledger; admissions: Admissions; ingestUrl: () => string };
 
-export async function stageFault(stager: FaultStager): Promise<{ incidentId: string }> {
+export async function stageFault(stager: FaultStager, expectedId?: string): Promise<{ incidentId: string }> {
+  return stager.ledger.runExclusive(CHECKOUT_SERVICE, "incident_in_progress", () => deployFault(stager, expectedId));
+}
+
+async function deployFault(stager: FaultStager, expectedId?: string): Promise<{ incidentId: string }> {
   const current = await stager.ledger.latestIncident();
+  if (expectedId !== undefined && expectedId !== current?.id) throw new HttpError(409, "not_current_checkout");
   if (current && !canRestage(current.stage)) throw new HttpError(409, "incident_in_progress");
-  if ((await stager.admissions.liveCount()) > 0) throw new HttpError(409, "call_in_progress");
+  if (current && (await stager.admissions.liveCount(current.id)) > 0) throw new HttpError(409, "call_in_progress");
   const deploy = await fetch(`${stager.checkoutUrl}/admin/release`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-admin-secret": stager.checkoutAdminSecret },

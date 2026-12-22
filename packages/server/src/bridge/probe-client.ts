@@ -44,7 +44,7 @@ export class ProbeClient {
         if (event.type === "window") onWindow(event.window);
         else if (event.type === "progress") onProgress(event.progress);
         else if (event.type === "done") return event.receipt;
-        else if (event.type === "superseded") throw new ProbeSuperseded("a verify run superseded this baseline");
+        else if (event.type === "superseded") throw new ProbeSuperseded("the release changed or verification started during this baseline");
         else throw new Error(`probe run failed: ${event.error}`);
       }
     }

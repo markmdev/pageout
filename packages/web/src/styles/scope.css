@@ -1,0 +1,63 @@
+.scope{position:relative;flex:none;height:72px;display:grid;grid-template-columns:112px minmax(0,1fr);border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--well) 78%,transparent);overflow:hidden}
+.scope[data-mode="tape"]{height:204px}
+.scope[data-mode="tape"][data-charted="false"]{height:112px}
+.lanes{position:relative;border-right:1px solid var(--line)}
+.lanes span{position:absolute;left:14px;transform:translateY(-50%);display:grid;gap:3px}
+.lanes b{font:600 12px/1 var(--cond);letter-spacing:.1em;text-transform:uppercase}
+.lanes small{font:400 11px/1 var(--sans);color:var(--mut);white-space:nowrap}
+.lanes em{font:400 15px/1 var(--mono);font-stretch:82%;font-style:normal;font-variant-numeric:tabular-nums;color:var(--sig);transition:color .5s}
+.lanes .l2 b{color:var(--caller)}
+.lanes .l3 b{color:var(--sig);transition:color .5s}
+.plot{position:relative;min-width:0;min-height:0}
+.plot svg{position:absolute;inset:0;display:block}
+.plot text{font:500 11px/1 var(--sans);fill:var(--mut)}
+.plot .lane{fill:none;stroke:var(--line2);stroke-dasharray:2 4}
+.plot .level{fill:none;stroke:var(--line2);stroke-dasharray:1 6;opacity:.7}
+.plot .floor{fill:none;stroke:var(--line2)}
+.plot .scale text{text-anchor:end;font:400 11px/1 var(--mono);font-stretch:82%;fill:var(--dim)}
+.plot .sec{fill:none;stroke:rgba(240,233,221,.04)}
+.plot .sec.five{stroke:rgba(240,233,221,.085)}
+.plot .rate{fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.plot .rate.fault{stroke:var(--fault)}
+.plot .rate.ok{stroke:var(--ok)}
+.plot .g-fault{stop-color:var(--fault)}
+.plot .g-ok{stop-color:var(--ok)}
+.plot .req{fill:none;stroke:var(--dim);stroke-width:1.5}
+.plot .req.fault{stroke:var(--fault)}
+.plot .req.ok{stroke:var(--ok)}
+.plot .voice{fill:none;stroke:var(--ink);stroke-width:2;stroke-linecap:round}
+.plot .voice.caller{stroke:var(--caller)}
+.plot .turn{fill:none;stroke:var(--ink);stroke-width:7}
+.plot .turn.caller{stroke:var(--caller)}
+.plot .mark path{fill:none;stroke:var(--mut)}
+.plot .mark.amber path{stroke:var(--amber)}
+.plot .mark.amber text{fill:var(--amber)}
+.plot .mark.ok path{stroke:var(--ok)}
+.plot .mark.ok text{fill:var(--ok)}
+.plot .mark.strong path{stroke-width:1.5}
+.plot .mark .gem{fill:var(--ink);stroke:none}
+.plot .keycap rect{fill:#17130f;stroke:var(--caller)}
+.plot .keycap text{font:500 11px/1 var(--mono);fill:var(--caller)}
+.plot .head circle{fill:var(--fault)}
+.plot .head.ok circle{fill:var(--ok)}
+.plot .head .halo{opacity:.3;transform-box:fill-box;transform-origin:center}
+.plot .now path{fill:none;stroke:rgba(240,233,221,.45)}
+.plot .now .pin{fill:var(--ink);stroke:none}
+@keyframes halo{0%{transform:scale(.5);opacity:.45}100%{transform:scale(1.7);opacity:0}}
+@keyframes lane-in{from{opacity:0;translate:0 6px}}
+
+@media(prefers-reduced-motion:no-preference){
+.scope{transition:height .22s var(--out)}
+.scope[data-mode="tape"] :is(.lanes .l1,.lanes .l2,.plot .lane,.plot .voices,.plot .now){animation:lane-in .22s var(--out)}
+.scope[data-live="true"] .plot .head .halo{animation:halo 1.8s ease-out infinite}
+}
+@media(max-width:760px){
+.scope{order:30;height:64px;margin:0 14px;grid-template-columns:82px minmax(0,1fr)}
+.scope[data-mode="tape"]{height:168px}
+.scope[data-mode="tape"][data-charted="false"]{height:96px}
+.lanes span{left:9px}
+.lanes small{display:none}
+.lanes .l3 small:first-of-type{display:block}
+.lanes b{font-size:11px;letter-spacing:.06em}
+.lanes em{font-size:13px}
+}

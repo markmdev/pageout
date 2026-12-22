@@ -42,7 +42,11 @@ export function createProbeService(options: ProbeOptions): { server: Server } {
         body.expectedRelease ?? null,
         spec,
         options.thresholds,
-        (window) => res.write(JSON.stringify({ type: "window", window }) + "\n"),
+        (window) => {
+          // WHY: checkout can switch releases before the recovery probe starts. A mixed window is no longer a no-action baseline.
+          if (body.kind === "baseline" && window.releaseBefore !== window.releaseAfter) throw new RunSuperseded();
+          res.write(JSON.stringify({ type: "window", window }) + "\n");
+        },
         (progress) => res.write(JSON.stringify({ type: "progress", progress }) + "\n"),
         stop.signal,
       ).then(

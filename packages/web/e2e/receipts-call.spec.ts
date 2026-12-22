@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { freshIncident, SHOTS } from "./incident.ts";
+import { freshIncident, openCheckout, openLiveReceipts, SHOTS } from "./incident.ts";
 
 test("a caller can open Receipts mid-call and come back: the call, its keypad and Hang up stay theirs, and Receipts shows only what happened", async ({ page, request }, testInfo) => {
   const problems: string[] = [];
@@ -25,8 +25,8 @@ test("a caller can open Receipts mid-call and come back: the call, its keypad an
     for (const key of keys) await page.locator(`.key[data-k="${key}"]`).click();
   };
 
-  await freshIncident(request);
-  await page.goto("/");
+  const id = await freshIncident(request);
+  await openCheckout(page, "/", id);
   await page.getByTestId("call-button").click();
   const transcript = page.getByTestId("transcript");
   await expect(transcript).toContainText("tell me what to check first.", { timeout: 40_000 });
@@ -37,8 +37,8 @@ test("a caller can open Receipts mid-call and come back: the call, its keypad an
   const code = /key ((?:\d, ){3}\d), then pound/.exec(await transcript.innerText())![1]!.replaceAll(", ", "");
   expect(await pollsOver(1500), "the bridge chart polls storefront traffic").toBeGreaterThan(1);
 
-  await page.getByRole("link", { name: "Receipts" }).click();
-  await expect(page).toHaveURL(/\/results$/);
+  await openLiveReceipts(page);
+  await expect(page).toHaveURL(`/results?incident=${id}`);
   const bar = page.getByTestId("call-bar");
   await expect(bar).toContainText("You are on the call");
   await expect(bar).toContainText(/Primary On-Call · \d\d:\d\d · keypad code waiting, \d+ s left/);
@@ -52,20 +52,20 @@ test("a caller can open Receipts mid-call and come back: the call, its keypad an
   await page.screenshot({ path: join(dir, "5a-receipts-midcall.png"), animations: "disabled" });
 
   await bar.getByRole("link", { name: "Back to the call" }).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(`/?incident=${id}`);
   await expect(bar).toHaveCount(0);
   await expect(page.getByTestId("keypad")).toBeVisible();
-  await expect(card).toContainText("awaiting keypad · 0 of 4 keyed");
+  await expect(page.getByTestId("entry")).toHaveAccessibleName(/0 of 4 keyed/);
   expect(await pollsOver(1500), "polling resumes with the chart").toBeGreaterThan(1);
   const wrong = [...code].map((digit) => String((Number(digit) + 1) % 10)).join("");
   await press(`${wrong}#`);
-  await expect(page.getByTestId("padnote")).toHaveText("wrong_code · refused · nothing changed", { timeout: 20_000 });
+  await expect(card).toHaveAttribute("data-tone", "refused", { timeout: 20_000 });
   await expect(page.getByTestId("live-release")).toHaveText("v2.14.2-bad");
   await press(`${code}#`);
   await expect(card).toHaveAttribute("data-tone", "applied", { timeout: 30_000 });
   await expect(page.getByTestId("live-release")).toHaveText("v2.14.1-good", { timeout: 30_000 });
 
-  await page.getByRole("link", { name: "Receipts" }).click();
+  await openLiveReceipts(page);
   await expect(bar).toContainText("You are on the call");
   await expect(bar).not.toContainText("keypad code waiting");
   await expect(page.getByTestId("refusals").locator("tbody tr")).toHaveCount(1);

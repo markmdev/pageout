@@ -101,9 +101,23 @@ await test("full incident: signed alert -> interrupt -> real pg_locks -> keypad 
   const closed = (await stack.bridge.ledger.incident("INC-409"))!;
   assert.equal(closed.stage, "handed_off");
   assert.equal(closed.targetRelease, "v2.14.1-good");
+  const start = secondary.received.length;
+  secondary.prompt("Which release is failing?");
+  await secondary.waitForReplyEnd(start);
+  assert.match(secondary.texts(start), /version 2 point 14 point 2 bad.*Checkout reports version 2 point 14 point 1 good right now/);
+  const statusStart = secondary.received.length;
+  secondary.prompt("What's the status?");
+  await secondary.waitForReplyEnd(statusStart);
+  assert.match(secondary.texts(statusStart), /^Incident 4 0 9 is handed off\./);
   const snap = (await (await fetch(`${stack.bridgeUrl}/api/incident`)).json()) as { briefing: { decision: { terminatedPids: number[] } | null } };
   assert.ok(snap.briefing.decision!.terminatedPids.includes(blockerPid));
   await secondary.close();
+  await stack.sim.connectAction(dial2.callSid, secondary.setup.sessionId, "completed");
+  assert.equal((await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!)).rejected, true);
+  const restage = await fetch(stack.bridgeUrl + "/api/sandbox/restage", { method: "POST", body: JSON.stringify({ incidentId: closed.id }) });
+  assert.equal(restage.status, 201);
+  assert.notEqual((await restage.json() as { incidentId: string }).incidentId, closed.id);
+  await stack.bridge.settle();
 });
 
 await stack.stop();

@@ -47,8 +47,8 @@ export class TwilioSim {
     return { status: res.status, body: await res.text() };
   }
 
-  async dialPstn(from: string, to: string, callSid = sid("CA")): Promise<Dial> {
-    const res = await this.webhook("/twilio/voice", { CallSid: callSid, AccountSid: this.config.accountSid, From: from, To: to, Direction: "inbound", CallStatus: "ringing" });
+  async dialPstn(from: string, to: string, callSid = sid("CA"), incidentId?: string): Promise<Dial> {
+    const res = await this.webhook("/twilio/voice", { CallSid: callSid, AccountSid: this.config.accountSid, From: from, To: to, ...(incidentId ? { IncidentId: incidentId } : {}), Direction: "inbound", CallStatus: "ringing" });
     return { callSid, status: res.status, twiml: res.body, ...parseTwiml(res.body), from, to };
   }
 

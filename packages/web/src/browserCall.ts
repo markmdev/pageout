@@ -2,32 +2,54 @@ import { ApiError, BridgeUnreachable } from "./api.ts";
 
 type Listens = { on(event: string, listener: (failure: Error) => void): unknown };
 
-export type VoiceCall = Listens & { parameters: { CallSid?: string }; sendDigits(digits: string): void; disconnect(): void };
+export type VolumeListener = (inputVolume: number, outputVolume: number) => void;
+
+export type VoiceCall = Listens & {
+  on(event: "volume", listener: VolumeListener): unknown;
+  removeListener(event: "volume", listener: VolumeListener): unknown;
+  parameters: { CallSid?: string };
+  sendDigits(digits: string): void;
+  disconnect(): void;
+};
 export type VoiceDevice = Listens & { connect(): Promise<VoiceCall>; destroy(): void };
 
-export type BrowserCallHooks = { live(call: VoiceCall): void; ended(): void; failed(failure: Error): void };
+export type BrowserCallHooks = { live(call: VoiceCall): void; ended(): void; failed(failure: Error): void; onVolume?: VolumeListener };
 
 // WHY: the Voice SDK ends a call with exactly one of disconnect, cancel or reject (only an accepted call emits disconnect), and reports token and signaling faults on the Device instead of the Call.
 const CALL_OVER = ["disconnect", "cancel", "reject"];
 
-export async function placeBrowserCall(device: VoiceDevice, hooks: BrowserCallHooks): Promise<void> {
+export async function placeBrowserCall(device: VoiceDevice, hooks: BrowserCallHooks, signal?: AbortSignal): Promise<void> {
   let released = false;
+  let call: VoiceCall | undefined;
+  const stop = () => {
+    call?.disconnect();
+    cleanup();
+  };
   const cleanup = () => {
     if (released) return;
     released = true;
+    signal?.removeEventListener("abort", stop);
+    if (hooks.onVolume && call) {
+      call.removeListener("volume", hooks.onVolume);
+      hooks.onVolume(0, 0);
+    }
     hooks.ended();
     device.destroy();
   };
   const failed = (failure: Error) => {
+    if (released) return;
     hooks.failed(failure);
     cleanup();
   };
+  if (signal?.aborted) return cleanup();
+  signal?.addEventListener("abort", stop);
   device.on("error", failed);
   try {
-    const call = await device.connect();
+    call = await device.connect();
     for (const over of CALL_OVER) call.on(over, cleanup);
     call.on("error", failed);
     if (released) return call.disconnect();
+    if (hooks.onVolume) call.on("volume", hooks.onVolume);
     hooks.live(call);
   } catch (failure) {
     cleanup();
@@ -49,7 +71,10 @@ const MICROPHONE: Record<number, string> = {
   [SDK_MICROPHONE_UNAVAILABLE]: "No microphone could be opened. Connect or free up a microphone, then call again.",
 };
 
-export function callFailure(failure: unknown, when: "start" | "during"): string {
+export function callFailure(failure: unknown, when: "start" | "during" | "hangup"): string {
+  if (when === "hangup" && !(failure instanceof ApiError && failure.status < 500)) {
+    return `Hang up did not go through${failure instanceof ApiError ? ` (HTTP ${failure.status})` : ""}. You are still on the call. Try again.`;
+  }
   if (failure instanceof BridgeUnreachable) return `Could not reach the voice bridge${when === "start" ? " to start the call" : ""}. Check your connection and try again.`;
   if (failure instanceof ApiError) {
     if (failure.status >= 500) return `The voice bridge is not ready yet (HTTP ${failure.status}). Give it a moment and try again.`;

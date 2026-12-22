@@ -87,7 +87,7 @@ await test("the receipt for a walked incident carries real probe sequences, timi
   assert.ok(receipt.voice.turns.every((t) => t.firstTokenMs >= 0 && t.firstTokenMs < 2000));
   assert.deepEqual(receipt.planner, { mode: "deterministic" }, "with no model key the planner is the deterministic router");
   assert.equal(receipt.calls.length, 1);
-  assert.deepEqual([receipt.calls[0]!.route, receipt.calls[0]!.pool, receipt.calls[0]!.reservedMicros], ["pstn", "judge", 542_500]);
+  assert.deepEqual([receipt.calls[0]!.route, receipt.calls[0]!.pool, receipt.calls[0]!.reservedMicros], ["pstn", "Dedicated review capacity", 542_500]);
   assert.ok(!body.includes(dial.callSid), "no full CallSid in the receipt");
   assert.ok(!body.includes(code.split("").join(", ")) && !body.includes(code.split("").join(" ")), "no keypad code in the receipt");
 });
@@ -99,10 +99,24 @@ await test("restaging waits for the call to end, then opens a fresh incident wit
   const end = await primary.waitForEnd();
   await stack.sim.connectAction(dial.callSid, primary.setup.sessionId, "ended", end.handoffData);
   await primary.close();
-  const staged = await post("/api/sandbox/restage");
+  let deploys = 0;
+  stack.checkout.server.prependListener("request", (req, res) => {
+    if (req.url !== "/admin/release" || ++deploys !== 1) return;
+    const end = res.end.bind(res);
+    res.end = (body?: unknown) => {
+      setTimeout(() => end(body), 75);
+      return res;
+    };
+  });
+  const attempts = await Promise.all([1, 2].map(() => post("/api/sandbox/restage", { incidentId: "INC-409" })));
+  assert.deepEqual(attempts.map((r) => r.status).sort(), [201, 409]);
+  assert.equal(deploys, 1);
+  const staged = attempts.find((r) => r.ok)!;
   assert.deepEqual([staged.status, await json(staged)], [201, { incidentId: "INC-410" }]);
+  assert.equal((await post("/api/sandbox/restage", { incidentId: "INC-409" })).status, 409);
+  assert.deepEqual((await stack.bridge.ledger.visibleIncidents()).map((i) => i.id), ["INC-410", "INC-409"]);
   assert.equal((await json<{ release: string }>(await fetch(`${stack.checkoutUrl}/version`))).release, BAD_RELEASE);
-  assert.deepEqual(stack.bridge.bus.replay()[0], { ...stack.bridge.bus.replay()[0], type: "incident_opened", incidentId: "INC-410" });
+  assert.deepEqual(stack.bridge.bus.replay("INC-410")[0], { ...stack.bridge.bus.replay("INC-410")[0], type: "incident_opened", incidentId: "INC-410" });
   await stack.bridge.settle();
   const snapshot = (await stack.bridge.snapshot()) as { incident: { id: string; stage: string }; receipts: { kind: string }[]; actuations: { attempts: number; completed: number } };
   assert.deepEqual([snapshot.incident.id, snapshot.incident.stage, snapshot.actuations], ["INC-410", "ingested", { attempts: 0, completed: 0 }]);

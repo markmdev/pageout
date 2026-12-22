@@ -1,9 +1,22 @@
-import type { Receipt, TransportKind } from "./api.ts";
+import type { IncidentSummary, Receipt, Stage, TransportKind } from "./api.ts";
 import { median, ms, plural } from "./format.ts";
+import { frontIncident, isResolved, stageLabel } from "./queue.ts";
 
 export type Source = "live" | "recorded";
 export type RefusalRow = { attempt: string; channel: string; result: string; seen: number };
 type Refusal = Receipt["refusals"][number];
+
+export type LedgerTab = { label: string; incidentId: string | null };
+
+export function ledgerTab(shown: { id: string; stage: Stage } | null, incidents: Pick<IncidentSummary, "id" | "stage" | "source">[] | null, failed: boolean): LedgerTab {
+  if (shown) {
+    const state = failed ? "not refreshing" : isResolved(shown) ? stageLabel(shown.stage) : "live";
+    return { label: `${shown.id} · ${state}`, incidentId: shown.id };
+  }
+  if (!incidents) return { label: "Loading incidents", incidentId: null };
+  const open = frontIncident(incidents.filter((incident) => !isResolved(incident)));
+  return open ? { label: `${open.id} · live`, incidentId: open.id } : { label: "No open incident", incidentId: null };
+}
 
 const DTMF_CASE = (reason: string) => (r: Refusal) => r.channel === "relay_dtmf" && r.reason === reason;
 const CHANNEL_CASE = (channel: string) => (r: Refusal) => r.channel === channel;
@@ -39,6 +52,14 @@ export function releaseRow(source: Source, receipt: { incident: { id: string }; 
   return source === "live" ? { label: "Live release now", value: release } : { label: "Recorded run · ended", value: `${receipt.incident.id} · ${release}` };
 }
 
+export function openQuestionRows(questions: string[]): { label: string; value: string; kind: string }[] {
+  return questions.map((value, i) => ({ label: i === 0 ? "Still open" : `Still open ${i + 1}`, value, kind: "open" }));
+}
+
+export function hasRunbookEvidence(receipt: Pick<Receipt, "probe" | "baseline" | "verify" | "diagnosis" | "rollback">): boolean {
+  return [receipt.probe, receipt.baseline, receipt.verify, receipt.diagnosis, receipt.rollback].some((part) => part !== null);
+}
+
 export const pastRunKind = (transport: TransportKind): string => (transport === "local" ? "A past simulated run" : "A past Twilio call");
 
 function turnsBasis(planner: { mode: "deterministic" } | { mode: "llm"; requests: number }): string {
@@ -55,4 +76,9 @@ export function voiceLoopBasis(receipt: { transport: TransportKind; planner: { m
 export function firstTokenRow(firstTokenMs: number[]): { label: string; value: string } {
   const value = firstTokenMs.length ? `median ${ms(median(firstTokenMs))} · worst ${ms(Math.max(...firstTokenMs))} · ${plural(firstTokenMs.length, "turn")}` : "—";
   return { label: "First token · all bridge turns", value };
+}
+
+export function interruptValue(interrupt: { cancelMs: number | null } | undefined): string {
+  if (!interrupt) return "no barge-in in this run";
+  return interrupt.cancelMs === null ? "cancelled · time not measured" : `${interrupt.cancelMs} ms`;
 }

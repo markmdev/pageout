@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseInbound } from "../src/bridge/relay/protocol.ts";
-import { classify, spokenDigits } from "../src/bridge/relay/intents.ts";
+import { classify, classifyAlert, spokenDigits } from "../src/bridge/relay/intents.ts";
 import { admissionIdFromClient, clientIdentity, relaySignatureUrl, relayTwiml, rejectTwiml, RELAY_ATTRIBUTES, signTwilioRequest, validateTwilioSignature } from "../src/bridge/twilio.ts";
 import { verifyAlertSignature, signAlert } from "../src/bridge/alerts.ts";
 import { judgeWindow } from "../src/probe/runs.ts";
@@ -45,7 +45,7 @@ await test("incident ids, releases, status codes and counts are not mistaken for
     ["what is the status of INC-409", "status"],
     ["is v2.14.1 healthy", "verify"],
     ["did 2 14 2 cause this", "unknown"],
-    ["is version 2 point 14 point 2 the bad one", "unknown"],
+    ["is version 2 point 14 point 2 the bad one", "release"],
     ["why are we seeing 503s", "check_locks"],
     ["how many 5xx are there", "status"],
     ["I got a 403 earlier, what's the status", "status"],
@@ -68,6 +68,21 @@ await test("with a proposal pending a bare yes is a spoken approval; without one
   assert.equal(classify("I'm not sure yet", pending).kind, "unknown");
   assert.equal(classify("no, wait, don't do it", pending).kind, "unknown");
   assert.equal(classify("ok roll back", pending).kind, "rollback");
+});
+
+await test("checkout and custom alerts distinguish escalation requests from questions about the next responder", () => {
+  for (const phrase of ["Escalate to the secondary", "escalate", "Escalating", "Escalation", "Could you please escalate?"]) {
+    assert.equal(classify(phrase, pending).kind, "handoff", phrase);
+    assert.equal(classifyAlert(phrase), "handoff", phrase);
+  }
+  for (const question of ["Who's on-call?", "Who is the secondary?", "Who's next in the escalation?"]) {
+    assert.equal(classify(question, idle).kind, "on_call", question);
+    assert.equal(classifyAlert(question), "on_call", question);
+  }
+  for (const phrase of ["Don't escalate yet", "Do not escalate to the secondary"]) {
+    assert.notEqual(classify(phrase, idle).kind, "handoff");
+    assert.notEqual(classifyAlert(phrase), "handoff");
+  }
 });
 
 await test("natural questions reach the right read-only step", () => {

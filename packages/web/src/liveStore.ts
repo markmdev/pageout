@@ -1,3 +1,5 @@
+import { useMemo, useSyncExternalStore } from "react";
+
 export type LiveStore<T> = {
   subscribe(listener: () => void): () => void;
   get(): T;
@@ -26,4 +28,9 @@ export function liveStore<T>(initial: T, connect: (store: LiveStore<T>) => () =>
     },
   };
   return store;
+}
+
+export function useLiveStore<T>(create: (incidentId?: string | null) => LiveStore<T>, incidentId?: string | null): T {
+  const store = useMemo(() => create(incidentId), [create, incidentId]);
+  return useSyncExternalStore(store.subscribe, store.get);
 }

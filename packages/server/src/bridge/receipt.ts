@@ -1,10 +1,10 @@
 import type { RunReceipt } from "../probe/runs.ts";
-import { RATES_MICROS_PER_MIN, type Admissions } from "./admission.ts";
+import { publishedRateMicrosFor, type Admissions } from "./admission.ts";
 import type { ActuationTally, RollbackActuator } from "./actuator.ts";
 import type { Transport } from "./config.ts";
 import type { LockSnapshot } from "./diagnostics.ts";
 import type { KeypadConfirmations } from "./keypad.ts";
-import type { Ledger } from "./ledger.ts";
+import { hasRunbook, type Ledger } from "./ledger.ts";
 import type { LlmBudget } from "./planner/budget.ts";
 import type { PlannerInfo } from "./planner/planner.ts";
 import type { ProbeSettings } from "./probe-client.ts";
@@ -108,7 +108,7 @@ export async function readLedger(sources: ReceiptSources, incidentId: string): P
     sources.ledger.probeReceipts(incidentId),
     sources.keypad.attempts(incidentId),
     sources.actuator.tally(incidentId),
-    sources.admissions.since(incident.openedAt),
+    sources.admissions.forIncident(incidentId),
     sources.admissions.pools(),
     plannerReceipt(sources, incidentId),
   ]);
@@ -118,7 +118,7 @@ export async function readLedger(sources: ReceiptSources, incidentId: string): P
   const applied = last("rollback_applied");
   const verified = last("verified");
   const between = (from: string, to: string) => new Date(to).getTime() - new Date(from).getTime();
-  const standing = standingOf(incident.stage, timeline, receipts);
+  const standing = standingOf(incident.stage, timeline, receipts, hasRunbook(incident));
   const judged = standing.verification && standing.verification.outcome !== "interrupted" ? standing.verification.receiptId : null;
   const receipt: Receipt = {
     generatedAt: new Date().toISOString(),
@@ -151,7 +151,7 @@ export async function readLedger(sources: ReceiptSources, incidentId: string): P
     calls: admissions
       .filter((a) => a.callSid)
       .map((a) => {
-        const seconds = a.endedAt ? Math.max(0, Math.round(between(a.admittedAt, a.endedAt) / 1000)) : null;
+        const durationMs = a.endedAt ? Math.max(0, between(a.admittedAt, a.endedAt)) : null;
         return {
           callSid: redactSid(a.callSid!),
           role: a.role,
@@ -161,9 +161,9 @@ export async function readLedger(sources: ReceiptSources, incidentId: string): P
           admittedAt: a.admittedAt,
           endedAt: a.endedAt,
           endReason: a.endReason,
-          seconds,
+          seconds: durationMs === null ? null : Math.round(durationMs / 1000),
           reservedMicros: a.reservedMicros,
-          publishedRateMicros: seconds === null ? null : Math.max(1, Math.ceil(seconds / 60)) * (RATES_MICROS_PER_MIN[a.route] + RATES_MICROS_PER_MIN.relay),
+          publishedRateMicros: durationMs === null ? null : publishedRateMicrosFor(a.route, durationMs),
         };
       }),
     pools,

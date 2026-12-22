@@ -1,14 +1,18 @@
 import type { Page } from "@playwright/test";
 
 export async function lowContrastText(page: Page, minimum = 4.5): Promise<string[]> {
-  return page.evaluate((floor) => {
+  return page.evaluate(async (floor) => {
+    await document.fonts.ready;
+    const transitions = document.getAnimations().filter((animation) => animation instanceof CSSTransition);
+    await Promise.allSettled(transitions.map((animation) => animation.finished));
     type Colour = [number, number, number, number];
+    const pixel = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
     const parse = (value: string): Colour => {
-      const srgb = /^color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)(?: \/ ([\d.e-]+))?\)$/.exec(value);
-      if (srgb) return [Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, srgb[4] === undefined ? 1 : Number(srgb[4])];
-      const rgb = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(value);
-      if (!rgb) throw new Error(`unreadable colour: ${value}`);
-      return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])];
+      pixel.clearRect(0, 0, 1, 1);
+      pixel.fillStyle = value;
+      pixel.fillRect(0, 0, 1, 1);
+      const rgba = pixel.getImageData(0, 0, 1, 1).data;
+      return [rgba[0]!, rgba[1]!, rgba[2]!, rgba[3]! / 255];
     };
     const over = (top: Colour, under: Colour): Colour => [0, 1, 2].map((i) => top[i]! * top[3] + under[i]! * (1 - top[3])).concat(1) as Colour;
     const luminance = (colour: Colour): number => {

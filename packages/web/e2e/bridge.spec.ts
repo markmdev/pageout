@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { freshIncident, openCheckout } from "./incident.ts";
 
 const TAPE = ".plot g[clip-path] > g";
 
@@ -20,10 +21,10 @@ async function tapePositions(page: Page, forMs: number): Promise<number> {
   );
 }
 
-test("with reduced motion the tape holds still between refreshes instead of scrolling", async ({ page }) => {
-  await page.goto("/");
+test("with reduced motion the tape holds still between refreshes instead of scrolling", async ({ page, request }) => {
+  await openCheckout(page, "/", await freshIncident(request));
   await expect(page.locator(TAPE)).toBeAttached({ timeout: 30_000 });
-  expect(await tapePositions(page, 800), "the tape scrolls every frame with motion allowed").toBeGreaterThan(6);
+  expect(await tapePositions(page, 800), "the idle strip refreshes at most once in 800 ms").toBeLessThanOrEqual(2);
 
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.waitForTimeout(400);
@@ -34,7 +35,7 @@ test("with reduced motion the tape holds still between refreshes instead of scro
 
 test("a same-tab #inspect link opens the sheet, and back, forward and Escape keep the address in step", async ({ page }) => {
   const inspector = page.getByTestId("inspector");
-  await page.goto("/");
+  await openCheckout(page);
   await expect(page.getByTestId("inspect")).toBeVisible({ timeout: 30_000 });
   await expect(inspector).toBeHidden();
 

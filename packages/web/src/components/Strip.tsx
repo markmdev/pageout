@@ -4,7 +4,8 @@ const HEIGHT = 16;
 const BAR = 0.56;
 
 export function Strip({ total, sequence, count, good, id }: StripProps) {
-  const slots = Math.max(total, count, 1);
+  if (total === 0 && count === 0) return null;
+  const slots = Math.max(total, count);
   let failed = "";
   let passed = "";
   for (let i = 0; i < count; i++) {
