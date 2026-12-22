@@ -1,17 +1,18 @@
+import { openCheckout, openLiveReceipts, pages } from "../incident.ts";
 import { codeInTheBrowser, expect, press, shot, test } from "./stack.ts";
 
 test("a retried probe that is cut off mid-window: the bridge stops saying measuring, and Receipts shows no window from the earlier run under the new verdict", async ({ page, stack }, testInfo) => {
-  await page.goto(stack.bridgeUrl);
+  await openCheckout(page, stack.bridgeUrl);
   const code = await codeInTheBrowser(page);
   stack.probeThresholds.maxP99Ms = 0.001;
   await press(page, `${code}#`);
   const probe = page.getByTestId("verification");
   await expect(probe).toContainText("3 windows missed the bar", { timeout: 60_000 });
-  await page.getByRole("link", { name: "Receipts" }).click();
+  await openLiveReceipts(page);
   const windows = page.locator("table.rt").first().locator("tbody tr");
   await expect(windows).toHaveCount(4);
   await shot(page, testInfo, "retry-1-first-run-receipts");
-  await page.getByRole("link", { name: "Bridge" }).click();
+  await pages(page).getByRole("link", { name: "Incidents" }).click();
 
   stack.probeThresholds.maxP99Ms = 5000;
   await page.getByRole("button", { name: "“Verify again.”" }).click();
@@ -29,7 +30,7 @@ test("a retried probe that is cut off mid-window: the bridge stops saying measur
   await expect.soft(page.getByTestId("window-3")).toContainText("not run");
   await expect.soft(probe).not.toContainText(/measuring|waiting/);
 
-  await page.getByRole("link", { name: "Receipts" }).click();
+  await openLiveReceipts(page);
   await expect(page.getByTestId("after-rollback")).toContainText("the probe stopped before it finished, so recovery is unknown", { timeout: 15_000 });
   await shot(page, testInfo, "retry-3-cut-off-receipts");
   await expect.soft(windows).toHaveCount(1);

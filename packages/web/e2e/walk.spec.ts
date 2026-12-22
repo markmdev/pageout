@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { freshIncident, SHOTS } from "./incident.ts";
+import { freshIncident, openCheckout, pages, recordedTab, SHOTS } from "./incident.ts";
 
 const VERIFY_ATTEMPTS = 4;
 
@@ -55,20 +55,16 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
     if (/\/api\/local\/calls\/[^/]+\/dtmf$/.test(new URL(sent.url()).pathname)) keypadRequests.push(sent.postData() ?? "");
   });
 
-  await page.goto("/");
+  await openCheckout(page, "/", incidentId);
   const title = page.getByRole("heading", { level: 1 });
   const release = page.getByTestId("live-release");
-  await expect(page.getByTestId("transport-badge")).toHaveText("Local Sandbox Bridge · Simulated Voice Transport");
-  await expect(page.getByText("Simulated Voice Transport"), "the transport is named once").toHaveCount(1);
   await expect(title).toHaveText("Checkout is failing");
-  await expect(page.locator(".inc")).toContainText(`${incidentId}checkout-service`);
+  await expect(page.locator(".hero .meta")).toContainText(`${incidentId}checkout-service`);
   await expect(release).toHaveText("v2.14.2-bad");
-  await expect(page.getByTestId("hero-kicker")).toHaveText("No-action baseline · independent probe", { timeout: 90_000 });
+  await expect.poll(async () => (await (await request.get("/api/incident")).json()).receipts.some((r: { kind: string }) => r.kind === "baseline"), { timeout: 60_000 }).toBe(true);
   await expect(page.getByTestId("hero-failed")).toHaveText(/^[1-9]\d*\/\d+$/);
   expect(Number(await page.getByTestId("hero-number").innerText())).toBeGreaterThan(20);
-  await expect(page.getByText("No call on the bridge")).toBeVisible();
-  await expect(page.getByText(/Alert ingested .* by signed webhook/)).toBeVisible();
-  await expect(page.getByTestId("call-button")).toContainText("Call from this browser");
+  await expect(page.getByTestId("call-button")).toContainText("Answer the page");
   for (const staged of ["keypad", "keypad-open", "proposal-card", "locks", "verification", "handoff", "transcript"]) await expect(page.getByTestId(staged), `${staged} stays off the idle bridge`).toHaveCount(0);
   await page.waitForTimeout(1200);
   await shot("1-incident-bridge");
@@ -79,9 +75,11 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(page.getByTestId("inspect-locks")).toContainText("Not read yet");
   await expect(page.getByTestId("inspect-proposal")).toContainText("not proposed");
   await closeInspector();
+  const pools = await inspect("inspect-pools");
+  await expect(pools.locator("dt")).toContainText(["Dedicated review capacity", "Public voice budget"]);
+  await closeInspector();
 
   await page.getByTestId("call-button").click();
-  await expect(page.getByText("No call on the bridge")).toBeHidden();
   await expect(keypad).toHaveCount(0);
   await expect(page.getByTestId("keypad-open")).toBeVisible();
   const transcript = page.getByTestId("transcript");
@@ -89,7 +87,9 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await page.getByRole("button", { name: "Barge in" }).click();
   await expect(transcript.locator(".ln.by-bridge.cut .tx").first()).toContainText("I propose rolling");
   await expect(transcript.locator(".ln.by-caller .tx").first()).toHaveText("Hold on — check the Postgres locks before rolling back");
-  await expect(transcript).toContainText(/Interrupt → reply cancelled in [\d.]+ ms after \d+ tokens/);
+  await expect(transcript).toContainText("The caller cut in. PageOut stopped.");
+  await expect(page.getByTestId("simulated-call")).toHaveText("Simulated call, no audio");
+  if (!phone) await expect(page.locator(".lanes small")).toContainText(["text replies", "text & keypad"]);
   const locks = page.getByTestId("locks");
   await expect(locks).toContainText(/PID \d+/, { timeout: 40_000 });
   await expect(locks).toContainText("ShareRowExclusiveLock");
@@ -109,7 +109,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
       await page.getByTestId("keypad-open").click();
       await expect(keypad).toBeVisible();
       await press("7#");
-      await expect(page.getByTestId("padnote")).toHaveText("no_pending_proposal · digits ignored · nothing changed");
+      await expect(page.getByTestId("padnote")).toHaveText("No code has been asked for, so nothing changed.");
     });
   }
 
@@ -121,7 +121,8 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
     await expect.poll(() => onScreen("keypad"), { message: "keypad inside the viewport" }).toBe(true);
     await expect.poll(() => onScreen(phone ? "pad-ttl" : "ttl"), { message: "countdown inside the viewport" }).toBe(true);
   });
-  await expect(card).toContainText("awaiting keypad · 0 of 4 keyed");
+  await expect(page.getByTestId("entry")).toHaveAccessibleName(/0 of 4 keyed/);
+  await expect(card.getByTestId("keypad-rule")).toContainText("Spoken approval is ignored.");
   await expect(page.getByTestId("verification")).toHaveCount(0);
   await expect(transcript).toContainText("Saying it won't count.", { timeout: 30_000 });
   const code = /key ((?:\d, ){3}\d), then pound/.exec(await transcript.innerText())![1]!.replaceAll(", ", "");
@@ -139,28 +140,33 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   });
 
   await page.getByRole("button", { name: "Try saying the digits" }).click();
-  await expect(transcript).toContainText("Approval refused on spoken digits", { timeout: 20_000 });
+  await expect(transcript).toContainText("Spoken digits did not count.", { timeout: 20_000 });
   await expect(transcript).toContainText("so I ignored the spoken numbers. Nothing changed.", { timeout: 20_000 });
   expect((await request.post(`/api/incidents/${incidentId}/approve`)).status()).toBe(403);
   const wrong = [...code].map((digit) => String((Number(digit) + 1) % 10)).join("");
   await press(`${wrong}#`);
   await expect(card).toHaveAttribute("data-tone", "refused", { timeout: 20_000 });
-  await expect(card).toContainText("refused: wrong_code · nothing changed");
-  await expect(page.getByTestId("padnote")).toHaveText("wrong_code · refused · nothing changed");
+  await expect(transcript).toContainText("Code refused.");
+  await expect(card.getByTestId("approval")).toContainText("Nothing changed.");
   await expect(release).toHaveText("v2.14.2-bad");
   await expect(transcript).toContainText("That code doesn't match. Nothing changed. Try again.", { timeout: 20_000 });
   await press(`9${code}`);
-  await expect(card).toContainText("awaiting keypad · 5 of 4 keyed — press * to clear");
-  await expect(page.getByTestId("padnote")).toHaveText("5 of 4 keyed — press * to clear. The bridge refuses anything but 4 digits.");
+  await expect(page.getByTestId("entry")).toHaveAccessibleName(/5 of 4 keyed/);
+  await expect(page.getByTestId("padnote")).toContainText("Press * to clear");
   await expect(page.getByTestId("entry")).toHaveText(`9${code}#`);
   await shot("2c-keypad-overflow", { top: ".prop" });
   await press("*");
-  await expect(card).toContainText("awaiting keypad · 0 of 4 keyed");
+  await expect(page.getByTestId("entry")).toHaveAccessibleName(/0 of 4 keyed/);
   await expect(page.getByTestId("entry")).toHaveText("#");
   await shot("2d-keypad-cleared", { top: ".prop" });
 
-  await test.step("typing the valid code inside Inspect sends nothing; after Escape the keyboard reaches the keypad again", async () => {
+  await test.step("Connect and Inspect keep key presses off the call until Escape", async () => {
     const before = keypadRequests.length;
+    await page.getByTestId("connect-open").click();
+    await expect(page.getByTestId("connect")).toBeVisible();
+    await page.keyboard.press("7");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("connect")).toBeHidden();
     const binding = await inspect("inspect-proposal");
     await binding.locator("summary").focus();
     for (const key of `*${code}#`) await page.keyboard.press(key);
@@ -180,7 +186,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
     expect(keypadRequests.length - before, "keypad requests once Inspect is closed").toBe(2);
   });
   await press(code.slice(0, 2));
-  await expect(card).toContainText("awaiting keypad · 2 of 4 keyed");
+  await expect(page.getByTestId("entry")).toHaveAccessibleName(/2 of 4 keyed/);
   await expect(card.getByTestId("ttl")).toHaveAttribute("aria-label", /^Expires in \d+ s$/);
   await expect(page.getByTestId("entry")).toHaveText(`${code.slice(0, 2)}#`);
   await shot("2b-keypad-proposal", { top: ".prop" });
@@ -194,7 +200,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(card).toHaveAttribute("data-tone", "applied", { timeout: 30_000 });
   await expect(release).toHaveText("v2.14.1-good", { timeout: 30_000 });
   await expect(card).toContainText(/\d+ ms after #/);
-  await expect(card).toContainText(/exactly 1 · PID \d+ terminated|exactly 1$/);
+  expect((await (await request.get(`/api/incident?incidentId=${incidentId}`)).json()).actuations).toEqual({ attempts: 1, completed: 1 });
   await expect(page.getByTestId("window-1")).toContainText(/0\/[1-9]\d*/, { timeout: 40_000 });
   await expect(keypad, "the keypad leaves once the rollback is applied, even if it was opened by hand earlier").toHaveCount(0);
   await shot("3a-verifying");
@@ -204,7 +210,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
     await (phone ? reopen.tap() : reopen.click());
     await expect.poll(() => onScreen("keypad"), { message: "reopened keypad inside the viewport" }).toBe(true);
     await press(`${code}#`);
-    await expect(page.getByTestId("padnote")).toHaveText("code_already_used · replay refused · still 1 actuation");
+    await expect(page.getByTestId("padnote")).toHaveText("That code was already used. The rollback still ran only once.");
     await page.getByRole("button", { name: "Hide keypad" }).click();
     await expect(keypad).toHaveCount(0);
   });
@@ -218,17 +224,17 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   }
   for (const index of [1, 2, 3]) await expect(page.getByTestId(`window-${index}`)).toHaveClass(/clean/);
   await expect(page.getByTestId("hero-number")).toHaveText("0.0");
+  await expect(transcript).toContainText(/Recovery verified\. 0 of \d+ probe checkouts failed across 3 windows/);
   await expect(transcript).toContainText("Say hand off and I'll brief the next responder.", { timeout: 40_000 });
 
   await page.getByRole("button", { name: "“That's all. Hand off to the secondary.”" }).click();
   const callButton = page.getByTestId("call-button");
-  await expect(callButton).toContainText("Call in as Secondary Responder", { timeout: 40_000 });
-  await expect(callButton).toContainText("Second-responder redial · fresh CallSid");
+  await expect(callButton).toContainText("Take the handoff", { timeout: 40_000 });
   await callButton.click();
-  await expect(transcript).toContainText(/Connected · Secondary Responder · CA…\w{4} · fresh CallSid/, { timeout: 30_000 });
-  await expect(transcript).toContainText("handoff_briefed · built from the incident ledger · no repeated triage", { timeout: 120_000 });
+  await expect(transcript).toContainText("The secondary responder joined on a new call.", { timeout: 30_000 });
+  await expect(transcript).toContainText("Briefing delivered from the incident record.", { timeout: 120_000 });
   const handoff = page.getByTestId("handoff");
-  await expect(handoff).toContainText("briefed on a fresh call · no repeated triage", { timeout: 20_000 });
+  await expect(handoff).toContainText("Next responder briefed", { timeout: 20_000 });
   await expect(handoff).toContainText(/Before.*failed.*After.*0\/\d+ failed · 3\/3 windows clean/s);
   await expect(page.getByTestId("hero-p99-label")).toHaveText("Worst window p99");
   await expect(handoff, "the hero and the handoff quote the same worst p99").toContainText(`worst p99 ${await page.locator(".stats div", { has: page.getByTestId("hero-p99-label") }).locator("dd").innerText()}`);
@@ -239,12 +245,15 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(transcript).toContainText("Only the primary on-call can approve a rollback.", { timeout: 30_000 });
   await page.getByRole("button", { name: "Hang up" }).click();
   await expect(page.getByTestId("restage")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId("pickup-closed")).toContainText("Resolved and handed off");
+  await expect(page.locator("body")).not.toContainText(/Answer the page|Needs your keypad code/);
+  await expect(page.getByTestId("runbook")).toContainText("Rolled back to v2.14.1-good");
   await expect(release).toHaveText("v2.14.1-good");
 
-  await page.getByRole("link", { name: "Receipts" }).click();
-  await expect(page).toHaveURL(/\/results$/);
+  await pages(page).getByRole("link", { name: "Receipts" }).click();
+  await expect(page).toHaveURL(`/results?incident=${incidentId}`);
   const results = page.getByTestId("results");
-  await expect(page.getByTestId("receipt-source")).toContainText(`${incidentId} · checkout-service · stage handed off`);
+  await expect(page.getByTestId("receipt-source")).toContainText(`${incidentId} · checkout-service · handed off ·`);
   await expect(page.getByTestId("receipt-source")).toContainText("Local Sandbox Bridge · Simulated Voice Transport");
   await expect(results.locator(".ba .b")).toContainText(/[1-9]\d*\/\d+ failed/);
   await expect(results.locator(".ba .a")).toContainText(/0\/\d+ failed.*3\/3 windows clean/s);
@@ -263,8 +272,9 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(results).toContainText("out-of-band keypad digits");
   await shot("4-receipts", { fullPage: true });
 
-  const recorded = page.getByRole("tab", { name: "Recorded verification run" });
-  if (await recorded.isEnabled()) {
+  const recorded = recordedTab(page);
+  await expect(recorded).toBeEnabled();
+  await test.step("the stored receipt only counts its own refusals", async () => {
     await recorded.click();
     await expect(page.getByTestId("receipt-source")).toContainText("not the incident on the bridge now.");
     const published = ((await (await request.get("/api/receipts")).json()) as { recorded: { receipt: { refusals: { channel: string; reason: string }[] } } }).recorded.receipt;
@@ -280,9 +290,8 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
       else await expect(row).toHaveCount(0);
     }
     await shot("4b-receipts-recorded", { fullPage: true });
-  }
+  });
 
-  expect(await page.locator("body").innerText()).not.toMatch(/2FA|two-factor|hardware/i);
   expect(problems).toEqual([]);
   await page.goto("/results");
   await expect(page.getByTestId("results")).toContainText("Checkout before and after the keypad-confirmed rollback");

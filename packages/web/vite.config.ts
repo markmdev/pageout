@@ -8,5 +8,5 @@ export default defineConfig({
   server: { host: "127.0.0.1", port: 4110, strictPort: true, proxy: { "/api": bridge } },
   preview: { host: "127.0.0.1", port: 4111, strictPort: true },
   build: { outDir: "dist", emptyOutDir: true, sourcemap: false },
-  test: { include: ["src/**/*.test.ts"], environment: "node", env: { TZ: "UTC" } },
+  test: { include: ["src/**/*.test.ts", "test/**/*.test.ts"], environment: "node", env: { TZ: "UTC" } },
 });

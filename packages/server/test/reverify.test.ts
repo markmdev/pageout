@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startStack, codeFrom, freshDatabase, freshIncident, incidentState, placeCall, viewerEvents, type Stack } from "./harness.ts";
+import { startStack, codeFrom, freshDatabase, freshIncident, incidentState, placeCall, viewerEvents, whileDown, type Stack } from "./harness.ts";
 import { GOOD_RELEASE } from "../src/checkout/releases.ts";
+import { createBridge } from "../src/bridge/app.ts";
 import type { Standing } from "../src/bridge/standing.ts";
 
 let stack: Stack;
@@ -36,7 +37,7 @@ await test("a failed verification is not a dead end: saying verify probes again 
   primary.prompt("verify again");
   await primary.waitForText("Say hand off and I'll brief the next responder.", 30_000, mark);
   await stack.bridge.relay.bySid(dial.callSid)!.idle();
-  assert.match(primary.texts(mark), /Probing again: three 2-second windows of real checkouts\. Nothing else changes\./);
+  assert.match(primary.texts(mark), /Probing again\. The independent probe will measure three 2-second windows of real checkouts\. Nothing else changes\./);
   const resolved = await incidentState(stack);
   assert.deepEqual([resolved.stage, resolved.actuations, resolved.release], ["resolved", 1, GOOD_RELEASE]);
   const kinds = (await stack.bridge.ledger.timeline("INC-409")).map((t) => t.kind);
@@ -80,6 +81,35 @@ await test("a retried probe that is cut off mid-run: the verdict is that it did 
   assert.deepEqual(await incidentState(stack, id), { stage: "verify_failed", proposals: ["consumed"], actuations: 1, release: GOOD_RELEASE });
   await primary.hangUp();
   await viewer.close();
+});
+
+await test("startup interrupts an abandoned retry once, leaves a live retry alone and never reapplies the rollback", async () => {
+  const { ledger } = stack.bridge;
+  const id = await freshIncident(stack);
+  const first = await placeCall(stack, "primary-oncall", "tell me what to check first.");
+  const code = codeFrom(await first.ask("roll back", "Saying it won't count."));
+  await whileDown(stack.probeServer, () => first.key(code + "#", "Say verify and I'll probe again."));
+  await first.hangUp();
+  await ledger.transition(id, "verifying");
+  await ledger.record(id, "verify_restarted", "primary-oncall", "Started another measurement.");
+  await stack.stop();
+  stack = await startStack({ trafficRps: 0, tokenDelayMs: 1, probeWindowMs: 1200, probeRps: 100 });
+  const read = await stack.bridge.receipts(undefined, id);
+  assert.deepEqual([read.live?.incident.stage, read.standing?.verification?.outcome, read.standing?.canReverify, read.live?.verify], ["verify_failed", "interrupted", true, null]);
+  assert.equal((await stack.bridge.ledger.timeline(id)).at(-1)?.kind, "verify_failed");
+  const primary = await placeCall(stack, "primary-oncall", /independent probe did not finish/);
+  const from = primary.line.received.length;
+  primary.line.prompt("verify again");
+  await primary.line.waitForText("Window 1:", 15_000, from);
+  const other = await createBridge(stack.config);
+  try {
+    assert.equal((await other.ledger.incident(id))?.stage, "verifying");
+  } finally {
+    await other.stop();
+  }
+  await primary.line.waitForText("Recovered.", 15_000, from);
+  await primary.hangUp();
+  assert.deepEqual(await incidentState(stack, id), { stage: "resolved", proposals: ["consumed"], actuations: 1, release: GOOD_RELEASE });
 });
 
 await stack.stop();

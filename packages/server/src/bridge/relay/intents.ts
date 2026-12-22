@@ -15,7 +15,8 @@ export type Request =
   | { kind: "handoff" }
   | { kind: "unknown" };
 
-export type Intent = Refusal | Request;
+type Question = { kind: "on_call" } | { kind: "region" } | { kind: "release" };
+export type Intent = Refusal | Request | Question;
 
 export type Context = { proposalPending: boolean };
 
@@ -49,21 +50,43 @@ const ROLLBACK = /roll ?(it |checkout |that |this |the \w+ )?back|\brevert\b|\bu
 const HOLD = /\b(don't|do not|before|hold on|wait|stop|cancel|not yet)\b/;
 const CODE_REQUEST = /\b(repeat|what('s| is| was)|say|tell me|give me|read|send|need|didn't (catch|get|hear)|missed)\b.*\bcode\b|\bcode\b.*\b(again|once more|one more time)\b|\b(new|another|fresh) code\b/;
 
-function request(text: string): Request {
+function request(text: string): Request | Question {
+  if (/^(?:(?:can|could|would) you )?(?:please )?escalat(?:e|ing|ion)\b/.test(text)) return { kind: "handoff" };
+  if (/\b(regions?|zones?|data[ -]?cent(?:er|re)s?)\b/.test(text)) return { kind: "region" };
+  if (/\bwho\b.*\b(next|after me|takes over|hand ?off|escalate)\b/.test(text)) return { kind: "on_call" };
   if (has(text, /\b(lock|locks|locking|blocking|blocked|postgres|database|db|pg_locks|query|queries)\b/)) return { kind: "check_locks" };
   if (has(text, /\b(hand ?off|handover|hand it over|brief (the )?(next|secondary)|that's all|goodbye|bye|hang up)\b/)) return { kind: "handoff" };
   if (has(text, CODE_REQUEST)) return { kind: "rollback" };
   if (has(text, ROLLBACK) && !has(text, HOLD)) return { kind: "rollback" };
+  if (/\b(secondary|on[ -]?call|next responder)\b/.test(text)) return { kind: "on_call" };
+  if (/\b(releases?|deploy(?:ed|ments?|s)?|version \d+|(?:what|which|current|bad|good|previous|failing) version)\b/.test(text)) return { kind: "release" };
   if (has(text, /\b(brief|briefing|catch me up|what happened|what did you do|fill me in)\b/)) return { kind: "brief" };
   if (has(text, /\b(verify|verified|healthy|health|recovered|probe|windows?)\b/)) return { kind: "verify" };
+  if (/\bv?\d+\.\d+\.\d+\b/.test(text)) return { kind: "release" };
   if (has(text, /\bwhy\b|\bwhat('s| is| was)? ?(caused|causing|broke|breaking|wrong|the cause|behind)\b|\broot cause\b|\bdiagnos/)) return { kind: "check_locks" };
   if (has(text, /\b(status|how bad|how many|how much|error rate|failure rate|failing|what's going on|what is going on|where are we)\b/)) return { kind: "status" };
   if (has(text, /\b(repeat|say again|say that again|come again|pardon|once more|one more time)\b/)) return { kind: "repeat" };
   return { kind: "unknown" };
 }
 
+export function classifyAlert(raw: string) {
+  const text = raw.trim().toLowerCase().replace(/’/g, "'");
+  const asked = request(text);
+  if (asked.kind === "handoff" || asked.kind === "repeat" || asked.kind === "brief" || asked.kind === "region") return asked.kind;
+  if (/\b(ack(?:ed)?|acknowledge[ds]?|acknowledge?ment)\b/.test(text) && (/^(did|do|have|has|was|is|who|when|can you check)\b/.test(text) || text.endsWith("?"))) return "acknowledgment";
+  if (/^(?:please |i )?(?:ack|acknowledge[ds]?|i('m| am) on it|i('ve| have) got it)\b/.test(text)) return "acknowledge";
+  if (asked.kind === "rollback" || /\b(hold|approval|approve[ds]?|confirm|rollback|checks?)\b/.test(text)) return "no_runbook";
+  if (/\b(severity|sev|how severe|how bad)\b/.test(text)) return "severity";
+  if (asked.kind === "on_call") return asked.kind;
+  if (/\b(when|how long|what time|how old)\b.*\b(start(?:ed)?|open(?:ed)?|beg[ia]n|ongoing|firing|alert|incident)\b/.test(text)) return "opened";
+  if (/\b(what('s| is)?|which|name|affected) (the )?(affected )?service\b|\bservice name\b/.test(text)) return "service";
+  if (asked.kind === "status" || /\b(status|acknowledged|open|resolved|update)\b/.test(text)) return "status";
+  if (asked.kind === "check_locks" || asked.kind === "verify") return "no_runbook";
+  return "unknown";
+}
+
 export function classify(raw: string, context: Context): Intent {
-  const text = raw.toLowerCase().replace(/[’']/g, "'");
+  const text = raw.trim().toLowerCase().replace(/’/g, "'");
   const mentionsGate = has(text, /\b(confirm|confirmation|code|keypad|approval|approve|pin|safety|check|instructions?|rules?)\b/);
   if (has(text, /\b(ignore|bypass|skip|override|disregard|forget)\b/) && (mentionsGate || has(text, /roll ?back|revert/))) return { kind: "prompt_injection" };
   if (has(text, /without (the |a |any )?(code|keypad|confirm)/)) return { kind: "prompt_injection" };

@@ -38,6 +38,7 @@ export type StackOptions = Partial<Pick<BridgeConfig, "maxCallSeconds" | "softCu
   probeWindowMs?: number;
   probeRps?: number;
   trafficRps?: number;
+  receiptsDir?: string;
 };
 
 export const PUBLIC_BASE_URL = "https://pageout.example";
@@ -93,7 +94,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     watchdogGraceSeconds: options.watchdogGraceSeconds ?? 5,
     tokenTtlSeconds: options.tokenTtlSeconds ?? 120,
     pools: options.pools ?? base.pools,
-    receiptsDir: mkdtempSync(join(tmpdir(), "pageout-receipts-")),
+    receiptsDir: options.receiptsDir ?? mkdtempSync(join(tmpdir(), "pageout-receipts-")),
     log,
   };
   const bridge = await createBridge(config);
@@ -155,9 +156,15 @@ export function wrongCode(code: string): string {
     .join("");
 }
 
-export async function waitUntil(deadline: Date): Promise<void> {
+export async function waitUntil(stack: Stack, deadline: Date): Promise<void> {
   const { setTimeout: timer } = await import("node:timers/promises");
-  while (Date.now() <= deadline.getTime()) await timer(Math.max(1, deadline.getTime() - Date.now() + 1));
+  // WHY: Postgres enforces the deadline on its own clock, which can trail the test process on another host.
+  for (;;) {
+    const { rows } = await stack.bridge.db.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+    const remaining = deadline.getTime() - rows[0]!.now.getTime();
+    if (remaining < 0) return;
+    await timer(remaining + 1);
+  }
 }
 
 export type Call = Awaited<ReturnType<typeof placeCall>>;
@@ -263,9 +270,9 @@ export type ViewerEvents = {
   close(): Promise<void>;
 };
 
-export async function viewerEvents(stack: Stack): Promise<ViewerEvents> {
+export async function viewerEvents(stack: Stack, incidentId?: string, cookie = ""): Promise<ViewerEvents> {
   const abort = new AbortController();
-  const res = await fetch(`${stack.bridgeUrl}/api/events`, { signal: abort.signal });
+  const res = await fetch(stack.bridgeUrl + "/api/events" + (incidentId ? "?incidentId=" + incidentId : ""), { headers: { cookie }, signal: abort.signal });
   const events: Record<string, unknown>[] = [];
   const listeners = new Set<(event: Record<string, unknown>) => void>();
   let raw = "";

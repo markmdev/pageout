@@ -1,9 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { Config, Receipts, TrafficSample } from "../src/api.ts";
+import type { Config, IncidentSummary, Receipts, Snapshot, TrafficSample } from "../src/api.ts";
+import { frontIncident } from "../src/queue.ts";
 import { lowContrastText } from "./contrast.ts";
-import { freshIncident, SHOTS } from "./incident.ts";
+import { freshIncident, openCheckout, openLiveReceipts, recordedTab, SHOTS } from "./incident.ts";
 
 const REPO = "https://github.com/markmdev/pageout";
 const DIAL_IN = "+14155550142";
@@ -16,12 +17,16 @@ test.beforeEach(async ({ request }) => {
 });
 
 async function open(page: Page, path = "/"): Promise<void> {
+  if (path === "/") {
+    await openCheckout(page);
+    return;
+  }
   await page.goto(path, { waitUntil: "domcontentloaded" });
-  await expect(page.getByTestId(path === "/" ? "call-button" : "results")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("results")).toBeVisible({ timeout: 30_000 });
 }
 
 async function onTwilio(page: Page, phoneNumber: string | null): Promise<void> {
-  await page.route("**/api/config", async (route) => {
+  await page.route("**/api/config*", async (route) => {
     const response = await route.fetch();
     await route.fulfill({ response, json: { ...((await response.json()) as Config), transport: "twilio", phoneNumber } satisfies Config });
   });
@@ -46,38 +51,25 @@ async function shot(page: Page, project: string, name: string): Promise<void> {
   await page.screenshot({ path: join(dir, `${name}.png`), animations: "disabled" });
 }
 
-test("the first screen says why approval is keypad-only, right above the call button, without scrolling", async ({ page }, testInfo) => {
+test("the incident opens with a reachable pickup and a runbook before any proposal", async ({ page }, testInfo) => {
   await open(page);
-  const boundary = page.getByTestId("approval-boundary");
-  await expect(boundary).toContainText("Spoken words can be faked or carry a prompt injection, so they approve nothing.");
-  await expect(boundary).toContainText("Only single-use DTMF keypad digits on the bound simulated Conversation Relay call can trigger the one allowlisted sandbox rollback.");
-  const call = page.getByTestId("call-button");
-  await aboveTheFold(boundary, "the approval boundary");
-  await aboveTheFold(call, "the call button");
-  const gap = (await box(call)).top - (await box(boundary)).bottom;
-  expect(gap, "the boundary sits directly above the call button").toBeGreaterThanOrEqual(0);
-  expect(gap).toBeLessThanOrEqual(16);
-  await page.waitForTimeout(1200);
+  await expect(page.getByTestId("runbook")).toContainText("v2.14.1-good");
+  await expect(page.getByTestId("proposal-card")).toHaveCount(0);
+  await expect(page.getByTestId("call-button")).toBeEnabled();
+  await aboveTheFold(page.getByTestId("call-button"), "the call button");
   await shot(page, testInfo.project.name, "7a-first-look");
 });
 
 test("with a Twilio number configured, the +1 dial-in number sits under the call button on the first screen", async ({ page }, testInfo) => {
   await onTwilio(page, DIAL_IN);
   await open(page);
-  await expect(page.getByTestId("transport-badge")).toHaveText("Voice by Twilio Conversation Relay");
-  await expect(page.getByTestId("approval-boundary")).toContainText("on the bound Twilio Conversation Relay call");
   const dial = page.getByTestId("dial-in");
   await expect(dial).toHaveAttribute("href", `tel:${DIAL_IN}`);
   await expect(dial).toContainText("or dial from any phone");
   await expect(dial.locator("b")).toHaveText("+1-415-555-0142");
-  await expect(page.getByTestId("pickup-note")).not.toContainText("no phone number");
   await expect(page.getByTestId("pstn-button")).toHaveCount(0);
   await aboveTheFold(dial, "the dial-in number");
-  const gap = (await box(dial)).top - (await box(page.getByTestId("call-button"))).bottom;
-  expect(gap, "the number sits directly under the call button").toBeGreaterThanOrEqual(0);
-  expect(gap).toBeLessThanOrEqual(16);
   expect((await dial.locator("b").evaluate((number) => number.getClientRects().length)), "the number stays on one line").toBe(1);
-  await page.waitForTimeout(1200);
   await shot(page, testInfo.project.name, "7b-twilio-number");
 });
 
@@ -86,11 +78,7 @@ test("on Twilio without a number the page offers the browser call only and says 
   await open(page);
   await expect(page.getByTestId("dial-in")).toHaveCount(0);
   await expect(page.getByTestId("pstn-button")).toHaveCount(0);
-  const note = page.getByTestId("pickup-note");
-  await expect(note).toContainText("the Twilio Voice JS SDK places a real call and Twilio Conversation Relay carries it to the bridge. This deployment has no phone number.");
-  await expect(page.locator("body")).not.toContainText(/\+1[-\s(]/);
-  await aboveTheFold(note, "how the call gets in");
-  await page.waitForTimeout(1200);
+  await expect(page.getByTestId("call-button")).toHaveAccessibleName(/Voice call in this browser/);
   await shot(page, testInfo.project.name, "7f-twilio-browser-only");
 });
 
@@ -106,15 +94,16 @@ test("a call that cannot reach the bridge says so in plain English, never the br
   await shot(page, testInfo.project.name, "7c-call-unreachable");
 });
 
-test("the alert carries its date, the headline number is named as the baseline, and the chart's live rate is the rate of the samples it just received", async ({ page, request }) => {
-  const samples: TrafficSample[] = [];
+test("the alert carries its date, the headline matches the measured baseline, and the chart's live rate is the rate of the samples it just received", async ({ page, request }) => {
+  const delivered = new Map<number, TrafficSample>();
   await page.route("**/api/traffic*", async (route) => {
     const response = await route.fetch();
     const body = (await response.json()) as { samples: TrafficSample[] };
-    samples.push(...body.samples);
+    for (const sample of body.samples) delivered.set(sample.seq, sample);
     await route.fulfill({ response, json: body });
   });
   const rateOfNewestSamples = (): string | null => {
+    const samples = [...delivered.values()];
     const newest = Math.max(...samples.map((sample) => sample.sentAt));
     const at = Math.floor(newest / RATE_STEP_MS) * RATE_STEP_MS;
     const window = samples.filter((sample) => sample.sentAt > at - RATE_WINDOW_MS && sample.sentAt <= at);
@@ -122,23 +111,27 @@ test("the alert carries its date, the headline number is named as the baseline, 
   };
 
   await open(page);
-  await expect(page.getByTestId("hero-kicker")).toHaveText("No-action baseline · independent probe", { timeout: 90_000 });
+  await expect.poll(async () => {
+    const snapshot = await (await request.get("/api/incident")).json() as Snapshot;
+    const window = snapshot.receipts.find((r) => r.kind === "baseline")?.receipt.windows[0];
+    return window && (await page.getByTestId("hero-failed").textContent()) === `${window.errors}/${window.requests}`;
+  }, { timeout: 60_000 }).toBe(true);
   const { incident } = (await (await request.get("/api/incident")).json()) as { incident: { openedAt: string } };
   const opened = await page.evaluate((iso) => {
     const at = new Date(iso);
     const two = (n: number) => String(n).padStart(2, "0");
     return { day: at.getDate(), year: at.getFullYear(), time: `${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}` };
   }, incident.openedAt);
-  await expect(page.locator(".hero .sub")).toHaveText(new RegExp(`^Since v2\\.14\\.2-bad went out\\. Alert ingested ${opened.day} [A-Z][a-z]{2,3} ${opened.year}, ${opened.time} by signed webhook\\.$`));
-  await expect(page.locator(".fig small")).toHaveText("of checkouts failed in the no-action baseline");
-
+  await expect(page.locator(".hero .sub")).toContainText(new RegExp(`${opened.day} [A-Z][a-z]{2,3} ${opened.year}, ${opened.time}`));
   await expect(page.getByTestId("live-rate")).toHaveText(/^\d{1,3}\.\d%$/, { timeout: 20_000 });
   await expect.poll(async () => (await page.getByTestId("live-rate").innerText()) === rateOfNewestSamples(), { message: "the rate shown is the failed share of the samples from the last 3 s", timeout: 20_000 }).toBe(true);
+  // WHY: a traffic answer still being fetched fails once the test disposes its response.
+  await page.unrouteAll({ behavior: "wait" });
   await expect(page.getByTestId("live-rate-note")).toHaveText("live · last 3 s");
   await expect(page.getByRole("img", { name: /^Checkout error rate \d{1,3}\.\d% over the last 3 seconds$/ })).toBeVisible();
 
   const scale = page.locator(".plot .scale text");
-  await expect(scale).toHaveText(["100", "50", "0%"]);
+  await expect(scale).toHaveText(["100", "0%"]);
   const plot = await box(page.locator(".plot"));
   for (const label of await scale.all()) {
     const at = await box(label);
@@ -207,10 +200,11 @@ test("every piece of text on the idle bridge, in the Inspector and on both Recei
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.waitForTimeout(600);
   expect(await lowContrastText(page), "Inspector").toEqual([]);
-  await open(page, "/results");
+  await page.keyboard.press("Escape");
+  await openLiveReceipts(page);
   await expect(page.getByTestId("receipt-source")).toContainText("checkout-service");
   expect(await lowContrastText(page), "Receipts, this incident").toEqual([]);
-  await page.getByRole("tab", { name: "Recorded verification run" }).click();
+  await recordedTab(page).click();
   await expect(page.getByTestId("receipt-source")).toContainText("Recorded run");
   expect(await lowContrastText(page), "Receipts, recorded run").toEqual([]);
 });
@@ -220,12 +214,11 @@ test("the recorded run names its own incident and never passes for the live one,
   const run = recorded!.receipt;
   const simulated = run.transport === "local";
   await open(page, "/results");
-  await page.getByRole("tab", { name: "Recorded verification run" }).click();
+  await expect(recordedTab(page)).toHaveAttribute("aria-selected", "true");
   const source = page.getByTestId("receipt-source");
   await expect(source).toContainText(`Recorded run · ${run.incident.id} · ${run.incident.service} · ended`);
   await expect(source).toContainText(`${simulated ? "A past simulated run" : "A past Twilio call"}, not the incident on the bridge now.`);
   await expect(source).toContainText(recorded!.scope);
-  await expect(page.locator(".top .inc"), "the header says its incident is the live one").toContainText("On the bridge now");
 
   const change = page.getByTestId("allowed-change");
   await change.evaluate((section) => section.scrollIntoView({ block: "start" }));
@@ -257,4 +250,19 @@ test("the recorded run names its own incident and never passes for the live one,
     await expect(voice).toContainText("all bridge turns");
     await expect(voice, "bridge turn timings are never credited to the configured model").not.toContainText(run.planner.model);
   } else await expect(voice).toContainText("rules router, no language model");
+});
+
+test("Receipts for a finished incident still names the incident that is open, and opens it", async ({ page, request }, testInfo) => {
+  const { recorded } = (await (await request.get("/api/receipts")).json()) as Receipts;
+  const incident = frontIncident((await (await request.get("/api/incidents")).json()) as IncidentSummary[])!;
+  await open(page, `/results?incident=${recorded!.receipt.incident.id}`);
+  const ledger = page.getByTestId("ledger-tab");
+  await expect(ledger).toHaveText(`${incident.id} · live`);
+  await expect(recordedTab(page)).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("body")).not.toContainText("No open incident");
+  await shot(page, testInfo.project.name, "7g-receipts-open-incident");
+  await ledger.click();
+  await expect(page).toHaveURL(`/results?incident=${incident.id}`);
+  await expect(ledger).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("receipt-source")).toContainText(incident.id);
 });

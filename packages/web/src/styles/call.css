@@ -1,0 +1,106 @@
+.call{flex:1 1 0;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;animation:rise .22s var(--out)}
+.call.mine{grid-template-columns:minmax(0,1fr) 304px}
+.log{min-height:0;overflow:auto;padding:10px 0;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--face) 88%,transparent);scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+.log.scrolled{-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 34px);mask-image:linear-gradient(to bottom,transparent 0,#000 34px)}
+.ln{display:grid;grid-template-columns:66px minmax(0,1fr);gap:10px;padding:5px 16px}
+.ln .who{font:600 12.5px/1.6 var(--sans);color:var(--mut)}
+.ln.by-caller .who{color:var(--caller)}
+.ln .tx{overflow-wrap:anywhere;font-size:14px;line-height:1.42;max-width:78ch}
+.ln.by-caller .tx{font-weight:500;color:var(--caller)}
+.ln.cut .tx::after{content:"cut off";display:inline-block;margin-left:7px;padding:2px 6px;font:600 11px/1.1 var(--sans);color:var(--on-ink);background:var(--amber);border-radius:3px;vertical-align:1px}
+.ln.sys{display:block;padding:2px 16px 2px 92px;font:400 12.5px/1.45 var(--sans);color:var(--dim)}
+.ln.sys .tx{font:inherit}
+.ln.sys.cut{color:var(--amber)}
+.ln.sys.ok{color:var(--ok)}
+.ln.sys.refused{color:var(--fault)}
+.ln.sys.cut .tx::after{content:none}
+
+.sim{align-self:start;min-height:0;display:flex;flex-direction:column;gap:10px;padding:12px 14px 14px;border:1px solid color-mix(in srgb,var(--caller) 34%,var(--line));border-radius:10px;background:color-mix(in srgb,var(--face) 88%,transparent)}
+.simhead{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:32px;font:600 13.5px/1.2 var(--sans);color:var(--caller)}
+.simrow{display:flex;flex-wrap:wrap;gap:6px}
+.chip{padding:8px 11px;border-radius:7px;background:color-mix(in srgb,var(--caller) 12%,transparent);color:var(--caller);font:500 13px/1.2 var(--sans);transition:transform .16s var(--out),background .15s}
+.chip:active{transform:scale(.97)}
+.chip.barge{background:var(--caller);color:#0b1420;font-weight:600}
+.chip.try{background:none;box-shadow:inset 0 0 0 1px var(--line2);color:var(--mut)}
+.chip.end{flex:none;background:none;box-shadow:inset 0 0 0 1px #ff563266;color:var(--fault)}
+.simsay{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.simsay input{min-width:0;height:36px;padding:0 10px;border:1px solid var(--line2);border-radius:7px;background:var(--well);color:var(--caller);font:500 13.5px/1 var(--sans)}
+.simsay input::placeholder{color:var(--dim);font-weight:400}
+.simsay button{height:36px;padding:0 14px;border-radius:7px;box-shadow:inset 0 0 0 1px var(--line2);font:600 13px/1 var(--sans);color:var(--mut);transition:transform .16s var(--out),color .15s,box-shadow .15s}
+.simsay button:active{transform:scale(.97)}
+
+.padwrap{flex:none;padding:13px 14px 12px;border:1px solid var(--line);border-radius:12px;background:color-mix(in srgb,var(--face) 92%,transparent);animation:rise .24s var(--out)}
+.app[data-proposal="pending"] .padwrap{border-color:#f5a62366}
+.padhead{display:flex;align-items:baseline;gap:10px;font:600 13.5px/1.2 var(--sans)}
+.padhead>span:first-child{margin-right:auto}
+.padhead .ttl{display:none}
+.app[data-proposal="pending"] .padhead span{color:var(--amber)}
+.app[data-proposal="accepted"] .padhead span{color:var(--ok)}
+.entry{display:flex;justify-content:center;gap:8px;margin:10px 0 12px}
+.entry span{width:34px;height:36px;display:grid;place-items:center;font:500 20px/1 var(--mono);border-bottom:2px solid var(--line2);transition:border-color .15s}
+.entry span b{font-weight:500;animation:pop .28s var(--spring)}
+@keyframes pop{from{opacity:0;transform:translateY(6px) scale(.7)}}
+.entry.pend span{border-color:#f5a62359}
+.entry span.f{border-color:var(--caller);color:var(--caller)}
+.entry .hash{border:0;color:var(--dim)}
+.entry.acc span,.entry.acc .hash{border-color:var(--ok);color:var(--ok)}
+.entry.err{animation:shake .3s var(--out)}
+.entry.over{gap:5px}
+.entry.over span{width:26px;font-size:17px}
+.entry.over span.f{border-color:var(--fault);color:var(--fault)}
+@keyframes shake{25%{transform:translateX(-5px)}60%{transform:translateX(4px)}}
+.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;padding-bottom:4px}
+.key{position:relative;display:grid;place-items:center;align-content:center;gap:4px;height:52px;border-radius:12px;background:linear-gradient(180deg,#2f2923,#221d19);box-shadow:inset 0 1px 0 #ffffff1f,inset 0 -1px 0 #0006,0 3px 0 #0a0908,0 7px 10px -2px #000a;text-align:center;transition:transform .26s var(--spring),box-shadow .26s var(--spring),background .2s;-webkit-tap-highlight-color:transparent;user-select:none}
+.key b{font:500 18px/1 var(--mono);font-stretch:85%}
+.key i{font:600 11px/1 var(--cond);letter-spacing:.14em;font-style:normal;color:var(--mut);min-height:11px}
+.key:active,.key.hit{transform:translateY(3px);box-shadow:inset 0 1px 0 #ffffff12,inset 0 -1px 0 #0006,0 0 0 #0a0908,0 1px 2px #000a;transition-duration:50ms}
+.key::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:0 0 0 1.5px var(--caller);opacity:0;pointer-events:none}
+.key.hit::after{animation:keyring .45s var(--out)}
+@keyframes keyring{from{opacity:.85}to{opacity:0;transform:scale(1.14)}}
+.app[data-proposal="pending"] .key b{color:var(--amber)}
+.app[data-proposal="pending"] .key[data-k="#"]{background:linear-gradient(180deg,#f9b540,#e89a14);box-shadow:inset 0 1px 0 #ffffff66,inset 0 -1px 0 #0003,0 3px 0 #7a4f06,0 7px 12px -2px #000a}
+.app[data-proposal="pending"] .key[data-k="#"]:active,.app[data-proposal="pending"] .key[data-k="#"].hit{box-shadow:inset 0 1px 0 #ffffff40,inset 0 -1px 0 #0003,0 0 0 #7a4f06,0 1px 2px #000a}
+.app[data-proposal="pending"] .key[data-k="#"] b{color:var(--on-ink)}
+.padnote{margin-top:10px;font-size:12px;line-height:1.4;color:var(--mut);text-wrap:pretty}
+@media(min-width:761px){.padnote:empty{display:none}}
+.padnote.err{color:var(--fault)}
+.padopen{flex:none;align-self:flex-start;display:flex;align-items:center;gap:8px;padding:8px 4px;font-size:12.5px;color:var(--mut);transition:color .15s,transform .16s var(--out)}
+.padopen:active{transform:scale(.97)}
+.handset .disp span{font:500 13px/1.3 var(--sans)}
+.padopen svg{width:14px;height:14px;fill:currentColor}
+
+@media(hover:hover){
+.chip:hover{background:color-mix(in srgb,var(--caller) 20%,transparent)}
+.chip.barge:hover{background:color-mix(in srgb,var(--caller) 88%,#fff)}
+.chip.try:hover{background:none;box-shadow:inset 0 0 0 1px var(--mut);color:var(--ink)}
+.chip.end:hover{background:#ff563214}
+.simsay button:hover{color:var(--ink);box-shadow:inset 0 0 0 1px var(--mut)}
+.padopen:hover{color:var(--ink)}
+}
+.call:not(.mine){min-height:0}
+@media(min-width:1100px){.log{contain:size}}
+@media(max-width:1099px) and (min-width:761px){.call{flex:none}.call.mine{grid-template-columns:minmax(0,1fr)}.log{max-height:320px}}
+@media(max-width:760px){
+.call,.padwrap,.padopen{margin:0 14px}
+.chip,.padopen{display:flex;align-items:center;min-height:44px}
+.simsay input,.simsay button{height:44px}
+.sim,.padopen{scroll-margin-bottom:calc(12px + var(--dock,0px))}
+.padwrap{order:70}
+.padopen{order:110}
+.call{order:100;flex:none;scroll-margin-bottom:calc(12px + var(--dock,0px))}
+.call.mine{grid-template-columns:minmax(0,1fr)}
+.app[data-proposal="pending"] .padwrap{order:14}
+.log{max-height:330px}
+.ln{grid-template-columns:58px minmax(0,1fr);padding:5px 12px}
+.ln.sys{padding-left:12px}
+.key{height:56px}
+.padwrap.mine{position:fixed;z-index:20;left:0;right:0;bottom:0;margin:0;padding:10px 14px calc(8px + env(safe-area-inset-bottom));border-width:1px 0 0;border-radius:18px 18px 0 0;background:var(--face);box-shadow:0 -22px 44px -18px #000}
+.padwrap.mine .padhead{align-items:center;min-height:44px}
+.padwrap.mine .padhead .ttl{display:grid;width:34px;height:34px}
+.padwrap.mine .entry{margin:2px 0 8px}
+.padwrap.mine .entry span{height:30px}
+.padwrap.mine .pad{gap:7px;padding-bottom:0}
+.padwrap.mine .key{height:44px}
+.padwrap.mine .padnote{min-height:17px;margin-top:8px}
+}
+@media(prefers-reduced-motion:reduce){.call,.padwrap,.entry.err,.entry span b,.key.hit::after{animation:none}.chip,.simsay button,.padopen{transition:none}}

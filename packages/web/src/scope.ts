@@ -28,6 +28,17 @@ export function rollingErrorRate(samples: TrafficSample[], from: number, stepMs:
   return runs;
 }
 
+// WHY: polls overlap, so one sample can arrive in two answers.
+export function appendSamples(kept: TrafficSample[], arrived: TrafficSample[], limit: number): void {
+  let newest = kept.at(-1)?.seq ?? 0;
+  for (const sample of arrived) {
+    if (sample.seq <= newest) continue;
+    kept.push(sample);
+    newest = sample.seq;
+  }
+  if (kept.length > limit) kept.splice(0, kept.length - limit);
+}
+
 export type LiveReading = { rate: string; note: string; label: string };
 
 export function liveReading(head: RatePoint | undefined, now: number, windowMs: number): LiveReading {
@@ -66,18 +77,78 @@ export function areaPath(points: Point[], baseline: number): string {
   return `${smoothPath(points)}L${n(end.x)} ${n(baseline)}L${n(first.x)} ${n(baseline)}Z`;
 }
 
-export function layoutCaptions(items: Caption[], rightEdge: number, charWidth: number): Caption[] {
+export type PlacedCaption = Caption & { fits: boolean };
+
+export function layoutCaptions(items: Caption[], rightEdge: number, charWidth: number, leftEdge = -Infinity): PlacedCaption[] {
   let taken = -Infinity;
   return items.map(({ x, text }) => {
     const width = text.length * charWidth;
     const after = Math.max(x + 6, taken + 12);
-    if (after + width > rightEdge - 8 && x - 6 - width > taken + 12) {
-      taken = x - 6;
-      return { x: x - 6 - width, text };
-    }
-    taken = after + width;
-    return { x: after, text };
+    const flipped = after + width > rightEdge - 8 && x - 6 - width > taken + 12;
+    const at = flipped ? x - 6 - width : after;
+    taken = flipped ? x - 6 : after + width;
+    return { x: at, text, fits: x >= leftEdge && at >= leftEdge && at + width <= rightEdge - 4 };
   });
+}
+
+export type LaneCopy = { bridge: string; caller: string };
+
+export const laneCopy = (simulated: boolean): LaneCopy =>
+  simulated ? { bridge: "text replies", caller: "text & keypad" } : { bridge: "spoken replies", caller: "voice and keypad" };
+
+export type Levels = { input: number; output: number };
+export type LevelSample = Levels & { at: number };
+export type Span = { from: number; to: number };
+
+const LEVEL_STEP_MS = 40;
+const NOISE_MARGIN = 0.05;
+const QUIETEST_RANGE = 0.15;
+
+export function recordLevel(samples: LevelSample[], at: number, levels: Levels, limit: number): void {
+  const slot = Math.floor(at / LEVEL_STEP_MS) * LEVEL_STEP_MS;
+  const last = samples.at(-1);
+  if (last && last.at >= slot) {
+    last.input = Math.max(last.input, levels.input);
+    last.output = Math.max(last.output, levels.output);
+    return;
+  }
+  samples.push({ at: slot, input: levels.input, output: levels.output });
+  if (samples.length > limit) samples.splice(0, samples.length - limit);
+}
+
+export function heardSpans(samples: { at: number }[], gapMs: number): Span[] {
+  const spans: Span[] = [];
+  for (const { at } of samples) {
+    const open = spans.at(-1);
+    if (open && at - open.to <= gapMs) open.to = at;
+    else spans.push({ from: at, to: at });
+  }
+  return spans;
+}
+
+export function loudness(values: number[]): (value: number) => number {
+  let floor = 1;
+  let peak = 0;
+  for (const value of values) {
+    floor = Math.min(floor, value);
+    peak = Math.max(peak, value);
+  }
+  const quiet = floor + NOISE_MARGIN;
+  const range = Math.max(peak - quiet, QUIETEST_RANGE);
+  return (value) => Math.min(1, Math.max(0, (value - quiet) / range));
+}
+
+export function levelBars(samples: LevelSample[], lane: keyof Levels, stepMs: number): RatePoint[] {
+  const loud = loudness(samples.map((sample) => sample[lane]));
+  const bars: RatePoint[] = [];
+  for (const sample of samples) {
+    const at = Math.floor(sample.at / stepMs) * stepMs;
+    const rate = loud(sample[lane]);
+    const last = bars.at(-1);
+    if (last && last.at === at) last.rate = Math.max(last.rate, rate);
+    else bars.push({ at, rate });
+  }
+  return bars;
 }
 
 export function spreadKeys(positions: number[], gap: number): number[] {

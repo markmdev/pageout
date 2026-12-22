@@ -74,7 +74,8 @@ function latestVerification(state: StandingState, timeline: Entry[], receipts: S
   return { outcome: "interrupted", reason: typeof mark.detail.reason === "string" ? mark.detail.reason : "" };
 }
 
-export function standingOf(stage: Stage, timeline: Entry[], receipts: StoredReceipt[]): Standing {
+export function standingOf(stage: Stage, timeline: Entry[], receipts: StoredReceipt[], runbook = true): Standing {
+  if (!runbook) return { state: "open", canProposeRollback: false, canReverify: false, canRestage: false, verification: null };
   const state = STATE_OF[stage];
   return { state, ...ALLOWED[state], verification: latestVerification(state, timeline, receipts) };
 }

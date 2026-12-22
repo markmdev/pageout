@@ -2,9 +2,9 @@ import type { WindowProgress } from "../probe/load.ts";
 
 export type BusEvent =
   | { type: "ledger"; incidentId: string }
-  | { type: "incident_opened"; incidentId: string; at: number }
-  | { type: "frame"; direction: "in" | "out"; callSid: string; role: string; at: number; frame: unknown }
-  | { type: "relay_note"; callSid: string; at: number; note: string; detail?: Record<string, unknown> }
+  | { type: "incident_opened"; incidentId: string; at: number; runbook: boolean }
+  | { type: "frame"; incidentId: string; direction: "in" | "out"; callSid: string; role: string; at: number; frame: unknown }
+  | { type: "relay_note"; incidentId: string; callSid: string; at: number; note: string; detail?: Record<string, unknown> }
   | { type: "probe_window"; incidentId: string; kind: string; at: number; window: unknown }
   | { type: "probe_progress"; incidentId: string; kind: string; at: number; progress: WindowProgress };
 
@@ -15,10 +15,9 @@ const REPLAY_LIMIT = 20_000;
 
 export class Bus {
   private readonly listeners = new Set<Listener>();
-  private history: BusEvent[] = [];
+  private readonly history: BusEvent[] = [];
 
   emit(event: BusEvent, except?: Listener): void {
-    if (event.type === "incident_opened") this.history = [];
     if (event.type !== "ledger") {
       this.history.push(event);
       if (this.history.length > REPLAY_LIMIT) this.history.shift();
@@ -26,8 +25,8 @@ export class Bus {
     for (const listener of this.listeners) if (listener !== except) listener(event);
   }
 
-  replay(): readonly BusEvent[] {
-    return this.history;
+  replay(incidentId: string): readonly BusEvent[] {
+    return this.history.filter((event) => event.incidentId === incidentId);
   }
 
   subscribe(listener: Listener): () => void {

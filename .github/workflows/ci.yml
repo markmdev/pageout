@@ -31,3 +31,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Check alert intake and browser layout
+        working-directory: packages/web
+        run: npx playwright test alerts.spec.ts physics.spec.ts

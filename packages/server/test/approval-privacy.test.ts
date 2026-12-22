@@ -76,7 +76,7 @@ await session.idle();
 const replay = await viewerEvents(stack);
 const barrier = (event: Record<string, unknown>) => event.note === "keypad_rejected";
 await Promise.all([live.waitFor(barrier), replay.waitFor(barrier)]);
-const events = stack.bridge.bus.replay();
+const events = stack.bridge.bus.replay("INC-409");
 const prompts = events.flatMap((e) => e.type === "frame" && e.direction === "in" && (e.frame as { type: string }).type === "prompt"
   ? [e.frame as { voicePrompt: string; last: boolean }] : []);
 const intents = events.flatMap((e) => e.type === "relay_note" && e.note === "intent" ? [String(e.detail!.text)] : []);
@@ -182,6 +182,20 @@ assert.equal(started.status, 201);
 const { callSid } = await started.json() as { callSid: string };
 const simulator = sandbox.bridge.local!.driver.get(callSid).client;
 await simulator.waitForReplyEnd(0);
+await test("ordinary numbers survive partial prompts, final prompts, intent notes and replay when no code is pending", async () => {
+  for (const text of ["One second, is this the same as the 2 AM outage?", "version 2 point 14 point 1"]) {
+    const from = simulator.received.length;
+    simulator.prompt(text);
+    await simulator.waitForReplyEnd(from);
+    const events = sandbox.bridge.bus.replay("INC-409");
+    const prompts = events.flatMap((e) => e.type === "frame" && e.direction === "in" && (e.frame as { type: string }).type === "prompt"
+      ? [e.frame as { voicePrompt: string; last: boolean }] : []);
+    assert.equal(prompts.at(-1)?.voicePrompt, text);
+    assert.ok(prompts.some((p) => !p.last && p.voicePrompt === text.split(" ").slice(0, -1).join(" ")));
+    assert.ok(events.some((e) => e.type === "relay_note" && e.note === "intent" && e.detail?.text === text));
+    assert.ok(tape(events).lines.some((l) => l.kind === "caller" && l.text === text));
+  }
+});
 const offset = simulator.received.length;
 assert.equal((await post(`/${callSid}/say`, { text: "roll back" })).status, 200);
 await simulator.waitForReplyEnd(offset);
@@ -195,7 +209,7 @@ await Promise.all([owner.waitFor(cleared), observer.waitFor(cleared)]);
 const late = await viewerEvents(sandbox);
 await late.waitFor(cleared);
 
-await test("only the originating simulator hears its proposal, while all caller speech is masked", () => {
+await test("only the originating simulator hears its proposal, while caller speech with a pending code is masked", () => {
   const mine = tape(owner.events);
   assert.ok(mine.lines.some((l) => l.kind === "bridge" && l.text.includes(localCode.split("").join(", "))));
   assert.ok(mine.lines.some((l) => l.kind === "caller" && l.text.includes("•")));
@@ -204,9 +218,10 @@ await test("only the originating simulator hears its proposal, while all caller 
 });
 
 await test("other simulators, replay and bus history see bullets for the proposal, speech and keyed digits", () => {
-  for (const events of [observer.events, late.events, sandbox.bridge.bus.replay()]) {
+  for (const events of [observer.events, late.events, sandbox.bridge.bus.replay("INC-409")]) {
     const feed = tape(events);
     assert.ok(feed.lines.some((l) => l.text.includes("key •, •, •, •, then pound")));
+    assert.ok(feed.lines.some((l) => l.text.includes("version 2 point 14 point 1 good") && l.text.includes("key •, •, •, •")));
     assert.ok(!feed.lines.some((l) => l.text.includes(localCode.split("").join(", ")) || l.text.includes(spokenWords(localCode))));
     assert.ok(feed.marks.filter((m) => m.kind === "dtmf").map((m) => m.label).join("") === "••••*");
   }

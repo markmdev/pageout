@@ -1,0 +1,67 @@
+dialog.sheet{position:fixed;inset:0 0 0 auto;width:min(480px,100vw);height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;border-left:1px solid var(--line2);background:var(--face);color:var(--ink);overflow:hidden;box-shadow:-30px 0 60px -20px #000}
+dialog.sheet[open]{animation:sheet .22s var(--out)}
+dialog.sheet::backdrop{background:#0a0807b8}
+dialog.sheet[open]::backdrop{animation:veil .22s var(--out)}
+@keyframes sheet{from{transform:translateX(24px);opacity:0}}
+@keyframes veil{from{opacity:0}}
+.sheetin{display:flex;flex-direction:column;height:100%}
+.sheethead{flex:none;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 18px 14px;border-bottom:1px solid var(--line)}
+.sheethead h2{font:600 18px/1.2 var(--sans);letter-spacing:-.01em}
+.sheethead p{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;margin-top:4px;font-size:12.5px;color:var(--mut);overflow-wrap:anywhere}
+.sheethead code{font-size:11.5px;color:var(--ink)}
+.close{flex:none;width:32px;height:32px;display:grid;place-items:center;border-radius:8px;box-shadow:inset 0 0 0 1px var(--line2);transition:box-shadow .15s,transform .2s var(--spring)}
+.close:active{transform:scale(.94)}
+.close svg{width:14px;height:14px;fill:none;stroke:var(--ink);stroke-width:1.5;stroke-linecap:round}
+.sheetbody{flex:1;min-height:0;overflow:auto;padding:4px 18px 28px;scroll-padding-block:12px;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+.sec{border-bottom:1px solid var(--line)}
+.sec summary{display:flex;align-items:center;gap:10px;min-height:46px;margin:0 -8px;padding:0 8px;border-radius:7px;cursor:pointer;list-style:none;font:600 14px/1.2 var(--sans)}
+.sec summary::-webkit-details-marker{display:none}
+.sec summary:focus-visible{outline-offset:-2px}
+.sec summary svg{flex:none;width:10px;height:10px;fill:none;stroke:var(--mut);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;transition:transform .16s var(--out)}
+.sec[open] summary svg{transform:rotate(90deg)}
+.sec summary span{min-width:0}
+.sec summary em{margin-left:auto;font:400 12.5px/1.2 var(--sans);font-style:normal;color:var(--mut);white-space:nowrap}
+.secbody{display:grid;gap:10px;padding:0 0 18px 20px}
+.lines{display:grid;gap:6px}
+.line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:11px;width:100%;padding:10px 12px;border-radius:8px;box-shadow:inset 0 0 0 1px var(--line);transition:box-shadow .2s,transform .2s var(--spring)}
+.line:not(:disabled):active{transform:scale(.985)}
+.line b{display:block;font:600 14px/1.2 var(--sans)}
+.line small{display:block;font-size:12.5px;color:var(--mut);line-height:1.3;margin-top:3px}
+.line em{font:500 12.5px/1.2 var(--sans);font-style:normal;color:var(--dim);white-space:nowrap}
+.line.on{box-shadow:inset 0 0 0 1px #46e08e66}
+.line.on em{color:var(--ok)}
+.line.ready{box-shadow:inset 0 0 0 1px #f5a62380}
+.line.ready em{color:var(--amber)}
+dialog.sheet .dl{gap:9px}
+dialog.sheet .dl>div{display:grid;grid-template-columns:132px minmax(0,1fr);gap:12px}
+dialog.sheet .dl i{display:none}
+dialog.sheet .dl dt{font:var(--label);letter-spacing:0;text-transform:none}
+dialog.sheet .dl dd{max-width:none;text-align:left;text-wrap:pretty}
+.notes,.ledger{list-style:none;padding:0;display:grid;gap:6px;font:400 11px/1.5 var(--mono);font-stretch:82%;color:var(--mut)}
+.notes li{overflow-wrap:anywhere}
+.notes .cut{color:var(--amber)}
+.notes .ok{color:var(--ok)}
+.notes .refused{color:var(--fault)}
+.ledger li{display:grid;grid-template-columns:62px minmax(0,1fr) auto;gap:10px}
+.ledger time{color:var(--dim)}
+.ledger b{font-weight:400;color:var(--ink);overflow-wrap:anywhere}
+
+@media(hover:hover){
+.close:hover{box-shadow:inset 0 0 0 1px var(--mut)}
+.line:not(:disabled):hover{box-shadow:inset 0 0 0 1px var(--line2)}
+.sec summary:hover svg{stroke:var(--ink)}
+.sec summary:hover em{color:var(--ink)}
+}
+@media(max-width:760px){
+dialog.sheet{inset:auto 0 0 0;width:100%;max-width:100vw;height:88dvh;border-left:0;border-top:1px solid var(--line2);border-radius:16px 16px 0 0;box-shadow:0 -30px 60px -20px #000}
+@keyframes sheet{from{transform:translateY(24px);opacity:0}}
+.close{width:44px;height:44px}
+.sec summary{min-height:48px}
+.line{padding:12px}
+dialog.sheet .dl{gap:11px}
+dialog.sheet .dl>div{grid-template-columns:minmax(0,1fr);gap:2px}
+}
+@media(prefers-reduced-motion:reduce){
+dialog.sheet[open],dialog.sheet[open]::backdrop{animation:none}
+.close,.line,.sec summary svg{transition:none}
+}

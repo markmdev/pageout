@@ -1,0 +1,79 @@
+.results{width:100%;max-width:1180px;margin:0 auto;padding:10px 24px 48px}
+.results .foot{margin:22px 0 0}
+.rs{padding:26px 0;border-top:1px solid var(--line)}
+.rs.lead{padding:14px 0 22px;border-top:0}
+.src{display:inline-flex;max-width:100%;margin-bottom:14px;border-radius:7px;box-shadow:inset 0 0 0 1px var(--line2)}
+.src button{min-height:32px;padding:0 13px;font:500 13px/1 var(--sans);color:var(--mut);white-space:nowrap;transition:background .15s,color .15s}
+.src button:first-child{border-radius:7px 0 0 7px}
+.src button:last-child{border-radius:0 7px 7px 0}
+.src button:focus-visible{position:relative;z-index:1}
+.src button.cur{background:var(--ink);color:var(--on-ink)}
+.src button:disabled{color:var(--dim)}
+.rh,.rd{overflow-wrap:anywhere}
+.rh{font:600 22px/1.2 var(--sans);letter-spacing:-.01em;margin:0}
+h3.rh{font-size:16px}
+.rd{color:var(--mut);font-size:13.5px;max-width:74ch;margin:6px 0 16px;text-wrap:pretty}
+.lead .rd{margin:0;max-width:88ch}
+.lead .rd b{font-weight:600;color:var(--ink)}
+.lead .rd+.rd,.lead .callnote{margin-top:8px}
+.rs code{font-size:11.5px;color:var(--ink)}
+.ba{display:grid;grid-template-columns:1fr auto 1fr;gap:14px}
+.ba>div{display:grid;gap:6px;padding:16px 18px;border:1px solid;border-radius:8px;align-content:start}
+.ba .b{border-color:#ff563250;background:#ff56320d}
+.ba .a{border-color:#46e08e50;background:#46e08e0d}
+.ba .a.unverified{border-color:#f5a62350;background:#f5a6230d}
+.ba .a.waiting{border-color:var(--line2);background:none}
+.ba span{font:var(--label);color:var(--mut)}
+.ba b{font:300 38px/1.1 var(--mono);font-stretch:78%;letter-spacing:-.03em}
+.ba .b b{color:var(--fault)}
+.ba .a b{color:var(--ok)}
+.ba .a.unverified b{color:var(--amber)}
+.ba .a.waiting b{color:var(--dim)}
+.ba em{font:400 11.5px/1.35 var(--mono);font-stretch:82%;font-style:normal;color:var(--mut)}
+.ba .strip{height:22px;margin-top:8px}
+.to{align-self:center;font-style:normal;font-size:20px;color:var(--mut)}
+.scroll{overflow-x:auto}
+.rt{width:100%;border-collapse:collapse;font:400 12px/1.3 var(--mono);font-stretch:82%;font-variant-numeric:tabular-nums}
+.rt th{text-align:left;font:var(--label);font-stretch:100%;color:var(--mut);padding:0 10px 9px;border-bottom:1px solid var(--line2);white-space:nowrap}
+.rt td{padding:10px;border-bottom:1px solid var(--line);white-space:nowrap}
+.rt th:first-child,.rt td:first-child{padding-left:0}
+.rt th:last-child,.rt td:last-child{padding-right:0}
+.rt tr:last-child td{border-bottom:0}
+.rt tr.bad td{color:var(--fault)}
+.rm td:first-child{font:400 14px/1.35 var(--sans);white-space:normal}
+.tag{font:500 12.5px/1.3 var(--sans);font-stretch:100%;white-space:nowrap}
+.tag.ok{color:var(--ok)}
+.tag.no{color:var(--fault)}
+.tag.rf{font:400 12px/1.3 var(--mono);font-stretch:82%;color:var(--ink)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:0 56px;border-top:1px solid var(--line)}
+.two .rs{border-top:0;min-width:0}
+.results .dl{gap:8px}
+.results .dl dt{font:var(--label);letter-spacing:0;text-transform:none}
+.results .dl dd{max-width:70%;text-wrap:balance}
+.np ul{display:grid;gap:7px;margin-top:12px;padding-left:18px;color:var(--mut);font-size:13.5px;max-width:86ch}
+.none{color:var(--mut);font-size:14px}
+
+@media(hover:hover){.src button:not(.cur):not(:disabled):hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 7%,transparent)}}
+@media(max-width:760px){
+.results{padding:6px 14px 40px}
+.rs{padding:22px 0}
+.rh{font-size:20px}
+.ba{grid-template-columns:1fr;gap:8px}
+.ba>div{padding:14px}
+.ba b{font-size:34px}
+.to{justify-self:center;transform:rotate(90deg)}
+.two{display:block;border-top:0}
+.two .rs{border-top:1px solid var(--line)}
+.xs{display:none}
+.rt{font-size:11.5px}
+.rt th,.rt td{padding-left:6px;padding-right:6px}
+.rm td:first-child{font-size:13.5px}
+.src{display:flex}
+.src button{flex:1 1 0;min-width:0;min-height:44px;padding:0 8px;overflow:hidden;text-overflow:ellipsis;text-align:center}
+.results .dl{gap:11px}
+.results .dl>div{display:grid;gap:2px}
+.results .dl i{display:none}
+.results .dl dd{max-width:none;text-align:left;text-wrap:pretty}
+.results .foot a{display:inline-flex;align-items:center;min-height:44px}
+}
+@media(prefers-reduced-motion:reduce){.src button{transition:none}}

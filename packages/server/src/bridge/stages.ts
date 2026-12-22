@@ -13,7 +13,7 @@ export const STAGES = [
 export type Stage = (typeof STAGES)[number];
 
 export const TRANSITIONS: Record<Stage, readonly Stage[]> = {
-  ingested: ["diagnosing"],
+  ingested: ["diagnosing", "handed_off"],
   diagnosing: ["proposed"],
   proposed: ["confirmed", "diagnosing"],
   confirmed: ["applying"],

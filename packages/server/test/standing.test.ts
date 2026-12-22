@@ -253,8 +253,16 @@ await test("at every stage and for either role, the greeting, the menu and the l
   for (const stage of STAGES) {
     for (const role of ROLES) {
       await stack.bridge.ledger.pool.query("UPDATE pageout.incidents SET stage = $2 WHERE id = $1", [incident.id, stage]);
+      if (stage === "handed_off") {
+        const dial = await stack.sim.dialPstn(stack.config.roster[role], stack.config.judgeNumbers[0]!);
+        assert.equal(dial.rejected, true, role);
+        continue;
+      }
       const before = (await stack.bridge.keypad.proposals(incident.id)).length;
       const line = await call(role, /\S/);
+      const status = await line.ask("What's the status?", /\S/);
+      assert.match(status, /^Incident /);
+      assert.doesNotMatch(status, /ingested|diagnosing|proposed|apply_failed|verify_failed|handed_off|primary-oncall|secondary-responder/);
       const menu = await line.ask(MENU, /\S/);
       const locks = await line.ask("Check the database locks.", LOCKS_READ);
       await stack.bridge.ledger.pool.query("UPDATE pageout.incidents SET stage = $2 WHERE id = $1", [incident.id, stage]);

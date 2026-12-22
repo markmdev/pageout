@@ -5,17 +5,17 @@ export type TransportKind = "local" | "twilio";
 export type Thresholds = { maxErrorRate: number; maxP99Ms: number; minRequestsPerWindow: number };
 export type ProbeSettings = { windowMs: number; rps: number; thresholds: Thresholds };
 
-export type Config = {
+export type CallSettings = {
   now: number;
   transport: TransportKind;
   phoneNumber: string | null;
   rollbackTarget: string;
-  probe: ProbeSettings;
-  trafficRps: number;
   proposalTtlMs: number;
   codeLength: number;
   maxCallSeconds: number;
 };
+export type CheckoutConfig = CallSettings & { probe: ProbeSettings; trafficRps: number };
+export type Config = CheckoutConfig | (CallSettings & { probe: null; trafficRps: null });
 
 export type PlannerReceipt =
   | { mode: "deterministic" }
@@ -103,6 +103,10 @@ export type Incident = {
   openQuestions: string[];
 };
 
+export type IncidentSummary = Incident & { source: "public" | "test" | "recorded" };
+export type TestAlert = { serviceName: string; summary: string; severity: "sev1" | "sev2" | "sev3" | "sev4" | "sev5" };
+export type TestAlertResult = { incidentId: string; created: boolean };
+
 export type TimelineEntry = { id: number; at: string; kind: string; actor: string; summary: string; detail: Record<string, unknown>; callSid: string | null };
 export type ProposalView = { id: string; status: "pending" | "consumed" | "expired" | "superseded" | "cleared_new_call" | "cleared_call_ended"; action: string; targetRelease: string; authorizedRole: Role; callSid: string; expiresAt: string };
 export type TrafficStats = { windowMs: number; rps: number; requests: number; ok: number; errors: number; errorRate: number; p50Ms: number; p99Ms: number; lastRelease: string | null; transportFailures: number };
@@ -121,8 +125,19 @@ export type Snapshot = {
   actuations: ActuationTally;
   liveRelease: { release: string; since: string };
   traffic: TrafficStats;
+  calls: { callSid: string; role: Role; ended: boolean }[];
   localCalls: { callSid: string; role: Role; route: Route }[];
 };
+
+export type IncidentSnapshot = Omit<Snapshot, "incident" | "liveRelease" | "traffic"> & {
+  incident: IncidentSummary;
+  recorded?: RecordedRun;
+  spokenBriefing?: string;
+  briefing?: { acknowledgedBy?: Role };
+} & (
+  | { runbook: "checkout-service"; liveRelease: Snapshot["liveRelease"]; traffic: TrafficStats }
+  | { runbook: null; liveRelease: null; traffic: null }
+);
 
 export type CallReceipt = {
   callSid: string;
@@ -186,6 +201,8 @@ export class BridgeUnreachable extends Error {
   }
 }
 
+const READ_TIMEOUT_MS = 15_000;
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init).catch((failure: unknown) => {
     throw new BridgeUnreachable(failure);
@@ -198,21 +215,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+const read = <T>(path: string) => request<T>(path, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+
 const post = <T>(path: string, body: unknown = {}, headers: Record<string, string> = {}) =>
   request<T>(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 
+export const listIncidents = () => read<IncidentSummary[]>("/api/incidents");
+export const sendTestAlert = (input: TestAlert) => post<TestAlertResult>("/api/alerts/test", input);
+
+const scope = (path: string, incidentId?: string) =>
+  incidentId === undefined ? path : path + (path.includes("?") ? "&" : "?") + "incidentId=" + encodeURIComponent(incidentId);
+
+function incident(): Promise<Snapshot>;
+function incident(incidentId: string): Promise<IncidentSnapshot>;
+function incident(incidentId?: string) {
+  return read<Snapshot | IncidentSnapshot>(scope("/api/incident", incidentId));
+}
+
 export const api = {
-  config: () => request<Config>("/api/config"),
-  incident: () => request<Snapshot>("/api/incident"),
-  receipts: () => request<Receipts>("/api/receipts"),
-  traffic: (after: number) => request<{ stats: TrafficStats; samples: TrafficSample[] }>(`/api/traffic?after=${after}`),
-  restage: () => post<{ incidentId: string }>("/api/sandbox/restage"),
-  voiceToken: (role: Role, judgeCode: string | null) => post<{ token: string; identity: string }>("/api/voice-token", { role }, judgeCode ? { "x-judge-code": judgeCode } : {}),
+  config: (incidentId?: string) => read<Config>(scope("/api/config", incidentId)),
+  listIncidents,
+  sendTestAlert,
+  incident,
+  events: (incidentId?: string) => new EventSource(scope("/api/events", incidentId)),
+  receipts: (incidentId?: string) => read<Receipts>(scope("/api/receipts", incidentId)),
+  traffic: (after: number, incidentId?: string) => read<{ stats: TrafficStats; samples: TrafficSample[] }>(scope(`/api/traffic?after=${after}`, incidentId)),
+  restage: (incidentId?: string) => post<{ incidentId: string }>("/api/sandbox/restage", { incidentId }),
+  voiceToken: (role: Role, judgeCode: string | null, incidentId?: string) =>
+    post<{ token: string; identity: string; pool: "public" | "review" }>("/api/voice-token", { role, incidentId }, judgeCode ? { "x-judge-code": judgeCode } : {}),
   local: {
-    start: (role: Role, route: Route) => post<{ callSid: string }>("/api/local/calls", { role, route }),
-    say: (callSid: string, text: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/say`, { text }),
-    interrupt: (callSid: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/interrupt`),
-    dtmf: (callSid: string, digits: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/dtmf`, { digits }),
-    hangup: (callSid: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/hangup`),
+    start: (role: Role, route: Route, incidentId?: string) => post<{ callSid: string }>("/api/local/calls", { role, route, incidentId }),
+    say: (callSid: string, text: string, incidentId?: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/say`, { text, incidentId }),
+    interrupt: (callSid: string, incidentId?: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/interrupt`, { incidentId }),
+    dtmf: (callSid: string, digits: string, incidentId?: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/dtmf`, { digits, incidentId }),
+    hangup: (callSid: string, incidentId?: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/hangup`, { incidentId }),
   },
 };

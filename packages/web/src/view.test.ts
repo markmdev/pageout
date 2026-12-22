@@ -1,8 +1,11 @@
 import { describe, expect, test } from "vitest";
-import type { Config, ProbeWindow, ProposalView, Snapshot, Stage, TimelineEntry } from "./api.ts";
+import type { Config, ProbeWindow, ProposalView, IncidentSnapshot, Stage, TimelineEntry } from "./api.ts";
+import { STAGES } from "../../server/src/bridge/stages.ts";
 import { standingOf } from "../../server/src/bridge/standing.ts";
 import { applyEvent, emptyFeed, type Feed } from "./model.ts";
-import { approvalBoundary, deriveView, handOpenedKeypadKey, pickupNote } from "./view.ts";
+import { runbookRows } from "./incidentCopy.ts";
+import { stageLabel } from "./queue.ts";
+import { deriveView, handOpenedKeypadKey } from "./view.ts";
 
 const NOW = Date.parse("2026-12-17T19:07:00.000Z");
 const config: Config = {
@@ -38,9 +41,12 @@ const baselineRun = { kind: "baseline" as const, receipt: { id: "b", kind: "base
 
 const entry = (kind: string, detail: Record<string, unknown> = {}): TimelineEntry => ({ id: 1, at: "2026-12-17T19:06:50.000Z", kind, actor: "pageout", summary: "", detail, callSid: null });
 
-function snapshotAt(stage: Stage, extra: Partial<Omit<Snapshot, "standing">> = {}): Snapshot {
+type Checkout = Extract<IncidentSnapshot, { runbook: "checkout-service" }>;
+
+function snapshotAt(stage: Stage, extra: Partial<Omit<Checkout, "standing">> = {}): Checkout {
   const snapshot = {
-    incident: { id: "INC-409", service: "checkout-service", title: "", severity: "sev2", stage, suspectRelease: "v2.14.2-bad", targetRelease: null, openedAt: "2026-12-17T19:06:38.000Z", resolvedAt: null, openQuestions: [] },
+    runbook: "checkout-service" as const,
+    incident: { source: "public" as const, id: "INC-409", service: "checkout-service", title: "", severity: "sev2", stage, suspectRelease: "v2.14.2-bad", targetRelease: null, openedAt: "2026-12-17T19:06:38.000Z", resolvedAt: null, openQuestions: [] },
     timeline: [],
     receipts: [baselineRun],
     proposals: [],
@@ -48,6 +54,7 @@ function snapshotAt(stage: Stage, extra: Partial<Omit<Snapshot, "standing">> = {
     actuations: { attempts: 0, completed: 0 },
     liveRelease: { release: "v2.14.2-bad", since: "" },
     traffic: { windowMs: 10_000, rps: 5, requests: 50, ok: 20, errors: 30, errorRate: 0.6, p50Ms: 800, p99Ms: 820, lastRelease: "v2.14.2-bad", transportFailures: 0 },
+    calls: [],
     localCalls: [],
     ...extra,
   };
@@ -64,25 +71,30 @@ function onCall(): Feed {
   return feed;
 }
 
+test("every stage the bridge can store has a plain English label", () => {
+  expect(STAGES.map(stageLabel)).toEqual(["open", "diagnosing", "awaiting code", "rolling back", "rolling back", "verifying", "resolved", "verify failed", "rollback incomplete", "handed off"]);
+});
+
 describe("before any change", () => {
   test("the hero shows the no-action baseline and the fault colour state", () => {
     const view = deriveView(snapshotAt("ingested"), emptyFeed(), config, NOW, null);
     expect(view.hero).toMatchObject({ big: "54.0", title: "Checkout is failing", failed: "81/150", p99: "825 ms", release: "v2.14.2-bad", severity: "SEV2" });
     expect([view.applied, view.verified, view.call, view.stageIndex]).toEqual([false, false, "none", 1]);
-    expect(view.card).toMatchObject({ tag: "sandbox", tone: "idle" });
+    expect(view.card).toMatchObject({ tone: "idle" });
   });
 
   test("the hero number is named as the baseline, and the alert carries its date", () => {
     const view = deriveView(snapshotAt("ingested"), emptyFeed(), config, NOW, null);
-    expect(view.hero.caption).toBe("of checkouts failed in the no-action baseline");
-    expect(view.hero.sub).toBe("Since v2.14.2-bad went out. Alert ingested 17 Dec 2026, 19:06:38 by signed webhook.");
+    expect(view.hero.caption).toBe("of checkouts were failing when the alert opened");
+    expect(view.hero.kicker).toBeNull();
+    expect(view.hero.sub).toBe("Failing since v2.14.2-bad went out. Alert opened 17 Dec 2026, 19:06:38.");
   });
 
   test("the baseline counts every failed checkout, timeouts included, so its caption never calls them all 503s", () => {
     const window = { ...baselineRun.receipt.windows[0]!, requests: 120, errors: 120, errorRate: 1 };
     const everyRequestFailed = { ...baselineRun, receipt: { ...baselineRun.receipt, windows: [window] } };
     const view = deriveView(snapshotAt("ingested", { receipts: [everyRequestFailed] }), emptyFeed(), config, NOW, null);
-    expect(view.hero).toMatchObject({ big: "100.0", failed: "120/120", caption: "of checkouts failed in the no-action baseline" });
+    expect(view.hero).toMatchObject({ big: "100.0", failed: "120/120", caption: "of checkouts were failing when the alert opened" });
     expect(view.hero.caption).not.toContain("503");
   });
 
@@ -110,7 +122,8 @@ describe("the proposal card", () => {
     for (const digit of ["8", "5"]) applyEvent(feed, { type: "frame", direction: "in", callSid: "CA…2397", role: "primary-oncall", at: NOW - 1000, frame: { type: "dtmf", digit } });
     const view = deriveView(snapshotAt("proposed", { proposals: [pending] }), feed, config, NOW, null);
     expect([view.proposal, view.ttlMs, view.stageIndex]).toEqual(["pending", 41_000, 3]);
-    expect(view.card.rows.map((r) => r.value)).toEqual(["awaiting keypad · 2 of 4 keyed", "CA…2397 · single use"]);
+    expect(view.pad.keyed).toBe("2 of 4 keyed");
+    expect(view.proposalView?.callSid).toBe(pending.callSid);
     expect(view.pad.head).toBe("Confirm the rollback");
   });
 
@@ -119,12 +132,12 @@ describe("the proposal card", () => {
     const key = (digit: string) => applyEvent(feed, { type: "frame", direction: "in", callSid: "CA…2397", role: "primary-oncall", at: NOW - 1000, frame: { type: "dtmf", digit } });
     for (const digit of "99847") key(digit);
     const over = deriveView(snapshotAt("proposed", { proposals: [pending] }), feed, config, NOW, null);
-    expect(over.card.rows[0]!.value).toBe("awaiting keypad · 5 of 4 keyed — press * to clear");
-    expect(over.pad).toMatchObject({ overflow: true, refused: true, keyed: "5 of 4 keyed — press * to clear", note: "5 of 4 keyed — press * to clear. The bridge refuses anything but 4 digits." });
+    expect(over.approval).toContain("Press * to clear");
+    expect(over.pad).toMatchObject({ overflow: true, refused: true, keyed: "5 of 4 keyed — press * to clear", hint: expect.stringContaining("4-digit code") });
     key("*");
     const cleared = deriveView(snapshotAt("proposed", { proposals: [pending] }), feed, config, NOW, null);
     expect(feed.entry).toBe("");
-    expect(cleared.card.rows[0]!.value).toBe("awaiting keypad · 0 of 4 keyed");
+    expect(cleared.pad.keyed).toBe("0 of 4 keyed");
     expect(cleared.pad).toMatchObject({ overflow: false, refused: false });
   });
 
@@ -132,15 +145,16 @@ describe("the proposal card", () => {
     const feed = onCall();
     applyEvent(feed, { type: "relay_note", callSid: "CA…2397", at: NOW - 500, note: "keypad_rejected", detail: { reason: "wrong_code" } });
     const view = deriveView(snapshotAt("proposed", { proposals: [pending] }), feed, config, NOW, null);
-    expect(view.card).toMatchObject({ tone: "refused", tag: "awaiting keypad" });
-    expect(view.card.rows[0]!.value).toBe("refused: wrong_code · nothing changed");
-    expect(view.pad).toMatchObject({ refused: true, note: "wrong_code · refused · nothing changed" });
+    expect(view.card).toMatchObject({ tone: "refused" });
+    expect(view.approval).toContain("Nothing changed");
+    expect(view.pad.refused).toBe(true);
     expect(view.proposal).toBe("pending");
   });
 
   test("a proposal past its deadline reads as expired even before the bridge sweeps it", () => {
     const view = deriveView(snapshotAt("proposed", { proposals: [{ ...pending, expiresAt: new Date(NOW - 1).toISOString() }] }), onCall(), config, NOW, null);
-    expect([view.proposal, view.card.tone, view.card.rows[0]!.value]).toEqual(["expired", "expired", "expired unconfirmed · nothing changed"]);
+    expect([view.proposal, view.card.tone, view.ttlMs]).toEqual(["expired", "expired", 0]);
+    expect(view.approval).toContain("Nothing changed");
   });
 });
 
@@ -154,7 +168,8 @@ describe("after the rollback", () => {
     const view = deriveView(snapshotAt("verifying", { timeline: [applied], actuations: { attempts: 1, completed: 1 }, proposals: [{ ...pending, status: "consumed" }], liveRelease: { release: "v2.14.1-good", since: "" } }), feed, config, NOW, null);
     expect(view.hero).toMatchObject({ big: "0.0", title: "Rolled back, verifying from outside", failed: "0/195", p99: "91.3 ms", p99Label: "Worst window p99", severity: "SEV2 · Verifying" });
     expect(view.windows.map((w) => w.state)).toEqual(["clean", "measuring", "waiting"]);
-    expect(view.card.rows.map((r) => r.value)).toEqual(["accepted once · applied 558 ms after #", "exactly 1 · PID 218 terminated"]);
+    expect(view.approval).toContain("558 ms after #");
+    expect(view.terminatedPids).toEqual([218]);
     expect([view.applied, view.verified, view.stageIndex]).toEqual([true, false, 5]);
   });
 
@@ -204,32 +219,25 @@ describe("after the rollback", () => {
     const clean = verifyRun("v", [probeWindow(1, 0, 103), probeWindow(2, 0, 76.5), probeWindow(3, 0, 8.1)]);
     const view = deriveView(snapshotAt("resolved", { timeline: [applied, entry("verified", { receiptId: "v" })], actuations: { attempts: 1, completed: 1 }, receipts: [baselineRun, clean] }), emptyFeed(), config, NOW, null);
     expect([view.hero.p99Label, view.hero.p99, view.verifyTotals.worstP99Ms]).toEqual(["Worst window p99", "103 ms", 103]);
-    expect(deriveView(snapshotAt("ingested"), emptyFeed(), config, NOW, null).hero.p99Label).toBe("p99");
+    expect(deriveView(snapshotAt("ingested"), emptyFeed(), config, NOW, null).hero.p99Label).toBe("Opening p99");
   });
 
   test("a rollback that did not complete says so and shows the release checkout serves beside it: it never claims nothing was applied, nothing reads as applying, and no keypad is armed", () => {
     const consumed = { ...pending, status: "consumed" as const };
     const failed = snapshotAt("apply_failed", { timeline: [entry("keypad_confirmed"), entry("rollback_failed")], actuations: { attempts: 1, completed: 0 }, proposals: [consumed] });
     const idle = deriveView(failed, emptyFeed(), config, NOW, null);
-    expect(idle.hero).toMatchObject({ title: "Rollback did not complete", severity: "SEV2 · Rollback incomplete", release: "v2.14.2-bad", caption: "of checkouts failed before the rollback", kicker: "No-action baseline · independent probe" });
-    expect(idle.hero.sub).toBe("The keypad code was accepted once, but the rollback did not complete. /version reports v2.14.2-bad. Nothing is verified.");
-    expect(idle.card).toEqual({
-      tag: "incomplete",
-      tone: "refused",
-      rows: [
-        { label: "Confirmation", value: "accepted once · rollback did not complete", kind: "state" },
-        { label: "Actuations", value: "0 actuations · 1 attempt did not complete" },
-        { label: "Release on /version", value: "v2.14.2-bad" },
-      ],
-    });
+    expect(idle.hero).toMatchObject({ title: "Rollback did not complete", severity: "SEV2 · Rollback incomplete", release: "v2.14.2-bad", caption: "of checkouts failed before the rollback", kicker: null });
+    expect(idle.hero.sub).toBe("The keypad code was accepted once, but the rollback did not complete. The live release is v2.14.2-bad. Nothing is verified.");
+    expect(idle.card.tone).toBe("refused");
+    expect(idle.approval).toContain(idle.hero.release);
     expect([idle.reveal.keypad, idle.applied, idle.verified, idle.canRestage]).toEqual(["hidden", false, false, true]);
     expect(JSON.stringify(idle)).not.toMatch(/applying|not applied|failed to apply/);
     const calling = deriveView(failed, onCall(), config, NOW, null);
     expect([calling.reveal.keypad, calling.canRestage]).toEqual(["on-demand", false]);
 
     const lost = deriveView({ ...failed, liveRelease: { release: "v2.14.1-good", since: "" } }, emptyFeed(), config, NOW, null);
-    expect(lost.hero.sub).toBe("The keypad code was accepted once, but the rollback did not complete. /version reports v2.14.1-good. Nothing is verified.");
-    expect(lost.card.rows.map((r) => r.value)).toEqual(["accepted once · rollback did not complete", "0 actuations · 1 attempt did not complete", "v2.14.1-good"]);
+    expect(lost.hero.sub).toBe("The keypad code was accepted once, but the rollback did not complete. The live release is v2.14.1-good. Nothing is verified.");
+    expect(lost.approval).toContain("v2.14.1-good");
     expect(JSON.stringify(lost)).not.toMatch(/applying|not applied|failed to apply/);
   });
 
@@ -238,7 +246,16 @@ describe("after the rollback", () => {
     expect(ready.canRestage).toBe(true);
     expect([ready.handoff, ready.nextRole, ready.stageIndex]).toEqual([1, "secondary-responder", 6]);
     const briefed = deriveView(snapshotAt("handed_off", { timeline: [applied, entry("handoff_prepared")], actuations: { attempts: 1, completed: 1 } }), emptyFeed(), config, NOW, null);
-    expect([briefed.handoff, briefed.stageIndex, briefed.canRestage]).toEqual([2, 7, true]);
+    expect([briefed.handoff, briefed.nextRole, briefed.stageIndex, briefed.canRestage]).toEqual([2, null, 7, true]);
+    expect(briefed.hero).toMatchObject({ severity: "SEV2 · Resolved", resolved: true });
+  });
+
+  test("the runbook only asks for a keypad code while the rollback still needs one", () => {
+    const fix = (stage: Stage) => runbookRows("checkout-service", "v2.14.1-good", snapshotAt(stage).standing.state).find((row) => row.label === "Fix")!;
+    for (const stage of ["ingested", "diagnosing", "proposed"] as const) expect(fix(stage)).toMatchObject({ text: "Roll back to", value: "v2.14.1-good", note: { text: "Needs your keypad code" } });
+    for (const stage of ["verifying", "verify_failed", "resolved", "handed_off"] as const) expect(fix(stage)).toMatchObject({ text: "Rolled back to", note: { text: "Approved on the keypad" } });
+    for (const stage of ["confirmed", "applying", "apply_failed"] as const) expect(fix(stage).note?.text).not.toContain("Needs");
+    expect(runbookRows("checkout-service", null, "recovered")[1]).toMatchObject({ text: "Rolled back to the last good release" });
   });
 });
 
@@ -303,36 +320,5 @@ describe("what the bridge puts on screen, and when", () => {
   test("handoff appears once the recovery is verified, and the keypad goes when the call ends", () => {
     const view = deriveView(snapshotAt("resolved", { timeline: [applied], actuations: { attempts: 1, completed: 1 } }), emptyFeed(), config, NOW, null);
     expect(view.reveal).toEqual({ keypad: "hidden", proposal: true, verification: true, handoff: true });
-  });
-});
-
-describe("the approval boundary on the first screen", () => {
-  test("it says why speech approves nothing and what alone can trigger the one rollback", () => {
-    const twilio = approvalBoundary("twilio");
-    expect(twilio).toBe("Spoken words can be faked or carry a prompt injection, so they approve nothing. Only single-use DTMF keypad digits on the bound Twilio Conversation Relay call can trigger the one allowlisted sandbox rollback.");
-  });
-
-  test("the local sandbox does not claim a Twilio call", () => {
-    const local = approvalBoundary("local");
-    expect(local).toContain("on the bound simulated Conversation Relay call");
-    expect(local).not.toContain("Twilio");
-  });
-});
-
-describe("how the call gets in, said under the call button", () => {
-  test("on Twilio without a phone number it names the browser path and says no number exists", () => {
-    expect(pickupNote({ transport: "twilio", phoneNumber: null })).toBe(
-      "The primary on-call is away from the laptop. Pick up the way they would: by phone. Here the phone is this browser tab: the Twilio Voice JS SDK places a real call and Twilio Conversation Relay carries it to the bridge. This deployment has no phone number.",
-    );
-  });
-
-  test("with a phone number the number speaks for itself", () => {
-    expect(pickupNote({ transport: "twilio", phoneNumber: "+14155550142" })).toBe("The primary on-call is away from the laptop. Pick up the way they would: by phone.");
-  });
-
-  test("the local sandbox says the phone is simulated and never claims a real call", () => {
-    const local = pickupNote({ transport: "local", phoneNumber: null });
-    expect(local).toContain("Here the phone is simulated: typed Relay frames, no audio.");
-    expect(local).not.toMatch(/Twilio|real call/);
   });
 });

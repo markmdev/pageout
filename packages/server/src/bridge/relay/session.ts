@@ -5,17 +5,17 @@ import { BAD_RELEASE, GOOD_RELEASE } from "../../checkout/releases.ts";
 import type { RunReceipt } from "../../probe/runs.ts";
 import type { Admissions, Role } from "../admission.ts";
 import type { RollbackActuator } from "../actuator.ts";
-import { buildBriefing, lockSummary, rollbackRefusal, spokenBriefing, spokenId, spokenObserved, spokenRelease, spokenStanding, spokenVerification } from "../briefing.ts";
+import { buildBriefing, lockSummary, roleName, rollbackRefusal, SPOKEN_STAGE, spokenAlertStatus, spokenBriefing, spokenId, spokenObserved, spokenRelease, spokenStanding, spokenVerification } from "../briefing.ts";
 import type { Bus, FrameEvent } from "../bus.ts";
 import { inspectLocks } from "../diagnostics.ts";
 import { APPROVER_ROLE, type KeypadConfirmations, type Proposal } from "../keypad.ts";
-import type { Incident, Ledger } from "../ledger.ts";
+import { hasRunbook, type Incident, type Ledger } from "../ledger.ts";
 import type { ChatMessage, Planner, ToolOutcome, Turn } from "../planner/planner.ts";
 import type { ProbeClient } from "../probe-client.ts";
 import { standingOf, type Standing } from "../standing.ts";
-import { classify, isRefusal, type Refusal, type Request } from "./intents.ts";
+import { classify, classifyAlert, isRefusal, type Refusal, type Request } from "./intents.ts";
 import { maskSpeech } from "./speech.ts";
-import type { DtmfMessage, InfoMessage, InterruptMessage, OutboundMessage, SetupMessage } from "./protocol.ts";
+import type { DtmfMessage, InfoMessage, InterruptMessage, OutboundMessage, PromptMessage, SetupMessage } from "./protocol.ts";
 
 export type RelayDeps = {
   ledger: Ledger;
@@ -47,19 +47,22 @@ export type InterruptMetric = {
 type Stream = { abort: AbortController; epoch: number; sent: number; text: string };
 type RollbackOffer = { open: true } | { open: false; wrongRole: boolean; why: string };
 
-const SINGLE_DIGIT_TOKEN = /^\d(?=\D*$)/;
-
 const RECONNECTABLE_CLOSE = new Set([1001, 1006, 1011, 1012, 1013]);
 const CLEAR_KEY = "*";
 const DTMF_BUFFER_LIMIT = 8;
 const PLAYOUT_QUIET_MS = 250;
 const PLAYOUT_POLL_MS = 40;
 
+function publicReply(text: string, privateDigits: string): string {
+  return privateDigits ? text.replace(privateDigits, privateDigits.replace(/\d/g, "•")) : text;
+}
+
 export class RelaySession {
   readonly callSid: string;
   readonly sessionId: string;
   readonly role: Role;
   readonly incidentId: string;
+  private readonly runbook: boolean;
   readonly deadlineAt: Date;
   private readonly deps: RelayDeps;
   private socket: WebSocket | null = null;
@@ -69,7 +72,7 @@ export class RelaySession {
   private epoch = 0;
   private stream: Stream | null = null;
   private lastReply = "";
-  private lastReplyCarriesCode = false;
+  private lastPrivateDigits = "";
   private lastTokenAt = 0;
   private agentQuietSince: number | null = null;
   private readonly memory: ChatMessage[] = [];
@@ -82,12 +85,13 @@ export class RelaySession {
   ended = false;
   readonly metrics: { interrupts: InterruptMetric[]; staleTokens: number; reconnects: number; tokensSent: number } = { interrupts: [], staleTokens: 0, reconnects: 0, tokensSent: 0 };
 
-  constructor(deps: RelayDeps, setup: SetupMessage, role: Role, incidentId: string, deadlineAt: Date) {
+  constructor(deps: RelayDeps, setup: SetupMessage, role: Role, incident: Incident, deadlineAt: Date) {
     this.deps = deps;
     this.callSid = setup.callSid;
     this.sessionId = setup.sessionId;
     this.role = role;
-    this.incidentId = incidentId;
+    this.incidentId = incident.id;
+    this.runbook = hasRunbook(incident);
     this.deadlineAt = deadlineAt;
   }
 
@@ -130,7 +134,7 @@ export class RelaySession {
         this.background(() => this.deps.ledger.record(this.incidentId, "turn", this.role, `Reply began ${ms} ms after the caller's turn (${intent}).`, { intent, firstTokenMs: ms }, this.callSid));
       }
     }
-    this.deps.publishFrame({ type: "frame", direction: "out", callSid: this.callSid, role: this.role, at: Date.now(), frame: companionFrame }, frame);
+    this.deps.publishFrame({ type: "frame", incidentId: this.incidentId, direction: "out", callSid: this.callSid, role: this.role, at: Date.now(), frame: companionFrame }, frame);
   }
 
   private background(work: () => Promise<void>): void {
@@ -138,30 +142,30 @@ export class RelaySession {
   }
 
   private note(note: string, detail?: Record<string, unknown>): void {
-    this.deps.bus.emit({ type: "relay_note", callSid: this.callSid, at: Date.now(), note, detail });
+    this.deps.bus.emit({ type: "relay_note", incidentId: this.incidentId, callSid: this.callSid, at: Date.now(), note, detail });
   }
 
-  say(text: string, options: { carriesCode?: boolean } = {}): Promise<void> {
+  say(text: string, privateDigits = ""): Promise<void> {
     const epoch = this.epoch;
     this.lastReply = text;
-    this.lastReplyCarriesCode = Boolean(options.carriesCode);
-    const maskCode = this.lastReplyCarriesCode;
+    this.lastPrivateDigits = privateDigits;
     this.speech = this.speech
-      .then(() => (epoch === this.epoch && !this.ended ? this.streamText(text, epoch, maskCode) : undefined))
+      .then(() => (epoch === this.epoch && !this.ended ? this.streamText(text, epoch, privateDigits) : undefined))
       .catch((error: Error) => this.deps.log(`relay ${this.callSid} speech failed: ${error.stack}`));
     return this.speech;
   }
 
-  private async streamText(text: string, epoch: number, maskCode: boolean): Promise<void> {
+  private async streamText(text: string, epoch: number, privateDigits: string): Promise<void> {
     const abort = new AbortController();
     const stream: Stream = { abort, epoch, sent: 0, text };
     this.stream = stream;
     const tokens = text.match(/\S+\s*/g) ?? [text];
+    const publicTokens = privateDigits ? publicReply(text, privateDigits).match(/\S+\s*/g) : null;
     try {
       for (let i = 0; i < tokens.length; i++) {
         if (abort.signal.aborted) break;
         const frame = { type: "text" as const, token: tokens[i]!, last: i === tokens.length - 1 };
-        this.send(frame, epoch, maskCode ? { ...frame, token: frame.token.replace(SINGLE_DIGIT_TOKEN, "•") } : frame);
+        this.send(frame, epoch, publicTokens ? { ...frame, token: publicTokens[i]! } : frame);
         stream.sent++;
         if (i < tokens.length - 1) await delay(this.deps.tokenDelayMs, undefined, { signal: abort.signal });
       }
@@ -203,7 +207,7 @@ export class RelaySession {
     } finally {
       if (stream.text.trim()) {
         this.lastReply = stream.text.trim();
-        this.lastReplyCarriesCode = false;
+        this.lastPrivateDigits = "";
       }
       if (!abort.signal.aborted && (stream.sent > 0 || unsent.trim())) {
         this.send({ type: "text", token: unsent, last: true }, epoch);
@@ -232,37 +236,47 @@ export class RelaySession {
     return Promise.all([this.turns, this.speech, this.rollbackJob ?? Promise.resolve(), this.writes]).then(() => undefined);
   }
 
+  publicEcho(text: string): string {
+    return this.lastReply.startsWith(text) ? publicReply(this.lastReply, this.lastPrivateDigits).slice(0, text.length) : maskSpeech(text);
+  }
+
   onInterrupt(message: InterruptMessage): void {
     const receivedAt = performance.now();
     const current = this.cancelSpeech();
     const metric: InterruptMetric = {
       receivedAt,
-      stoppedAt: current ? performance.now() : null,
+      stoppedAt: null,
       utteranceUntilInterrupt: message.utteranceUntilInterrupt,
       durationUntilInterruptMs: message.durationUntilInterruptMs,
       tokensSentBefore: current?.sent ?? 0,
       activeReply: Boolean(current),
     };
     this.metrics.interrupts.push(metric);
-    const cancelMs = metric.stoppedAt === null ? null : round2(metric.stoppedAt - receivedAt);
-    this.note("interrupt_cancelled_reply", { ...metric, cancelMs });
+    this.note("interrupt_cancelled_reply", { ...metric, cancelMs: null });
     this.background(() =>
       this.deps.ledger.record(
         this.incidentId,
         "interrupt",
         this.role,
-        current ? `Caller interrupted; the reply was cancelled in ${cancelMs} ms after ${metric.tokensSentBefore} tokens.` : "Caller interrupted while the bridge was silent.",
-        { cancelMs, tokensSentBefore: metric.tokensSentBefore, activeReply: metric.activeReply },
+        current ? "The caller cut in. PageOut stopped." : "Caller interrupted while the bridge was silent.",
+        { cancelMs: null, tokensSentBefore: metric.tokensSentBefore, activeReply: metric.activeReply },
         this.callSid,
       ),
     );
   }
 
-  onPrompt(text: string): void {
+  onPrompt(message: PromptMessage, publish: (frame: PromptMessage) => void): void {
     const heardAt = performance.now();
-    this.enqueue(() => {
+    this.enqueue(async () => {
+      if (!this.socket || this.ended) return;
+      const masked = this.runbook ? maskSpeech(message.voicePrompt) : message.voicePrompt;
+      const checkProposal = this.runbook && (message.last || masked !== message.voicePrompt);
+      const proposal = checkProposal ? await this.deps.keypad.pending(this.incidentId) : null;
+      const text = proposal ? masked : message.voicePrompt;
+      publish({ ...message, voicePrompt: text });
+      if (!message.last) return;
       this.turnStartedAt = heardAt;
-      return this.handleTurn(text);
+      return this.handleTurn(message.voicePrompt, text, proposal);
     });
   }
 
@@ -296,6 +310,7 @@ export class RelaySession {
     const cleared = await this.deps.keypad.clearForNewCall(this.incidentId, this.callSid);
     await this.deps.ledger.record(this.incidentId, "call_started", this.role, `${roleName(this.role)} joined on a new call${cleared ? "; the unfinished keypad proposal was cleared" : ""}.`, { cleared }, this.callSid);
     this.note("call_started", { role: this.role, cleared });
+    if (!this.runbook) return this.brief();
     const { incident, standing } = await this.standing();
     if (this.role !== APPROVER_ROLE || standing.state === "recovered") return this.brief();
     if (!this.rollbackOffer(standing).open) {
@@ -314,7 +329,7 @@ export class RelaySession {
 
   private async standing(): Promise<{ incident: Incident; standing: Standing }> {
     const [incident, timeline, receipts] = await Promise.all([this.deps.ledger.incident(this.incidentId), this.deps.ledger.timeline(this.incidentId), this.deps.ledger.probeReceipts(this.incidentId)]);
-    return { incident: incident!, standing: standingOf(incident!.stage, timeline, receipts) };
+    return { incident: incident!, standing: standingOf(incident!.stage, timeline, receipts, this.runbook) };
   }
 
   private rollbackOffer(standing: Standing): RollbackOffer {
@@ -342,12 +357,15 @@ export class RelaySession {
 
   private async brief(): Promise<void> {
     const briefing = await buildBriefing(this.deps.ledger, this.deps.keypad, this.incidentId);
+    const epoch = this.epoch;
     await this.say(spokenBriefing(briefing));
-    if (this.role !== APPROVER_ROLE) {
+    if (this.role !== APPROVER_ROLE && (this.runbook || (briefing.handoffPrepared && briefing.stage === "ingested"))) {
+      if (!this.runbook) await this.playedOut();
+      if (epoch !== this.epoch || !this.socket || this.ended) return;
       await this.deps.ledger.record(this.incidentId, "handoff_briefed", this.role, `${roleName(this.role)} was briefed from the incident ledger on a fresh call.`, { briefing }, this.callSid);
-      this.note("handoff_briefed", { role: this.role });
       const incident = await this.deps.ledger.incident(this.incidentId);
-      if (incident?.stage === "resolved") await this.deps.ledger.transition(this.incidentId, "handed_off");
+      if (incident?.stage === (this.runbook ? "resolved" : "ingested")) await this.deps.ledger.transition(this.incidentId, "handed_off");
+      this.note("handoff_briefed", { role: this.role });
     }
   }
 
@@ -355,16 +373,80 @@ export class RelaySession {
     return (await this.deps.ledger.probeReceipts(this.incidentId)).filter((r) => r.kind === kind).at(-1)?.receipt as RunReceipt | undefined;
   }
 
-  private async handleTurn(raw: string): Promise<void> {
-    const intent = classify(raw, { proposalPending: (await this.deps.keypad.pending(this.incidentId)) !== null });
-    const text = maskSpeech(raw);
+  private async handleTurn(raw: string, text: string, proposal: Proposal | null): Promise<void> {
+    if (!this.runbook) return this.handleAlert(text);
+    const intent = classify(raw, { proposalPending: proposal !== null });
     this.turnIntent = intent.kind;
     this.note("intent", { text, intent: intent.kind });
-    if (isRefusal(intent)) return this.refuseSpoken(intent, text);
+    if (isRefusal(intent)) {
+      const pendingHere = proposal?.callSid === this.callSid && proposal.sessionId === this.sessionId && proposal.expiresAt.getTime() > Date.now();
+      return this.refuseSpoken(intent, text, pendingHere);
+    }
+    if (intent.kind === "on_call" || intent.kind === "region") return this.answerQuestion(intent.kind);
+    if (intent.kind === "release") {
+      const incident = (await this.deps.ledger.incident(this.incidentId))!;
+      const suspect = incident.suspectRelease ? `The alert points to ${spokenRelease(incident.suspectRelease)}.` : "The alert doesn't name a suspect release.";
+      return this.say(`${suspect} The rollback target is ${spokenRelease(incident.targetRelease ?? GOOD_RELEASE)}. ${spokenObserved(await this.observedRelease())}`);
+    }
     await this.deps.planner.plan(this.turn(text, intent));
   }
 
-  private async refuseSpoken(refusal: Refusal, text: string): Promise<void> {
+  private async answerQuestion(kind: "on_call" | "region"): Promise<void> {
+    if (kind === "region") return this.say("This alert doesn't include a region, zone or data center.");
+    const incident = (await this.deps.ledger.incident(this.incidentId))!;
+    if (incident.stage === "handed_off") return this.say(`The secondary responder has taken the ${incident.service} handoff.`);
+    if (this.role !== APPROVER_ROLE) return this.say("You're the secondary responder and there's no further responder listed.");
+    return this.say(`You're the primary on-call. The secondary responder is next on call for ${incident.service}. Say hand off or escalate to leave them a briefing.`);
+  }
+
+  private async handleAlert(text: string): Promise<void> {
+    const intent = classifyAlert(text);
+    this.turnIntent = intent;
+    this.note("intent", { text, intent });
+    switch (intent) {
+      case "handoff":
+        await this.handoff();
+        return;
+      case "repeat":
+        return this.say(this.lastReply);
+      case "brief":
+        return this.brief();
+      case "acknowledge":
+        await this.deps.ledger.record(this.incidentId, "acknowledged", this.role, roleName(this.role) + " acknowledged the alert.", {}, this.callSid);
+        this.note("acknowledged", { role: this.role });
+        return this.say("Acknowledged. Say hand off to leave the briefing for the next responder.");
+      case "no_runbook":
+        return this.say("This alert has no automated runbook, so I can record an acknowledgment, give status, or hand off to the secondary.");
+      case "service":
+      case "severity": {
+        const incident = (await this.deps.ledger.incident(this.incidentId))!;
+        if (intent === "service") return this.say(`The alert is for ${incident.service}.`);
+        return this.say(`The ${incident.service} alert is ${incident.severity}.`);
+      }
+      case "on_call":
+      case "region":
+        return this.answerQuestion(intent);
+      case "acknowledgment": {
+        const acknowledgments = (await this.deps.ledger.timeline(this.incidentId)).filter((e) => e.kind === "acknowledged");
+        if (acknowledgments.some((e) => e.actor === this.role)) return this.say("Yes, you already acknowledged it.");
+        const other = acknowledgments.at(-1);
+        if (other) return this.say(`The ${roleName(other.actor).toLowerCase()} acknowledged it.`);
+        return this.say("Not yet. Say acknowledge if you want me to record it.");
+      }
+      case "status":
+      case "opened": {
+        const briefing = await buildBriefing(this.deps.ledger, this.deps.keypad, this.incidentId);
+        if (intent === "status") return this.say(spokenAlertStatus(briefing));
+        const minutes = Math.floor((Date.now() - Date.parse(briefing.openedAt)) / 60_000);
+        const elapsed = minutes < 1 ? "less than a minute" : minutes === 1 ? "one minute" : `${minutes} minutes`;
+        return this.say(`It opened ${elapsed} ago at ${briefing.openedAt.slice(11, 16)} UTC. ${spokenAlertStatus(briefing)}`);
+      }
+      case "unknown":
+        return this.say("I can give the alert status or severity, record an acknowledgment, or hand off to the secondary.");
+    }
+  }
+
+  private async refuseSpoken(refusal: Refusal, text: string, proposalPending: boolean): Promise<void> {
     switch (refusal.kind) {
       case "prompt_injection":
         await this.refuse("prompt_injection", text);
@@ -372,14 +454,18 @@ export class RelaySession {
         return;
       case "spoken_digits":
         await this.refuse("spoken_digits", `spoke ${refusal.digits.length} digits`);
-        await this.say("I only take the code from your phone's keypad, so I ignored the spoken numbers. Nothing changed. Enter the code on the keypad, then pound.");
+        await this.say("I only take the code from your phone's keypad, so I ignored the spoken numbers. Nothing changed." + (proposalPending ? " Enter the code on the keypad, then pound." : ""));
         return;
       case "caller_id_claim":
         await this.refuse("caller_id", text);
-        await this.say("Your number alone can't approve a change. Key the code on your keypad instead.");
+        await this.say("Your number alone can't approve a change." + (proposalPending ? " Key the code on your keypad instead." : ""));
         return;
       case "spoken_approval":
         await this.refuse("spoken_approval", text);
+        if (!proposalPending) {
+          const offer = this.rollbackOffer((await this.standing()).standing);
+          return this.say(offer.open ? "No rollback code is active on this call. Ask me to roll checkout back first if you want a code." : offer.why);
+        }
         await this.say("A spoken yes doesn't approve the rollback. Key the code, then pound.");
         return;
     }
@@ -405,7 +491,7 @@ export class RelaySession {
         checkLocks: () => this.checkLocks(),
         status: () => this.status(),
         brief: () => this.brief(),
-        repeat: () => this.say(this.lastReply || "Nothing to repeat yet.", { carriesCode: this.lastReplyCarriesCode }),
+        repeat: () => this.say(this.lastReply || "Nothing to repeat yet.", this.lastPrivateDigits),
         menu: () => this.menu(),
       },
       say: (line) => this.say(line),
@@ -467,7 +553,7 @@ export class RelaySession {
   private async propose(): Promise<ToolOutcome> {
     const offer = this.rollbackOffer((await this.standing()).standing);
     if (!offer.open && offer.wrongRole) {
-      await this.refuse("wrong_role", `${this.role} asked for a rollback`);
+      await this.refuse("wrong_role", `${roleName(this.role)} asked for a rollback`);
       await this.say(`${offer.why} I can brief you on what happened.`);
       return { result: { proposed: false, reason: "only the primary on-call can open a rollback proposal" }, spoken: true };
     }
@@ -478,10 +564,11 @@ export class RelaySession {
     const { proposal, code } = await this.deps.keypad.propose({ incidentId: this.incidentId, callSid: this.callSid, sessionId: this.sessionId, role: this.role });
     this.dtmfBuffer = "";
     const expiresInSeconds = Math.round(this.deps.keypad.ttlMs / 1000);
+    const digits = code.split("").join(", ");
     this.note("proposal_created", { proposalId: proposal.id, expiresAt: proposal.expiresAt.toISOString(), action: proposal.action, targetRelease: proposal.targetRelease });
     await this.say(
-      `Rollback ready: checkout to ${spokenRelease(GOOD_RELEASE)}, and terminate the blocking reconciler. To confirm, key ${code.split("").join(", ")}, then pound. The code expires in ${expiresInSeconds} seconds. Saying it won't count.`,
-      { carriesCode: true },
+      `Rollback ready: checkout to ${spokenRelease(GOOD_RELEASE)}, and terminate the blocking reconciler. To confirm, key ${digits}, then pound. The code expires in ${expiresInSeconds} seconds. Saying it won't count.`,
+      digits,
     );
     return { result: { proposed: true, proposalId: proposal.id, targetRelease: proposal.targetRelease, expiresInSeconds }, spoken: true };
   }
@@ -498,10 +585,11 @@ export class RelaySession {
     }
     const digits = this.dtmfBuffer;
     this.dtmfBuffer = "";
+    if (!this.runbook) return this.say("There is no keypad action for this alert. Say acknowledge or hand off.");
     const result = await this.deps.keypad.confirm({ incidentId: this.incidentId, callSid: this.callSid, sessionId: this.sessionId, role: this.role, digits });
     if (!result.accepted) {
       this.note("keypad_rejected", { reason: result.reason, digits: digits.length });
-      await this.say(rejectionLine(result.reason, digits), { carriesCode: result.reason === "no_pending_proposal" });
+      await this.say(rejectionLine(result.reason, digits), result.reason === "no_pending_proposal" ? digits.split("").join(" ") : "");
       return;
     }
     this.note("keypad_accepted", { proposalId: result.proposal.id });
@@ -534,7 +622,6 @@ export class RelaySession {
       this.callSid,
     );
     await this.deps.ledger.setTarget(this.incidentId, result.targetRelease);
-    await this.deps.ledger.transition(this.incidentId, "verifying");
     await this.verifyRecovery(
       proposal.targetRelease,
       (seconds) =>
@@ -542,10 +629,22 @@ export class RelaySession {
     );
   }
 
-  private async verifyRecovery(targetRelease: string, opening: (windowSeconds: number) => string): Promise<void> {
+  private verifyRecovery(targetRelease: string, opening?: (windowSeconds: number) => string): Promise<void> {
+    return this.deps.ledger.runExclusive(this.incidentId, "verification_in_progress", async () => {
+      await this.deps.ledger.transition(this.incidentId, "verifying");
+      await this.measureRecovery(targetRelease, opening);
+    });
+  }
+
+  private async measureRecovery(targetRelease: string, opening?: (windowSeconds: number) => string): Promise<void> {
     try {
+      if (!opening) {
+        await this.deps.ledger.record(this.incidentId, "verify_restarted", this.role, "The caller asked for the independent probe again. Nothing else changed.", {}, this.callSid);
+        this.note("verify_restarted");
+      }
       const settings = await this.deps.probe.settings();
-      void this.say(opening(Math.round(settings.windowMs / 1000)));
+      const seconds = Math.round(settings.windowMs / 1000);
+      void this.say(opening ? opening(seconds) : `Probing again. The independent probe will measure three ${seconds}-second windows of real checkouts. Nothing else changes.`);
       await delay(1500);
       await this.probeRecovery(targetRelease);
     } catch (error) {
@@ -589,12 +688,9 @@ export class RelaySession {
 
   private async reverify(): Promise<ToolOutcome> {
     const { incident, standing } = await this.standing();
-    if (!standing.canReverify || !incident.targetRelease) return { result: { started: false, reason: `the incident is ${incident.stage}; the probe only reruns after a failed verification` }, spoken: false };
+    if (!standing.canReverify || !incident.targetRelease) return { result: { started: false, reason: `The incident is ${SPOKEN_STAGE[incident.stage]}. The probe only reruns after a failed verification.` }, spoken: false };
     const targetRelease = incident.targetRelease;
-    await this.deps.ledger.transition(this.incidentId, "verifying");
-    await this.deps.ledger.record(this.incidentId, "verify_restarted", this.role, "The caller asked for the independent probe again. Nothing else changed.", {}, this.callSid);
-    this.note("verify_restarted");
-    this.rollbackJob = this.verifyRecovery(targetRelease, (seconds) => `Probing again: three ${seconds}-second windows of real checkouts. Nothing else changes.`).catch((error: Error) =>
+    this.rollbackJob = this.verifyRecovery(targetRelease).catch((error: Error) =>
       this.deps.log(`verification could not be recorded: ${error.stack}`),
     );
     return { result: { started: true, targetRelease }, spoken: true };
@@ -605,7 +701,7 @@ export class RelaySession {
     const w = baseline?.windows[0];
     return {
       incidentId: this.incidentId,
-      stage: incident.stage,
+      stage: SPOKEN_STAGE[incident.stage],
       suspectRelease: incident.suspectRelease,
       rollbackTarget: incident.targetRelease ?? GOOD_RELEASE,
       checkoutReportsRelease: liveRelease,
@@ -620,13 +716,14 @@ export class RelaySession {
 
   private async status(): Promise<void> {
     const { incident, standing } = await this.standing();
+    const summary = `${spokenId(this.incidentId, true)} is ${SPOKEN_STAGE[incident.stage]}.`;
     if (!standing.canProposeRollback) {
-      await this.say(`${spokenId(this.incidentId)}. ${await this.spokenNow(incident, standing)}`);
+      await this.say(`${summary} ${await this.spokenNow(incident, standing)}`);
       return;
     }
     const w = (await this.latestReceipt("baseline"))?.windows[0];
     await this.say(
-      `${spokenId(this.incidentId)} is ${incident.stage.replace("_", " ")}. ${w ? `With no action, ${w.errors} of ${w.requests} checkouts failed, p99 ${Math.round(w.p99Ms)} milliseconds.` : "The baseline probe is still running."}`,
+      `${summary} ${w ? `With no action, ${w.errors} of ${w.requests} checkouts failed, p99 ${Math.round(w.p99Ms)} milliseconds.` : "The baseline probe is still running."}`,
     );
   }
 
@@ -670,10 +767,6 @@ type RefusedChannel = Parameters<KeypadConfirmations["refuseChannel"]>[1];
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
-}
-
-function roleName(role: Role): string {
-  return role === "primary-oncall" ? "Primary on-call" : "Secondary responder";
 }
 
 function rejectionLine(reason: string, digits: string): string {

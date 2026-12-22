@@ -1,3 +1,4 @@
+import { openCheckout, openLiveReceipts } from "../incident.ts";
 import type { Page, TestInfo } from "@playwright/test";
 import { listen } from "../../../server/src/shared/http.ts";
 import { codeOnThePhone, expect, shot, stage, test } from "./stack.ts";
@@ -8,16 +9,15 @@ async function saysItDidNotComplete(page: Page, testInfo: TestInfo, name: string
   await shot(page, testInfo, `${name}-bridge`);
   const card = page.getByTestId("proposal-card");
   await expect.soft(page.getByRole("heading", { level: 1 })).toHaveText("Rollback did not complete");
-  await expect.soft(page.locator(".sev")).toHaveText("SEV2 · Rollback incomplete");
-  await expect.soft(page.locator(".hero .sub")).toHaveText(`The keypad code was accepted once, but the rollback did not complete. /version reports ${release}. Nothing is verified.`);
-  await expect.soft(card).toContainText("accepted once · rollback did not complete");
-  await expect.soft(card).toContainText("0 actuations · 1 attempt did not complete");
+  await expect.soft(page.locator(".hero .meta b")).toHaveText("SEV2 · Rollback incomplete");
+  await expect.soft(page.locator(".hero .sub")).toHaveText(`The keypad code was accepted once, but the rollback did not complete. The live release is ${release}. Nothing is verified.`);
+  await expect.soft(card).toContainText("the rollback did not complete");
   await expect.soft(card).toContainText(release);
   await expect.soft(page.locator("body")).not.toContainText(/not applied|failed to apply|applying/i);
   await expect.soft(page.getByTestId("keypad")).toHaveCount(0);
 
-  await page.getByRole("link", { name: "Receipts" }).click();
-  await expect(page.getByTestId("receipt-source")).toContainText("stage apply failed", { timeout: 15_000 });
+  await openLiveReceipts(page);
+  await expect(page.getByTestId("receipt-source")).toContainText("· rollback incomplete ·", { timeout: 15_000 });
   const change = page.getByTestId("allowed-change");
   await shot(page, testInfo, `${name}-receipts`);
   await shot(page, testInfo, `${name}-receipts-change`, change);
@@ -32,7 +32,7 @@ async function saysItDidNotComplete(page: Page, testInfo: TestInfo, name: string
 
 test("the release response is lost after checkout committed the switch: both pages say the rollback did not complete, show the release checkout serves, and count the one attempt", async ({ page, stack }, testInfo) => {
   const { primary, code } = await codeOnThePhone(stack);
-  await page.goto(stack.bridgeUrl);
+  await openCheckout(page, stack.bridgeUrl);
   stack.loseNextReleaseResponse();
   primary.line.dtmf(`${code}#`);
   await expect.poll(() => stage(stack), { timeout: 30_000 }).toBe("apply_failed");
@@ -43,7 +43,7 @@ test("the release response is lost after checkout committed the switch: both pag
 
 test("the release call fails before checkout switches: both pages say the rollback did not complete, show the bad release still serving, and count the one attempt", async ({ page, stack }, testInfo) => {
   const { primary, code } = await codeOnThePhone(stack);
-  await page.goto(stack.bridgeUrl);
+  await openCheckout(page, stack.bridgeUrl);
   const checkoutAt = stack.checkout.server.address() as { port: number };
   await new Promise<void>((resolve) => {
     stack.checkout.server.close(() => resolve());

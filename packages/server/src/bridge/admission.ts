@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
+import type { Transport } from "./config.ts";
 
 export type Pool = "judge" | "public";
 export type Route = "pstn" | "voice_sdk";
@@ -12,13 +13,18 @@ export type PoolConfig = { pool: Pool; capMicros: number; maxConcurrent: number 
 export const RATES_MICROS_PER_MIN = { pstn: 8_500, voice_sdk: 4_000, relay: 70_000 } as const;
 export const MODEL_RESERVE_MICROS = 150_000;
 
+export function publishedRateMicrosFor(route: Route, durationMs: number): number {
+  const minutes = Math.max(1, Math.ceil(durationMs / 60_000));
+  return minutes * (RATES_MICROS_PER_MIN[route] + RATES_MICROS_PER_MIN.relay);
+}
+
 export function reserveMicrosFor(route: Route, maxCallSeconds: number): number {
-  const billedMinutes = Math.ceil((maxCallSeconds + 5) / 60);
-  return billedMinutes * (RATES_MICROS_PER_MIN[route] + RATES_MICROS_PER_MIN.relay) + MODEL_RESERVE_MICROS;
+  return publishedRateMicrosFor(route, (maxCallSeconds + 5) * 1000) + MODEL_RESERVE_MICROS;
 }
 
 export type Admission = {
   admissionId: string;
+  incidentId: string | null;
   callSid: string | null;
   pool: Pool;
   route: Route;
@@ -32,11 +38,13 @@ export type AdmitResult = { admitted: true; admission: Admission; duplicate: boo
 
 export class Admissions {
   private readonly db: pg.Pool;
+  private readonly transport: Transport["kind"];
   readonly maxCallSeconds: number;
 
-  constructor(db: pg.Pool, maxCallSeconds: number) {
+  constructor(db: pg.Pool, maxCallSeconds: number, transport: Transport["kind"]) {
     this.db = db;
     this.maxCallSeconds = maxCallSeconds;
+    this.transport = transport;
   }
 
   async configurePools(pools: PoolConfig[]): Promise<void> {
@@ -49,7 +57,7 @@ export class Admissions {
     }
   }
 
-  async admit(input: { callSid: string | null; pool: Pool; route: Route; role: Role; holdSeconds?: number }): Promise<AdmitResult> {
+  async admit(input: { incidentId: string; callSid: string | null; pool: Pool; route: Route; role: Role; holdSeconds?: number }): Promise<AdmitResult> {
     const client = await this.db.connect();
     try {
       await client.query("BEGIN");
@@ -77,9 +85,9 @@ export class Admissions {
       await client.query("UPDATE pageout.budget_pools SET reserved_micros = reserved_micros + $2, active = active + 1 WHERE pool = $1", [input.pool, reserve]);
       const row = (
         await client.query(
-          `INSERT INTO pageout.admissions (admission_id, call_sid, pool, route, role, reserved_micros, status, deadline_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + make_interval(secs => $8)) RETURNING *`,
-          [randomUUID(), input.callSid, input.pool, input.route, input.role, reserve, input.callSid ? "active" : "token_issued", input.holdSeconds ?? this.maxCallSeconds],
+          `INSERT INTO pageout.admissions (admission_id, call_sid, pool, route, role, reserved_micros, status, deadline_at, incident_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + make_interval(secs => $8), $9) RETURNING *`,
+          [randomUUID(), input.callSid, input.pool, input.route, input.role, reserve, input.callSid ? "active" : "token_issued", input.holdSeconds ?? this.maxCallSeconds, input.incidentId],
         )
       ).rows[0];
       await client.query("COMMIT");
@@ -95,8 +103,9 @@ export class Admissions {
   async bindToken(admissionId: string, callSid: string): Promise<Admission | null> {
     const row = (
       await this.db.query(
-        `UPDATE pageout.admissions SET call_sid = $2, status = 'active', deadline_at = clock_timestamp() + make_interval(secs => $3)
-         WHERE admission_id = $1 AND status = 'token_issued' AND deadline_at > clock_timestamp() RETURNING *`,
+        `UPDATE pageout.admissions AS a SET call_sid = $2, status = 'active', admitted_at = clock_timestamp(), deadline_at = clock_timestamp() + make_interval(secs => $3)
+         WHERE admission_id = $1 AND status = 'token_issued' AND deadline_at > clock_timestamp()
+           AND EXISTS (SELECT 1 FROM pageout.incidents WHERE id = a.incident_id AND stage <> 'handed_off') RETURNING *`,
         [admissionId, callSid, this.maxCallSeconds],
       )
     ).rows[0];
@@ -108,19 +117,31 @@ export class Admissions {
     return row ? toAdmission(row) : null;
   }
 
-  async end(callSid: string, reason: string): Promise<boolean> {
+  async end(callSid: string, reason: string): Promise<Admission | null> {
     const client = await this.db.connect();
     try {
       await client.query("BEGIN");
       const row = (
         await client.query(
-          "UPDATE pageout.admissions SET status = 'ended', ended_at = clock_timestamp(), end_reason = $2 WHERE call_sid = $1 AND status = 'active' RETURNING pool",
+          "UPDATE pageout.admissions SET status = 'ended', ended_at = clock_timestamp(), end_reason = $2 WHERE call_sid = $1 AND status = 'active' RETURNING *",
           [callSid, reason],
         )
       ).rows[0];
-      if (row) await client.query("UPDATE pageout.budget_pools SET active = active - 1 WHERE pool = $1", [row.pool]);
+      if (row) {
+        let spend = 0;
+        if (this.transport === "twilio") {
+          const model = await client.query("SELECT coalesce(sum(cost_micros), 0) AS cost FROM pageout.llm_calls WHERE call_sid = $1", [callSid]);
+          spend = publishedRateMicrosFor(row.route, row.ended_at.getTime() - row.admitted_at.getTime()) + Number(model.rows[0].cost);
+        }
+        await client.query(
+          "UPDATE pageout.budget_pools SET active = active - 1, reserved_micros = LEAST(cap_micros, reserved_micros - $2 + $3) WHERE pool = $1",
+          [row.pool, row.reserved_micros, spend],
+        );
+        await client.query("UPDATE pageout.admissions SET reserved_micros = $2 WHERE admission_id = $1", [row.admission_id, spend]);
+        row.reserved_micros = spend;
+      }
       await client.query("COMMIT");
-      return Boolean(row);
+      return row ? toAdmission(row) : null;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -162,13 +183,13 @@ export class Admissions {
     return rows.map(toAdmission);
   }
 
-  async since(openedAt: string): Promise<(Admission & { admittedAt: string; endedAt: string | null; endReason: string | null })[]> {
-    const rows = (await this.db.query("SELECT * FROM pageout.admissions WHERE admitted_at >= $1 ORDER BY admitted_at", [openedAt])).rows;
+  async forIncident(incidentId: string): Promise<(Admission & { admittedAt: string; endedAt: string | null; endReason: string | null })[]> {
+    const rows = (await this.db.query("SELECT * FROM pageout.admissions WHERE incident_id = $1 ORDER BY admitted_at", [incidentId])).rows;
     return rows.map((r) => ({ ...toAdmission(r), admittedAt: r.admitted_at.toISOString(), endedAt: r.ended_at?.toISOString() ?? null, endReason: r.end_reason }));
   }
 
-  async liveCount(): Promise<number> {
-    return Number((await this.db.query("SELECT count(*) FROM pageout.admissions WHERE status <> 'ended'")).rows[0].count);
+  async liveCount(incidentId: string): Promise<number> {
+    return Number((await this.db.query("SELECT count(*) FROM pageout.admissions WHERE incident_id = $1 AND status <> 'ended'", [incidentId])).rows[0].count);
   }
 
   async pools(): Promise<{ pool: string; capMicros: number; reservedMicros: number; maxConcurrent: number; active: number }[]> {
@@ -180,6 +201,7 @@ export class Admissions {
 function toAdmission(row: Record<string, any>): Admission {
   return {
     admissionId: row.admission_id,
+    incidentId: row.incident_id,
     callSid: row.call_sid,
     pool: row.pool,
     route: row.route,

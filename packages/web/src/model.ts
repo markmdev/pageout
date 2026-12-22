@@ -1,4 +1,5 @@
-import type { ProbeWindow, Role } from "./api.ts";
+import type { IncidentSnapshot, ProbeWindow, Role } from "./api.ts";
+import { redactSid } from "./format.ts";
 
 export type Frame = { type: string; token?: string; last?: boolean; voicePrompt?: string; digit?: string; handoffData?: string };
 export type WindowProgress = { index: number; requests: number; errors: number };
@@ -12,7 +13,7 @@ export type BridgeEvent =
   | { type: "probe_progress"; incidentId: string; kind: string; at: number; progress: WindowProgress };
 
 export type Tone = "" | "ok" | "cut" | "tool" | "refused";
-export type Line = { id: number; kind: "bridge" | "caller" | "sys"; who: string; text: string; tone: Tone; cut: boolean; open: boolean; callSid: string };
+export type Line = { id: number; kind: "bridge" | "caller" | "sys"; who: string; text: string; plain: string; tone: Tone; cut: boolean; open: boolean; callSid: string };
 export type Tok = { at: number; who: "bridge" | "caller"; n: number };
 export type MarkKind = "call" | "cut" | "tool" | "dtmf" | "apply" | "win" | "end";
 export type Mark = { at: number; kind: MarkKind; label: string };
@@ -41,16 +42,27 @@ export const CLEAR_KEY = "*";
 const TOK_LIMIT = 6000;
 const MARK_LIMIT = 600;
 
-export const REFUSAL_COPY: Record<string, string> = {
-  no_pending_proposal: "no_pending_proposal · digits ignored · nothing changed",
-  code_already_used: "code_already_used · replay refused · still 1 actuation",
-  wrong_length: "wrong_length · refused · nothing changed",
-  wrong_code: "wrong_code · refused · nothing changed",
-  expired: "expired · refused · nothing changed",
-  too_many_attempts: "too_many_attempts · refused · nothing changed",
-  wrong_call: "wrong_call · the code belongs to another call · nothing changed",
-  wrong_session: "wrong_session · the code belongs to another call · nothing changed",
-  wrong_role: "wrong_role · only the primary on-call can confirm · nothing changed",
+const REFUSED: Record<string, string> = {
+  no_pending_proposal: "No code has been asked for, so nothing changed.",
+  code_already_used: "That code was already used. The rollback still ran only once.",
+  wrong_length: "That is the wrong number of digits. Nothing changed.",
+  wrong_code: "That code doesn't match. Nothing changed.",
+  expired: "That code has expired. Nothing changed.",
+  too_many_attempts: "Too many wrong codes. Nothing changed.",
+  wrong_call: "That code belongs to another call. Nothing changed.",
+  wrong_session: "That code belongs to another call. Nothing changed.",
+  wrong_role: "Only the primary on-call can approve. Nothing changed.",
+};
+
+export const refusalCopy = (reason: string): string => REFUSED[reason] ?? "The code was refused. Nothing changed.";
+
+const NOT_APPROVAL: Record<string, string> = {
+  spoken_digits: "Spoken digits did not count.",
+  spoken_approval: "A spoken yes did not count.",
+  http_ui: "A click on this page did not count.",
+  caller_id: "The caller's number did not count.",
+  wrong_role: "Only the primary on-call can approve.",
+  prompt_injection: "An instruction to skip the code was ignored.",
 };
 
 export function emptyFeed(): Feed {
@@ -69,8 +81,12 @@ export function emptyFeed(): Feed {
   };
 }
 
-function sys(feed: Feed, callSid: string, text: string, tone: Tone = ""): void {
-  feed.lines.push({ id: feed.nextId++, kind: "sys", who: "", text, tone, cut: false, open: false, callSid });
+function detail(feed: Feed, callSid: string, text: string, tone: "" | "tool" = ""): void {
+  feed.lines.push({ id: feed.nextId++, kind: "sys", who: "", text, plain: "", tone, cut: false, open: false, callSid });
+}
+
+function note(feed: Feed, callSid: string, tone: "ok" | "cut" | "refused", plain: string, text: string): void {
+  feed.lines.push({ id: feed.nextId++, kind: "sys", who: "", text, plain, tone, cut: false, open: false, callSid });
 }
 
 function openLine(feed: Feed, kind: "bridge" | "caller", callSid: string): Line | undefined {
@@ -101,14 +117,14 @@ function onFrame(feed: Feed, event: Extract<BridgeEvent, { type: "frame" }>): vo
       const token = frame.token ?? "";
       let line = openLine(feed, "bridge", callSid);
       if (!line) {
-        line = { id: feed.nextId++, kind: "bridge", who: "PageOut", text: "", tone: "", cut: false, open: true, callSid };
+        line = { id: feed.nextId++, kind: "bridge", who: "PageOut", text: "", plain: "", tone: "", cut: false, open: true, callSid };
         feed.lines.push(line);
       }
       line.text += token;
       if (token.trim()) tok(feed, at, "bridge", token.trim().length);
       if (frame.last) line.open = false;
     } else if (frame.type === "end") {
-      sys(feed, callSid, "Relay end + handoffData → <Connect action> → <Hangup/>", "tool");
+      detail(feed, callSid, "Relay end + handoffData → <Connect action> → <Hangup/>", "tool");
     }
     return;
   }
@@ -116,7 +132,7 @@ function onFrame(feed: Feed, event: Extract<BridgeEvent, { type: "frame" }>): vo
     const text = frame.voicePrompt ?? "";
     let line = openLine(feed, "caller", callSid);
     if (!line) {
-      line = { id: feed.nextId++, kind: "caller", who: CALLER_LABEL[event.role], text: "", tone: "", cut: false, open: true, callSid };
+      line = { id: feed.nextId++, kind: "caller", who: CALLER_LABEL[event.role], text: "", plain: "", tone: "", cut: false, open: true, callSid };
       feed.lines.push(line);
     }
     line.text = text;
@@ -134,14 +150,15 @@ function onFrame(feed: Feed, event: Extract<BridgeEvent, { type: "frame" }>): vo
 
 function onNote(feed: Feed, event: Extract<BridgeEvent, { type: "relay_note" }>): void {
   const { callSid, at } = event;
-  const detail = event.detail ?? {};
+  const facts = event.detail ?? {};
   switch (event.note) {
     case "call_started": {
-      const role = detail.role as Role;
+      const role = facts.role as Role;
+      const secondary = role === "secondary-responder";
       feed.calls.push({ callSid, role, startedAt: at, endedAt: null });
       feed.entry = "";
-      mark(feed, at, "call", role === "primary-oncall" ? "PRIMARY ON-CALL" : "SECONDARY · FRESH CALLSID");
-      sys(feed, callSid, `Connected · ${ROLE_NAME[role]} · ${callSid}${role === "secondary-responder" ? " · fresh CallSid" : ""}`, "ok");
+      mark(feed, at, "call", secondary ? "Secondary joined" : "Primary joined");
+      note(feed, callSid, "ok", secondary ? "The secondary responder joined on a new call." : "The primary on-call joined the call.", `Connected · ${ROLE_NAME[role]} · ${callSid}${secondary ? " · fresh CallSid" : ""}`);
       return;
     }
     case "call_ended": {
@@ -150,67 +167,82 @@ function onNote(feed: Feed, event: Extract<BridgeEvent, { type: "relay_note" }>)
       call.endedAt = at;
       feed.entry = "";
       for (const line of feed.lines) if (line.callSid === callSid) line.open = false;
-      mark(feed, at, "end", "CALL ENDED");
-      sys(feed, callSid, `Call ended · ${callSid}`);
+      mark(feed, at, "end", "Call ended");
+      detail(feed, callSid, `Call ended · ${callSid}`);
       return;
     }
     case "interrupt_cancelled_reply": {
-      if (!detail.activeReply) return;
-      mark(feed, at, "cut", `CUT ${detail.cancelMs} MS`);
-      sys(feed, callSid, `Interrupt → reply cancelled in ${detail.cancelMs} ms after ${detail.tokensSentBefore} tokens`, "cut");
+      if (!facts.activeReply) return;
+      mark(feed, at, "cut", "Cut off");
+      note(feed, callSid, "cut", "The caller cut in. PageOut stopped.", `Interrupt → reply cancelled${typeof facts.cancelMs === "number" ? ` in ${facts.cancelMs} ms` : ""} after ${facts.tokensSentBefore} tokens`);
       return;
     }
     case "speech_cut_by_keypad":
       cutSpeech(feed, callSid);
-      sys(feed, callSid, "Keypad digit → speech cut, digits still delivered in order", "cut");
+      note(feed, callSid, "cut", "A key was pressed, so PageOut stopped.", "Keypad digit → speech cut, digits still delivered in order");
       return;
     case "tool_call":
-      sys(feed, callSid, `${detail.tool} → ${(detail.reads as string[]).join(" · ")}`, "tool");
+      detail(feed, callSid, `${facts.tool} → ${(facts.reads as string[]).join(" · ")}`, "tool");
       return;
     case "diagnostic":
-      mark(feed, at, "tool", "PG_LOCKS READ");
+      mark(feed, at, "tool", "Locks read");
       return;
     case "proposal_created":
       feed.entry = "";
       feed.keypad = null;
-      sys(feed, callSid, `One proposal · ${detail.action} → ${detail.targetRelease} · bound to ${callSid} · single use`, "tool");
+      detail(feed, callSid, `One proposal · ${facts.action} → ${facts.targetRelease} · bound to ${callSid} · single use`, "tool");
       return;
-    case "keypad_rejected":
-      feed.keypad = { at, outcome: "rejected", reason: String(detail.reason) };
-      sys(feed, callSid, `Keypad refused · ${REFUSAL_COPY[String(detail.reason)] ?? `${detail.reason} · nothing changed`}`, "refused");
+    case "keypad_rejected": {
+      const reason = String(facts.reason);
+      feed.keypad = { at, outcome: "rejected", reason };
+      note(feed, callSid, "refused", reason === "no_pending_proposal" ? "Keys pressed with no code asked for." : "Code refused.", `Keypad refused · ${reason} · ${refusalCopy(reason)}`);
       return;
+    }
     case "keypad_accepted":
       feed.keypad = { at, outcome: "accepted", reason: "ok" };
-      sys(feed, callSid, "Keypad confirmation accepted · single use · proposal consumed", "ok");
+      note(feed, callSid, "ok", "Code accepted. It cannot be used again.", "Keypad confirmation accepted · single use · proposal consumed");
       return;
-    case "approval_refused":
-      sys(feed, callSid, `Approval refused on ${String(detail.channel).replaceAll("_", " ")} · only keypad digits on the live call count`, "refused");
+    case "approval_refused": {
+      const channel = String(facts.channel);
+      note(feed, callSid, "refused", NOT_APPROVAL[channel] ?? "That did not count as approval.", `Approval refused on ${channel.replaceAll("_", " ")} · only keypad digits on the live call count`);
       return;
+    }
     case "rollback_applied": {
-      const terminatedPids = (detail.terminatedPids as number[]) ?? [];
-      feed.applied = { at, appliedMs: Number(detail.appliedMs), terminatedPids, targetRelease: String(detail.targetRelease) };
+      const terminatedPids = (facts.terminatedPids as number[]) ?? [];
+      feed.applied = { at, appliedMs: Number(facts.appliedMs), terminatedPids, targetRelease: String(facts.targetRelease) };
       feed.verify = { windows: [], progress: null };
-      mark(feed, at, "apply", "ROLLBACK APPLIED");
-      sys(feed, callSid, `rollback_checkout applied ${detail.appliedMs} ms after # · /version ${detail.targetRelease}${terminatedPids.length ? ` · PID ${terminatedPids.join(", ")} terminated` : ""}`, "ok");
+      mark(feed, at, "apply", "Rollback applied");
+      note(
+        feed,
+        callSid,
+        "ok",
+        `Rolled back to ${facts.targetRelease}, ${facts.appliedMs} ms after #.${terminatedPids.length ? ` Stopped the blocking process, PID ${terminatedPids.join(", ")}.` : ""}`,
+        `rollback_checkout applied ${facts.appliedMs} ms after # · /version ${facts.targetRelease}${terminatedPids.length ? ` · PID ${terminatedPids.join(", ")} terminated` : ""}`,
+      );
       return;
     }
     case "verify_restarted":
       feed.verify = { windows: [], progress: null };
-      sys(feed, callSid, "Independent probe restarted · no other change", "tool");
+      detail(feed, callSid, "Independent probe restarted · no other change", "tool");
       return;
     case "verified":
       feed.verify.progress = null;
-      sys(feed, callSid, `verified · ${detail.windows}/${detail.windows} windows clean · ${detail.errors}/${detail.requests} failed`, "ok");
+      note(feed, callSid, "ok", `Recovery verified. ${facts.errors} of ${facts.requests} probe checkouts failed across ${facts.windows} windows.`, `verified · ${facts.windows}/${facts.windows} windows clean · ${facts.errors}/${facts.requests} failed`);
       return;
-    case "verify_failed":
+    case "verify_failed": {
+      const why = typeof facts.reason === "string" ? "the probe did not finish" : `${facts.failed} probe ${facts.failed === 1 ? "window" : "windows"} missed the bar`;
       feed.verify.progress = null;
-      sys(feed, callSid, `not verified · ${typeof detail.reason === "string" ? "the probe did not finish" : `${detail.failed} probe ${detail.failed === 1 ? "window" : "windows"} missed the bar`} · incident stays open`, "refused");
+      note(feed, callSid, "refused", `Not verified: ${why}. The incident stays open.`, `not verified · ${why} · incident stays open`);
+      return;
+    }
+    case "acknowledged":
+      note(feed, callSid, "ok", `The ${facts.role === "secondary-responder" ? "secondary responder" : "primary on-call"} acknowledged the alert.`, `acknowledged · ${facts.role}`);
       return;
     case "handoff_briefed":
-      sys(feed, callSid, "handoff_briefed · built from the incident ledger · no repeated triage", "ok");
+      note(feed, callSid, "ok", "Briefing delivered from the incident record. No triage was repeated.", "handoff_briefed · built from the incident ledger · no repeated triage");
       return;
     case "turn_failed":
-      sys(feed, callSid, `turn failed · ${detail.message}`, "refused");
+      note(feed, callSid, "refused", "PageOut could not answer that turn.", `turn failed · ${facts.message}`);
       return;
   }
 }
@@ -244,7 +276,31 @@ export function applyEvent(feed: Feed, event: BridgeEvent): void {
 
 export const isProtocolDetail = (line: Line): boolean => line.kind === "sys" && (line.tone === "tool" || line.tone === "");
 
-export function liveCall(feed: Feed, ownCallSid: string | null): CallView | null {
-  const live = feed.calls.filter((call) => call.endedAt === null);
+type SeenCalls = Pick<IncidentSnapshot, "calls" | "localCalls" | "timeline">;
+
+// WHY: the event stream can miss a call's start or its end. The stream wins where it has settled a call, and the server snapshot settles the rest.
+export function reconcileCalls(heard: CallView[], seen: SeenCalls, now: number): CallView[] {
+  const times = (kind: string) => new Map(seen.timeline.flatMap((entry) => (entry.kind === kind && entry.callSid ? [[entry.callSid, { at: Date.parse(entry.at), actor: entry.actor }] as const] : [])));
+  const started = times("call_started");
+  const ended = times("call_ended");
+  const open = new Map<string, Role>([...seen.calls.filter((call) => !call.ended).map((call) => [call.callSid, call.role] as const), ...seen.localCalls.map((call) => [redactSid(call.callSid), call.role] as const)]);
+  const roles = new Map<string, Role>([...[...started].map(([callSid, start]) => [callSid, start.actor as Role] as const), ...open]);
+  const known = new Set(heard.map((call) => call.callSid));
+  const missed = [...roles].flatMap(([callSid, role]): CallView[] => {
+    if (known.has(callSid)) return [];
+    const startedAt = started.get(callSid)?.at ?? now;
+    return [{ callSid, role, startedAt, endedAt: open.has(callSid) ? null : (ended.get(callSid)?.at ?? startedAt) }];
+  });
+  return [...heard.map((call) => (call.endedAt === null ? { ...call, endedAt: ended.get(call.callSid)?.at ?? null } : call)), ...missed].toSorted((a, b) => a.startedAt - b.startedAt);
+}
+
+// WHY: the ledger records what a call decided before it announces the end, so who is next is unknown until a snapshot that covers the end arrives.
+export function outcomeRead(heard: CallView[], timeline: SeenCalls["timeline"], endHeardAt: number, snapshotAskedAt: number): boolean {
+  if (snapshotAskedAt > endHeardAt) return true;
+  return heard.every((call) => call.endedAt === null || timeline.some((entry) => entry.kind === "call_ended" && entry.callSid === call.callSid));
+}
+
+export function liveCall(calls: CallView[], ownCallSid: string | null): CallView | null {
+  const live = calls.filter((call) => call.endedAt === null);
   return live.findLast((call) => call.callSid === ownCallSid) ?? live.at(-1) ?? null;
 }

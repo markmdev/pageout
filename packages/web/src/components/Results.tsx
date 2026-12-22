@@ -1,8 +1,10 @@
-import { useState, useSyncExternalStore } from "react";
-import { api, type ProbeWindow, type Receipt, type Receipts, type RunReceipt, type Standing } from "../api.ts";
+import { useState } from "react";
+import { api, type IncidentSummary, type ProbeWindow, type Receipt, type Receipts, type RunReceipt, type Standing } from "../api.ts";
 import { clock, day, median, ms, pct, plural, seconds, unfinishedAttempts, usd } from "../format.ts";
-import { liveStore } from "../liveStore.ts";
-import { firstTokenRow, pastRunKind, refusalRows, releaseRow, voiceLoopBasis, type Source } from "../receipts.ts";
+import { liveStore, useLiveStore } from "../liveStore.ts";
+import { stageLabel } from "../queue.ts";
+import { orderedReads } from "../reads.ts";
+import { firstTokenRow, hasRunbookEvidence, interruptValue, ledgerTab, openQuestionRows, pastRunKind, refusalRows, releaseRow, voiceLoopBasis, type Source } from "../receipts.ts";
 import { Leaders } from "./Evidence.tsx";
 import { Foot } from "./Foot.tsx";
 import { Strip } from "./Strip.tsx";
@@ -20,11 +22,13 @@ const AFTER_NOTE: Record<Standing["state"], string | null> = {
 
 const PLANNER_BOUNDARY = "5 read or propose tools · none can confirm or execute";
 
-function plannerRows(receipt: Receipt): { label: string; value: string }[] {
+function plannerRows(receipt: Receipt, evidence: boolean): { label: string; value: string }[] {
   const planner = receipt.planner;
   if (planner.mode === "deterministic") {
+    const router = { label: "Planner", value: `Deterministic router · ${receipt.transport === "local" ? "$0 local mode" : "$0 model spend"}` };
+    if (!evidence) return [router, { label: "Language model", value: "none in this run" }];
     return [
-      { label: "Planner", value: `Deterministic router · ${receipt.transport === "local" ? "$0 local mode" : "$0 model spend"}` },
+      router,
       { label: "Language model", value: "none · ANTHROPIC_API_KEY is not set" },
       { label: "Refusals", value: "decided in code · logged in the ledger" },
       { label: "Approval", value: "keypad digits on the live call only" },
@@ -67,10 +71,9 @@ function WindowRows({ label, run, bad }: { label(w: ProbeWindow): string; run: R
   );
 }
 
-function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; calibration: RunReceipt | null; receipts: Receipts; source: Source }) {
+function Measured({ receipt, calibration, source, standing, actuated }: { receipt: Receipt; calibration: RunReceipt | null; source: Source; standing: Standing | null; actuated: string | null }) {
   const base = receipt.baseline?.windows[0] ?? null;
   const verify = receipt.verify;
-  const standing = source === "live" ? receipts.standing : null;
   const state = standing?.state ?? (verify ? (verify.passed ? "recovered" : "not_verified") : receipt.rollback ? "verifying" : "open");
   const note = standing?.verification?.outcome === "interrupted" ? "the probe stopped before it finished, so recovery is unknown" : AFTER_NOTE[state];
   const measured = note ? null : verify;
@@ -81,17 +84,7 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
   const probe = receipt.probe;
   const bar = (receipt.baseline ?? verify)?.thresholds ?? probe?.thresholds ?? null;
   const total = probe ? Math.round((probe.windowMs / 1000) * probe.rps) : (base?.requests ?? 0);
-  const actuations = source === "live" ? receipts.actuations : receipt.rollback ? { attempts: receipt.rollback.actuations, completed: receipt.rollback.actuations } : null;
-  const actuated = actuations ? `${plural(actuations.completed, "actuation")}${unfinishedAttempts(actuations)}` : null;
   const blocker = receipt.diagnosis?.snapshot.blockers[0];
-  const turns = receipt.voice.turns.map((t) => t.firstTokenMs);
-  const interrupt = receipt.voice.interrupts.find((i) => i.activeReply);
-  const simulated = receipt.transport === "local";
-  const reserved = receipt.calls.reduce((n, c) => n + c.reservedMicros, 0);
-  const atRates = receipt.calls.reduce((n, c) => n + (c.publishedRateMicros ?? 0), 0);
-  const tests = receipts.tests;
-  const refused = refusalRows(receipt.refusals);
-  const intake = source === "recorded" ? receipts.recorded?.intake : undefined;
 
   return (
     <>
@@ -108,7 +101,7 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
             <Strip total={total} sequence={base?.sequence ?? ""} count={base?.requests ?? 0} good={false} />
           </div>
           <i className="to">→</i>
-          <div className={`a${state === "not_verified" || state === "apply_failed" ? " unverified" : ""}`} data-testid="after-rollback">
+          <div className={`a${state === "not_verified" || state === "apply_failed" ? " unverified" : measured ? "" : " waiting"}`} data-testid="after-rollback">
             <span>After rollback · {receipt.rollback?.targetRelease ?? (state === "apply_failed" ? "rollback did not complete" : "not rolled back yet")}</span>
             <b>{measured ? `${afterErrors}/${afterRequests} failed` : "—"}</b>
             <em>{measured ? `${clean}/${after.length} windows clean · worst p99 ${ms(Math.max(...after.map((w) => w.p99Ms)))}` : (note ?? "no probe result recorded")}</em>
@@ -161,7 +154,7 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
                 { label: "Held", value: seconds(blocker.heldMs) },
                 { label: "Waiting", value: plural(receipt.diagnosis!.snapshot.waitingTotal, "checkout backend") },
                 { label: "Query", value: blocker.query },
-                ...receipt.openQuestions.map((question) => ({ label: "Still open", value: question, kind: "open" })),
+                ...openQuestionRows(receipt.openQuestions),
               ]}
             />
           ) : (
@@ -198,7 +191,36 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
           )}
         </section>
       </div>
+    </>
+  );
+}
 
+function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; calibration: RunReceipt | null; receipts: Receipts; source: Source }) {
+  const standing = source === "live" ? receipts.standing : null;
+  const actuations = source === "live" ? receipts.actuations : receipt.rollback ? { attempts: receipt.rollback.actuations, completed: receipt.rollback.actuations } : null;
+  const actuated = actuations ? `${plural(actuations.completed, "actuation")}${unfinishedAttempts(actuations)}` : null;
+  const turns = receipt.voice.turns.map((t) => t.firstTokenMs);
+  const interrupt = receipt.voice.interrupts.find((i) => i.activeReply);
+  const simulated = receipt.transport === "local";
+  const reserved = receipt.calls.reduce((n, c) => n + c.reservedMicros, 0);
+  const atRates = receipt.calls.reduce((n, c) => n + (c.publishedRateMicros ?? 0), 0);
+  const tests = receipts.tests;
+  const refused = refusalRows(receipt.refusals);
+  const intake = source === "recorded" ? receipts.recorded?.intake : undefined;
+  const evidence = hasRunbookEvidence(receipt);
+
+  return (
+    <>
+      {evidence ? (
+        <Measured receipt={receipt} calibration={calibration} source={source} standing={standing} actuated={actuated} />
+      ) : (
+        <section className="rs" data-testid="no-runbook">
+          <h2 className="rh">{receipt.incident.title}</h2>
+          <p className="rd">Nothing has been measured or changed on {receipt.incident.service} for this incident: no probe run, no checks, no fix. An incident on a service without a runbook is briefed, acknowledged and handed off.</p>
+        </section>
+      )}
+
+      {(evidence || refused.length > 0) && (
       <section className="rs" data-testid="refusals">
         <h3 className="rh">
           Refused approvals · {plural(receipt.refusals.length, "refusal")} in this run{actuated ? ` · ${actuated}` : ""}
@@ -237,6 +259,7 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
           <p className="none">No approval attempt was refused in this run.</p>
         )}
       </section>
+      )}
 
       <div className="two">
         <section className="rs" data-testid="voice-loop">
@@ -245,7 +268,7 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
           <Leaders
             rows={[
               { label: "Measured on", value: voiceLoopBasis(receipt) },
-              { label: "Interrupt → reply cancelled", value: interrupt?.cancelMs != null ? `${interrupt.cancelMs} ms` : "no barge-in in this run" },
+              { label: "Interrupt → reply cancelled", value: interruptValue(interrupt) },
               { label: "Tokens sent before the cut", value: interrupt ? String(interrupt.tokensSentBefore) : "—" },
               firstTokenRow(turns),
               { label: "Caller-heard latency", value: "not measured by the bridge" },
@@ -254,10 +277,10 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
         </section>
         <section className="rs">
           <h3 className="rh">Admission and call control</h3>
-          <p className="rd">Each call reserves its full time limit plus a $0.15 model allowance before it is answered. Judge and public pools are kept apart. {RATE_NOTE}</p>
+          <p className="rd">Each call reserves its full time limit plus a $0.15 model allowance before it is answered. Calls with an invite code draw on their own capacity. {RATE_NOTE}</p>
           <Leaders
             rows={[
-              ...receipt.pools.map((p) => ({ label: `${p.pool} pool`, value: `${usd(p.reservedMicros)} reserved of ${usd(p.capMicros)} · ${p.active}/${p.maxConcurrent} lines in use` })),
+              ...receipt.pools.map((p) => ({ label: p.pool, value: `${usd(p.reservedMicros)} reserved of ${usd(p.capMicros)} · ${p.active}/${p.maxConcurrent} lines in use` })),
               {
                 label: "Calls in this incident",
                 value: receipt.calls.length
@@ -278,9 +301,11 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
         <p className="rd">
           {receipt.planner.mode === "llm"
             ? "A language model words the answers and picks which read to run. Spoken digits, a spoken approval, caller ID and prompt injection are refused in code before it is called, and it never receives the keypad code."
-            : "Every turn is routed by fixed rules in code. Setting ANTHROPIC_API_KEY adds a language model for freeform questions, under a hard spend cap, with the same keypad-only approval."}
+            : evidence
+              ? "Every turn is routed by fixed rules in code. Setting ANTHROPIC_API_KEY adds a language model for freeform questions, under a hard spend cap, with the same keypad-only approval."
+              : "Every turn is routed by fixed rules in code."}
         </p>
-        <Leaders rows={plannerRows(receipt)} />
+        <Leaders rows={plannerRows(receipt, evidence)} />
       </section>
 
       <section className="rs np">
@@ -295,7 +320,7 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
                 : "The language model only reads and proposes. No model request ran in this incident; approvals never depend on it."
               : "The planner in this run is deterministic intent routing with no language model. Approvals never depend on it."}
           </li>
-          <li>Sandbox scope: one isolated checkout service and one Postgres. No customer systems, no claim of production safety.</li>
+          {evidence && <li>Sandbox scope: one isolated checkout service and one Postgres. No customer systems, no claim of production safety.</li>}
         </ul>
       </section>
     </>
@@ -304,49 +329,55 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
 
 const RECEIPTS_EVERY_MS = 4000;
 
-const receiptsStore = liveStore<{ receipts: Receipts | null; failed: boolean }>({ receipts: null, failed: false }, (store) => {
+export const receiptsStore = (incidentId?: string | null) => liveStore<{ receipts: Receipts | null; failed: boolean }>({ receipts: null, failed: false }, (store) => {
   let closed = false;
-  const load = () => {
-    api.receipts().then(
-      (receipts) => !closed && store.set({ receipts, failed: false }),
-      () => !closed && store.set({ ...store.get(), failed: true }),
-    );
-  };
-  load();
-  const timer = window.setInterval(load, RECEIPTS_EVERY_MS);
+  const reads = orderedReads(
+    () => api.receipts(incidentId ?? undefined),
+    (answer) => {
+      if (!closed) store.set(answer.ok ? { receipts: answer.value, failed: false } : { ...store.get(), failed: true });
+    },
+  );
+  void reads.read();
+  const timer = window.setInterval(reads.poll, RECEIPTS_EVERY_MS);
   return () => {
     closed = true;
     window.clearInterval(timer);
   };
 });
 
-export function Results() {
-  const { receipts, failed } = useSyncExternalStore(receiptsStore.subscribe, receiptsStore.get);
+type ResultsProps = { incidentId?: string; incidents: IncidentSummary[] | null; onShow(incidentId: string): void };
+
+export function Results({ incidentId, incidents, onShow }: ResultsProps) {
+  const { receipts, failed } = useLiveStore(receiptsStore, incidentId);
   const [choice, setChoice] = useState<Source | null>(null);
 
   if (!receipts) return <main className="results">{failed ? <p className="none">The bridge is not answering.</p> : null}</main>;
-  const source: Source = choice ?? (receipts.live ? "live" : "recorded");
-  const receipt = source === "live" ? receipts.live : (receipts.recorded?.receipt ?? null);
+  const proven = receipts.recorded?.receipt ?? null;
+  const answered = receipts.live !== null && (receipts.live.rollback !== null || receipts.live.calls.length > 0);
+  const source: Source = proven && (!receipts.live || (choice ?? (answered ? "live" : "recorded")) === "recorded") ? "recorded" : "live";
+  const receipt = source === "live" ? receipts.live : proven;
+  const ledger = ledgerTab(receipts.live?.incident ?? null, incidents, failed);
+  const showLedger = () => {
+    setChoice("live");
+    if (ledger.incidentId && ledger.incidentId !== receipts.live?.incident.id) onShow(ledger.incidentId);
+  };
 
   return (
     <main className="results" data-testid="results">
       <section className="rs lead">
-        <div className="rk">
-          <span>Receipts · /results</span>
-          <div className="src" role="tablist" aria-label="Which run to show">
-            <button role="tab" aria-selected={source === "live"} className={source === "live" ? "cur" : ""} disabled={!receipts.live} onClick={() => setChoice("live")}>
-              This incident · {failed ? "not refreshing" : "live"}
-            </button>
-            <button role="tab" aria-selected={source === "recorded"} className={source === "recorded" ? "cur" : ""} disabled={!receipts.recorded} onClick={() => setChoice("recorded")}>
-              Recorded verification run
-            </button>
-          </div>
+        <div className="src" role="tablist" aria-label="Which incident to show">
+          <button role="tab" aria-selected={source === "live"} className={source === "live" ? "cur" : ""} disabled={ledger.incidentId === null} onClick={showLedger} data-testid="ledger-tab">
+            {ledger.label}
+          </button>
+          <button role="tab" aria-selected={source === "recorded"} className={source === "recorded" ? "cur" : ""} disabled={!proven} onClick={() => setChoice("recorded")} data-testid="recorded-tab">
+            {proven ? `${proven.incident.id} · ${proven.incident.resolvedAt ? "resolved" : "past run"}` : "No past run"}
+          </button>
         </div>
         <p className="rd" data-testid="receipt-source">
           {!receipt ? (
-            "No incident yet. Stage the fault on the bridge, then walk the call."
+            "No incident yet."
           ) : source === "live" ? (
-            `${receipt.incident.id} · ${receipt.incident.service} · stage ${receipt.incident.stage.replaceAll("_", " ")} · read from the incident ledger at ${clock(receipt.generatedAt)}. ${receipt.transport === "local" ? "Local Sandbox Bridge · Simulated Voice Transport." : "Twilio Conversation Relay."}`
+            `${receipt.incident.id} · ${receipt.incident.service} · ${stageLabel(receipt.incident.stage)} · read from the incident ledger at ${clock(receipt.generatedAt)}. ${receipt.transport === "local" ? "Local Sandbox Bridge · Simulated Voice Transport." : "Twilio Conversation Relay."}`
           ) : (
             <>
               <b>
@@ -362,6 +393,7 @@ export function Results() {
           </p>
         ) : (
           receipts.live &&
+          hasRunbookEvidence(receipts.live) &&
           !receipts.probeReachable && (
             <p className="rd" role="status" data-testid="probe-status">
               The independent probe is not answering right now. Everything here is read from the saved incident ledger.

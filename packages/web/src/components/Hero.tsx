@@ -1,7 +1,35 @@
+import type { MouseEvent } from "react";
+import { clock, stamp } from "../format.ts";
+import {
+  alertStatus,
+  hasNoRunbook,
+  LIVE_RELEASE,
+  noRunbookLine,
+  openFor,
+  plainHeroCopy,
+  recordedRun,
+  resolvedStory,
+  runbookOf,
+  runbookRows,
+  UNMEASURED,
+  type AnySnapshot,
+  type PlainSnapshot,
+  type ResolvedStory,
+  type RunbookRow,
+} from "../incidentCopy.ts";
+import { useNow } from "../useBridge.ts";
 import type { View } from "../view.ts";
+import { Strip } from "./Strip.tsx";
 
 const GATE = "Keypad confirm";
 const STAGES = ["Ingest", "Diagnose", "Propose", GATE, "Apply", "Verify", "Handoff"];
+const ACKNOWLEDGE = "Acknowledge";
+const ALERT_STAGES = ["Alert", ACKNOWLEDGE, "Handoff"];
+const AGE_TICK_MS = 30_000;
+
+type Navigate = (event: MouseEvent<HTMLAnchorElement>) => void;
+type Subject = { view: View; snapshot?: AnySnapshot } | { view?: undefined; snapshot: PlainSnapshot };
+type HeroProps = Subject & { rollbackTarget?: string; receiptsHref?: string; onNavigate?: Navigate };
 
 export function Beacon({ steady }: { steady: boolean }) {
   return (
@@ -13,50 +41,197 @@ export function Beacon({ steady }: { steady: boolean }) {
   );
 }
 
-export function Hero({ view }: { view: View }) {
-  const { hero } = view;
+function Runbook({ name, rows }: { name: string; rows: RunbookRow[] }) {
   return (
-    <section className="hero">
-      <div className="fig">
-        <div>
-          <span data-testid="hero-number">{hero.big}</span>
-          <sup>%</sup>
-        </div>
-        <small>{hero.caption}</small>
-      </div>
-      <div className="say">
-        <p className="kick">
-          <Beacon steady={view.applied} />
-          <span data-testid="hero-kicker">{hero.kicker}</span>
-        </p>
-        <h1>{hero.title}</h1>
-        <p className="sub">{hero.sub}</p>
-      </div>
-      <dl className="stats">
-        <div>
-          <dt>Failed</dt>
-          <dd data-testid="hero-failed">{hero.failed}</dd>
-        </div>
-        <div>
-          <dt data-testid="hero-p99-label">{hero.p99Label}</dt>
-          <dd>{hero.p99}</dd>
-        </div>
-        <div>
-          <dt>Release on /version</dt>
-          <dd className="rel" data-testid="live-release">
-            {hero.release}
-          </dd>
-        </div>
+    <section className="runbook" aria-label={`${name} runbook`} data-testid="runbook">
+      <h2>
+        <code>{name}</code> runbook
+      </h2>
+      <dl>
+        {rows.map((row) => (
+          <div key={row.label}>
+            <dt>{row.label}</dt>
+            <dd>
+              <span>
+                {row.text}
+                {row.value && (
+                  <>
+                    {" "}
+                    <code>{row.value}</code>
+                  </>
+                )}
+              </span>
+              {row.note && <small data-tone={row.note.tone}>{row.note.text}</small>}
+            </dd>
+          </div>
+        ))}
       </dl>
     </section>
   );
 }
 
-export function Stages({ view }: { view: View }) {
+function Resolved({ story, receiptsHref, onNavigate }: { story: ResolvedStory; receiptsHref: string; onNavigate?: Navigate }) {
+  return (
+    <div className="resolved" data-testid="resolved-story">
+      <div className="proof">
+        {story.before && (
+          <div className="was" data-testid="resolved-before">
+            <p>
+              <b>
+                {story.before.errors}/{story.before.requests}
+              </b>{" "}
+              failed
+            </p>
+            <Strip total={story.before.requests} sequence={story.before.sequence} count={story.before.requests} good={false} />
+            <small>
+              Before, on <code>{story.before.release}</code>
+            </small>
+          </div>
+        )}
+        {story.after && (
+          <div className="now" data-testid="resolved-after">
+            <p>
+              <b>
+                {story.after.errors}/{story.after.requests}
+              </b>{" "}
+              failed
+            </p>
+            <Strip total={story.after.requests} sequence={story.after.sequence} count={story.after.requests} good />
+            <small>
+              After
+              {story.after.release && (
+                <>
+                  , on <code>{story.after.release}</code>
+                </>
+              )}
+            </small>
+          </div>
+        )}
+        {story.recoveredIn && (
+          <div className="took" data-testid="resolved-recovery">
+            <p>
+              <b>{story.recoveredIn}</b>
+            </p>
+            <small>From keypad code to verified recovery</small>
+          </div>
+        )}
+      </div>
+      {story.lines.length > 0 && (
+        <section className="story" aria-label="Recorded call">
+          <h2>From the recorded call</h2>
+          <ol>
+            {story.lines.map((line) => (
+              <li key={`${line.at} ${line.note}`} data-tone={line.tone}>
+                <time dateTime={new Date(line.at).toISOString()}>{clock(new Date(line.at).toISOString())}</time>
+                <b>{line.who}</b>
+                <p>
+                  {line.said && <q>{line.said}</q>} {line.note}
+                </p>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+      {story.handoff && (
+        <section className="note" aria-label="Handoff note" data-testid="resolved-handoff">
+          <h2>Handoff note</h2>
+          <blockquote>{story.handoff.spoken}</blockquote>
+          <small>Spoken to the next responder on a fresh call</small>
+        </section>
+      )}
+      <a className="receipts-link" href={receiptsHref} onClick={onNavigate} data-testid="resolved-receipts">
+        Open the full receipts
+        <svg viewBox="0 0 14 14" aria-hidden="true">
+          <path d="M3 7h8M7.5 3.5 11 7l-3.5 3.5" />
+        </svg>
+      </a>
+    </div>
+  );
+}
+
+export function Hero({ view, snapshot, rollbackTarget, receiptsHref = "/results", onNavigate }: HeroProps) {
+  const hero = view ? view.hero : plainHeroCopy(snapshot);
+  const now = useNow(AGE_TICK_MS, 0);
+  const recorded = recordedRun(snapshot);
+  const story = recorded && resolvedStory(recorded);
+  const runbook = runbookOf(snapshot);
+  const alertOnly = hasNoRunbook(snapshot);
+  const figures = !story && hero.measured;
+  return (
+    <section className="hero">
+      <header className="hero-head">
+        <h1>{hero.title}</h1>
+        <p className="meta">
+          <code>{hero.id}</code>
+          <code>{hero.service}</code>
+          <b data-resolved={hero.resolved || undefined}>{hero.severity}</b>
+          {hero.resolvedAt ? (
+            <time dateTime={hero.resolvedAt}>{stamp(hero.resolvedAt)}</time>
+          ) : (
+            hero.openedAt &&
+            !hero.resolved && (
+              <time dateTime={hero.openedAt} title={`Opened ${stamp(hero.openedAt)}`}>
+                {openFor(hero.openedAt, now)}
+              </time>
+            )
+          )}
+        </p>
+      </header>
+      {!story && hero.kicker && (
+        <p className="kick">
+          <Beacon steady={view?.applied ?? true} />
+          <span data-testid="hero-kicker">{hero.kicker}</span>
+        </p>
+      )}
+      {figures && (
+        <p className="lead">
+          {hero.big !== UNMEASURED && (
+            <>
+              <b data-testid="hero-number">{hero.big}</b>%{" "}
+            </>
+          )}
+          {hero.caption}
+          {hero.failed !== UNMEASURED && <span data-testid="hero-failed">{hero.failed}</span>}
+        </p>
+      )}
+      <p className="sub">{story ? (story.summary ?? hero.sub) : alertOnly ? alertStatus(snapshot, view?.handoff ?? 0) : hero.sub}</p>
+      {figures && (
+        <dl className="stats">
+          <div>
+            <dt data-testid="hero-p99-label">{hero.p99Label}</dt>
+            <dd>{hero.p99}</dd>
+          </div>
+          <div>
+            <dt>{LIVE_RELEASE}</dt>
+            <dd className="rel" data-testid="live-release">
+              {hero.release}
+            </dd>
+          </div>
+        </dl>
+      )}
+      {story ? (
+        <Resolved story={story} receiptsHref={receiptsHref} onNavigate={onNavigate} />
+      ) : alertOnly ? (
+        <p className="norunbook" data-testid="no-runbook">
+          <span>{noRunbookLine(hero.service)}</span>
+        </p>
+      ) : (
+        runbook && snapshot && !view?.activeCall && <Runbook name={runbook} rows={runbookRows(runbook, rollbackTarget ?? snapshot.incident?.targetRelease ?? null, snapshot.standing.state)} />
+      )}
+    </section>
+  );
+}
+
+export function Stages({ view, snapshot }: Subject) {
+  const alertOnly = hasNoRunbook(snapshot);
+  if (!view && !alertOnly) return null;
+  const unacknowledged = alertOnly && !snapshot.briefing?.acknowledgedBy;
+  const names = alertOnly ? ALERT_STAGES : STAGES;
+  const current = alertOnly ? (view?.handoff === 2 ? 3 : view?.handoff === 1 || snapshot.briefing?.acknowledgedBy ? 2 : 1) : (view?.stageIndex ?? 0);
   return (
     <ol className="stages" aria-label="Incident stages">
-      {STAGES.map((name, i) => (
-        <li key={name} className={`${i < view.stageIndex ? "done" : i === view.stageIndex ? "on" : ""}${name === GATE ? " gate" : ""}`} aria-current={i === view.stageIndex ? "step" : undefined}>
+      {names.map((name, i) => (
+        <li key={name} className={`${i < current && !(unacknowledged && name === ACKNOWLEDGE) ? "done" : i === current ? "on" : ""}${name === GATE ? " gate" : ""}`} aria-current={i === current ? "step" : undefined}>
           <svg viewBox="0 0 14 14" aria-hidden="true">
             <circle className="halo" cx="7" cy="7" r="6" />
             {name === GATE ? (

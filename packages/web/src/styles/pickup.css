@@ -1,0 +1,49 @@
+.handset{display:flex;flex-direction:column;gap:12px;min-height:0;margin:0 -6px;padding:22px 6px 18px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}
+.disp{flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:baseline;padding:12px 14px;background:#0b0a08;border:1px solid var(--line);border-radius:10px;box-shadow:inset 0 1px 6px #000a}
+.disp span{font:400 11px/1.3 var(--mono);font-stretch:80%;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.disp b{font:400 15px/1 var(--mono);font-stretch:82%;color:var(--mut);font-variant-numeric:tabular-nums}
+.disp small{grid-column:1/-1;font:400 12.5px/1.3 var(--sans);color:var(--mut)}
+.app[data-call="primary"] .disp span:first-child,.app[data-call="secondary"] .disp span:first-child,.app[data-call="primary"] .disp b,.app[data-call="secondary"] .disp b{color:var(--ok)}
+.pickup{flex:none;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.cta{display:grid;grid-template-columns:22px minmax(0,1fr);align-items:center;gap:1px 12px;width:100%;height:58px;padding:0 18px;border-radius:12px;background:var(--ink);color:var(--on-ink);box-shadow:0 1px 0 #fff inset,0 3px 0 #8f887c,0 12px 28px -10px #000;transition:transform .2s var(--spring),box-shadow .2s var(--spring),background .15s}
+@media(hover:hover){.cta:not(:disabled):hover{transform:translateY(-1px);background:#fffaf0;box-shadow:0 1px 0 #fff inset,0 4px 0 #8f887c,0 18px 32px -12px #000}}
+.cta:not(:disabled):active{transform:scale(.97);background:#e6dfd2;box-shadow:0 1px 0 #fff inset,0 1px 0 #8f887c,0 4px 12px -8px #000;transition-duration:60ms}
+.cta:focus-visible{outline-offset:3px}
+.cta svg{grid-row:1/3;width:22px;height:22px}
+.cta span{font:600 16px/1.1 var(--sans);align-self:end}
+.cta small{font-size:12px;line-height:1.1;color:#5c5448;align-self:start;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cta:disabled{opacity:.6}
+.closed{display:grid;grid-template-columns:22px minmax(0,1fr);align-items:center;gap:3px 12px;padding:12px 14px;border:1px solid var(--line);border-radius:10px}
+.closed svg{grid-row:1/3;width:18px;height:18px;fill:none;stroke:var(--ok);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.closed b{font:600 14px/1.2 var(--sans)}
+.closed small{font-size:12.5px;line-height:1.3;color:var(--mut)}
+.dial{display:flex;flex-wrap:wrap;align-items:center;min-height:32px;justify-content:space-between;gap:2px 10px;width:100%;padding:8px 4px;text-decoration:none;color:var(--mut);transition:color .15s}
+.dial small{font-size:12.5px;white-space:nowrap}
+.dial b{font:500 20px/1 var(--mono);font-stretch:80%;letter-spacing:-.01em;white-space:nowrap;color:var(--ink)}
+.dial b.nonum{font:400 11px/1.2 var(--mono);font-stretch:82%;letter-spacing:0;color:var(--dim)}
+.restage{display:flex;align-items:center;min-height:32px;justify-content:space-between;gap:10px;width:100%;padding:8px 4px;font-size:12.5px;color:var(--dim);transition:color .15s}
+.restage b{font:600 13px/1.2 var(--sans);color:var(--ink);text-decoration:underline;text-decoration-color:var(--line2);text-underline-offset:4px}
+.pickup .callnote{padding:0 4px}
+
+@media(hover:hover){
+.dial:not(:disabled):hover{color:var(--ink)}
+.restage:hover{color:var(--mut)}
+.restage:hover b{text-decoration-color:var(--mut)}
+}
+.handset .sim{flex:none;align-self:stretch}
+@media(min-width:761px){
+.handset{scroll-padding:78px 0 18px}
+.disp{position:sticky;top:0;z-index:2}
+}
+@media(min-width:1100px) and (max-height:860px){.handset{gap:10px;padding-top:16px;padding-bottom:12px}.disp{padding:9px 14px}.handset .key{height:50px}}
+@media(max-width:1099px) and (min-width:761px){.handset{position:sticky;top:0;align-self:start;max-height:100vh}}
+@media(max-width:760px){
+.handset{display:contents}
+.disp,.pickup{margin:0 14px}
+.pickup{order:12}
+.dial,.restage{min-height:44px}
+.disp{order:40;display:none}
+.handset .sim{order:101;margin:0 14px}
+.app:not([data-call="none"]) .disp{display:grid}
+}
+@media(prefers-reduced-motion:reduce){.cta{transition:background .15s}.cta:not(:disabled):hover,.cta:not(:disabled):active{transform:none}}

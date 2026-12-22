@@ -1,14 +1,19 @@
 import type { Miss, RunReceipt } from "../probe/runs.ts";
 import type { KeypadConfirmations } from "./keypad.ts";
-import type { Ledger } from "./ledger.ts";
+import { CHECKOUT_SERVICE, hasRunbook, type Ledger } from "./ledger.ts";
 import type { LockSnapshot } from "./diagnostics.ts";
+import type { Stage } from "./stages.ts";
 import { standingOf, type MissedWindow, type Standing, type StandingState } from "./standing.ts";
 
 export type Briefing = {
   incidentId: string;
   service: string;
+  source?: string;
+  severity?: string;
+  acknowledgedBy?: string;
+  handoffPrepared?: boolean;
   title: string;
-  stage: string;
+  stage: Stage;
   openedAt: string;
   resolvedAt: string | null;
   diagnostics: { at: string; summary: string }[];
@@ -40,6 +45,10 @@ export async function buildBriefing(ledger: Ledger, keypad: KeypadConfirmations,
   return {
     incidentId,
     service: incident.service,
+    source: incident.source,
+    severity: incident.severity,
+    acknowledgedBy: timeline.findLast((t) => t.kind === "acknowledged")?.actor,
+    handoffPrepared: timeline.some((t) => t.kind === "handoff_prepared"),
     title: incident.title,
     stage: incident.stage,
     openedAt: incident.openedAt,
@@ -60,7 +69,7 @@ export async function buildBriefing(ledger: Ledger, keypad: KeypadConfirmations,
           }
         : null,
     baseline: b ? { release: b.releaseBefore, requests: b.requests, errors: b.errors, errorRatePct: round1(b.errorRate * 100), p50Ms: b.p50Ms, p99Ms: b.p99Ms } : null,
-    standing: standingOf(incident.stage, timeline, receipts),
+    standing: standingOf(incident.stage, timeline, receipts, hasRunbook(incident)),
     refusedApprovals: refused,
     openQuestions: incident.openQuestions,
   };
@@ -72,6 +81,25 @@ function round1(n: number): number {
 
 function ms(n: number): string {
   return `${Math.round(n)} milliseconds`;
+}
+
+export const SPOKEN_STAGE: Record<Stage, string> = {
+  ingested: "open and waiting for action",
+  diagnosing: "under diagnosis",
+  proposed: "waiting for keypad approval",
+  confirmed: "approved for rollback",
+  applying: "rolling back",
+  apply_failed: "open after an incomplete rollback",
+  verifying: "verifying recovery",
+  verify_failed: "awaiting another verification",
+  resolved: "verified healthy",
+  handed_off: "handed off",
+};
+
+export function roleName(role: string): string {
+  if (role === "primary-oncall") return "Primary on-call";
+  if (role === "secondary-responder") return "Secondary responder";
+  return "Responder";
 }
 
 const STATUS: Record<StandingState, string> = {
@@ -150,8 +178,25 @@ export function rollbackRefusal(standing: Standing): string {
   }
 }
 
+export function spokenAlertStatus(b: Briefing): string {
+  if (b.stage === "handed_off") return `The ${b.service} alert has been handed off to the secondary responder.`;
+  if (b.handoffPrepared) return `The ${b.service} alert is open and waiting for the secondary responder.`;
+  const acknowledgment = b.acknowledgedBy ? `acknowledged by the ${roleName(b.acknowledgedBy).toLowerCase()}` : "awaiting acknowledgment";
+  return `The ${b.service} alert is open and ${acknowledgment}.`;
+}
+
 export function spokenBriefing(b: Briefing): string {
   const parts: string[] = [`PageOut briefing, ${spokenId(b.incidentId)}.`];
+  if (b.source === "test" || b.service !== CHECKOUT_SERVICE) {
+    const summary = b.title.trimEnd();
+    parts.push(`${b.severity}, ${b.service}. ${summary}${/[.!?]$/.test(summary) ? "" : "."}`);
+    if (b.acknowledgedBy) parts.push(`Acknowledged by the ${roleName(b.acknowledgedBy).toLowerCase()}.`);
+    if (b.stage === "handed_off") return [...parts, spokenAlertStatus(b)].join(" ");
+    if (b.handoffPrepared) parts.push("The previous responder left this alert for handoff.");
+    parts.push("Automated checks and rollback are available only on the shared checkout-service incident.");
+    parts.push(b.handoffPrepared ? "Say repeat to hear the briefing again." : b.acknowledgedBy ? "Say repeat or hand off." : "Say acknowledge, repeat, or hand off.");
+    return parts.join(" ");
+  }
   parts.push(b.standing.state === "recovered" ? `Status: ${STATUS.recovered}.` : `Status: ${STATUS[b.standing.state]}. Nothing is resolved yet.`);
   if (b.cause) {
     parts.push(
@@ -171,8 +216,8 @@ export function spokenBriefing(b: Briefing): string {
   return parts.join(" ");
 }
 
-export function spokenId(id: string): string {
-  return id.replace("INC-", "incident ").replace(/(\d)/g, "$1 ").trim();
+export function spokenId(id: string, sentenceStart = false): string {
+  return id.replace("INC-", sentenceStart ? "Incident " : "incident ").replace(/(\d)/g, "$1 ").trim();
 }
 
 export function spokenRelease(release: string): string {

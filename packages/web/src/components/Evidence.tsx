@@ -1,5 +1,6 @@
-import type { Config, Snapshot } from "../api.ts";
+import type { Config, IncidentSnapshot, ProbeSettings } from "../api.ts";
 import { ms, pct, plural } from "../format.ts";
+import { KEYPAD_RULE } from "../incidentCopy.ts";
 import type { View } from "../view.ts";
 import { Strip } from "./Strip.tsx";
 
@@ -41,7 +42,7 @@ export function Diagnosis({ view, onInspect }: { view: View; onInspect(): void }
     <section className="ev locks" data-testid="locks">
       <div className="eh">
         <span>Postgres locks</span>
-        <em>{view.applied ? (view.terminatedPids.length ? `PID ${view.terminatedPids.join(", ")} terminated` : "reconciler stopped") : "read live · blocking"}</em>
+        <em>{view.applied ? "Released" : "Blocking checkouts"}</em>
       </div>
       <p className="lockline">
         <b>PID {locks.blocker.pid}</b>
@@ -66,44 +67,48 @@ export function Diagnosis({ view, onInspect }: { view: View; onInspect(): void }
   );
 }
 
-export function Proposal({ view, snapshot, config }: { view: View; snapshot: Snapshot; config: Config }) {
+export function Proposal({ view, snapshot, config }: { view: View; snapshot: IncidentSnapshot; config: Config }) {
   const target = view.proposalView?.targetRelease ?? snapshot.incident?.targetRelease ?? config.rollbackTarget;
   const pid = view.terminatedPids[0] ?? view.locks?.blocker.pid;
+  const pending = view.proposal === "pending";
   return (
-    <section className="ev prop">
-      <div className="eh">
-        <span>The one allowed change</span>
-        <em data-tone={view.card.tone}>{view.card.tag}</em>
-      </div>
-      <div className="gbox" data-tone={view.card.tone} data-testid="proposal-card">
-        <div className="propline">
-          <p>
-            <code>rollback_checkout</code>
-            <span>→</span>
-            <b>{target}</b>
-            <span>{pid ? `+ terminate PID ${pid}` : "+ terminate the blocking reconciler"}</span>
+    <section className="ev prop" data-tone={view.card.tone} data-testid="proposal-card" aria-label="Proposed fix">
+      <div className="propline">
+        <div>
+          <h2>
+            {view.applied ? "Rolled back to" : "Roll back to"} <b>{target}</b>
+          </h2>
+          <p className="also">
+            {view.applied ? "Stopped" : "Also stops"} the blocking process{pid ? <>, <code>PID {pid}</code></> : ""}.
           </p>
-          {view.proposal === "pending" && <Countdown ttlMs={view.ttlMs} totalMs={config.proposalTtlMs} testId="ttl" />}
         </div>
-        <Leaders rows={view.card.rows} />
+        {pending && <Countdown ttlMs={view.ttlMs} totalMs={config.proposalTtlMs} testId="ttl" />}
       </div>
+      {pending && (
+        <p className="rule" data-testid="keypad-rule">
+          {KEYPAD_RULE}
+        </p>
+      )}
+      <p className="approval" data-testid="approval">
+        {view.approval}
+      </p>
     </section>
   );
 }
 
-export function Verification({ view, config }: { view: View; config: Config }) {
-  const total = Math.round((config.probe.windowMs / 1000) * config.probe.rps);
+export function Verification({ view, probe }: { view: View; probe: ProbeSettings }) {
+  const total = Math.round((probe.windowMs / 1000) * probe.rps);
   const base = view.baseline;
   return (
     <section className="ev probe" data-testid="verification">
       <div className="eh">
         <span>Independent probe</span>
         <em>
-          {view.windows.length} × {Math.round(config.probe.windowMs / 1000)} s · from outside
+          {view.windows.length} windows of {Math.round(probe.windowMs / 1000)} s
         </em>
       </div>
       <div className="prow base">
-        <span className="pl">No action</span>
+        <span className="pl">Before</span>
         <Strip total={total} sequence={base?.sequence ?? ""} count={base?.requests ?? 0} good={false} />
         <b>{base ? `${base.errors}/${base.requests}` : "—"}</b>
         <span>{base ? ms(base.p99Ms) : "skipped"}</span>
@@ -116,12 +121,12 @@ export function Verification({ view, config }: { view: View; config: Config }) {
           <span>{w.p99Ms !== null ? ms(w.p99Ms) : w.state === "unmeasured" ? "not run" : w.state}</span>
         </div>
       ))}
-      {view.verdict && <Leaders rows={[{ label: "Verdict", value: view.verdict, kind: "bad" }]} />}
+      {view.verdict && <p className="verdict">{view.verdict}</p>}
     </section>
   );
 }
 
-export function Handoff({ view, snapshot }: { view: View; snapshot: Snapshot }) {
+export function Handoff({ view, snapshot }: { view: View; snapshot: IncidentSnapshot }) {
   const base = view.baseline;
   const totals = view.verifyTotals;
   const open = snapshot.incident?.openQuestions ?? [];
@@ -129,11 +134,11 @@ export function Handoff({ view, snapshot }: { view: View; snapshot: Snapshot }) 
     <section className="ev hand" data-testid="handoff">
       <div className="eh">
         <span>Handoff</span>
-        <em>{view.handoff === 2 ? "briefed on a fresh call · no repeated triage" : view.handoff === 1 ? "briefing ready · waiting for the next responder" : "ready when the caller hands off"}</em>
+        <em>{view.handoff === 2 ? "Next responder briefed" : view.handoff === 1 ? "Ready for the next responder" : "Ready when the caller hands off"}</em>
       </div>
       <Leaders
         rows={[
-          { label: "Before", value: base ? `${base.errors}/${base.requests} failed (${pct(base.errorRate)}%) · p99 ${ms(base.p99Ms)}` : "not measured · rollback confirmed before the baseline window finished" },
+          { label: "Before", value: base ? `${base.errors}/${base.requests} failed (${pct(base.errorRate)}%) · p99 ${ms(base.p99Ms)}` : "Not measured. The rollback was approved before the first measurement finished." },
           { label: "After", value: `${totals.errors}/${totals.requests} failed · ${view.windows.length}/${view.windows.length} windows clean${totals.worstP99Ms !== null ? ` · worst p99 ${ms(totals.worstP99Ms)}` : ""}` },
           ...open.map((question) => ({ label: "Still open", value: question, kind: "open" })),
         ]}

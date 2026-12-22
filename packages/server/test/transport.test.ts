@@ -179,9 +179,9 @@ await test("with no speaker events at all, end still waits for the time the good
 
 await test("viewers get a redacted CallSid and a setup frame stripped of phone numbers", () => {
   const callSid = `CA${"ab12".repeat(8)}`;
-  const setup = eventForViewers({ type: "frame", direction: "in", callSid, role: "primary-oncall", at: 1, frame: { type: "setup", callSid, sessionId: "VX1", from: "+15005550101", to: "+15005550100", callType: "PSTN", connectionType: "initial", customParameters: { role: "primary-oncall" } } });
-  assert.deepEqual(setup, { type: "frame", direction: "in", callSid: "CA…ab12", role: "primary-oncall", at: 1, frame: { type: "setup", callType: "PSTN", connectionType: "initial" } });
-  const note = eventForViewers({ type: "relay_note", callSid, at: 2, note: "intent", detail: { intent: "rollback" } });
+  const setup = eventForViewers({ type: "frame", incidentId: "INC-409", direction: "in", callSid, role: "primary-oncall", at: 1, frame: { type: "setup", callSid, sessionId: "VX1", from: "+15005550101", to: "+15005550100", callType: "PSTN", connectionType: "initial", customParameters: { role: "primary-oncall" } } });
+  assert.deepEqual(setup, { type: "frame", incidentId: "INC-409", direction: "in", callSid: "CA…ab12", role: "primary-oncall", at: 1, frame: { type: "setup", callType: "PSTN", connectionType: "initial" } });
+  const note = eventForViewers({ type: "relay_note", incidentId: "INC-409", callSid, at: 2, note: "intent", detail: { intent: "rollback" } });
   assert.equal((note as { callSid: string }).callSid, "CA…ab12");
 });
 

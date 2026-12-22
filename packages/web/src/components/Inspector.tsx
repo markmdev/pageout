@@ -1,12 +1,12 @@
 import { useCallback, type ReactNode } from "react";
-import type { Config, Role, Snapshot } from "../api.ts";
+import type { CheckoutConfig, IncidentSnapshot, Role, Snapshot } from "../api.ts";
 import { clock, mmss, plural, seconds, unfinishedAttempts, usd } from "../format.ts";
 import { ROLE_NAME, type Feed } from "../model.ts";
 import type { CallControls } from "../useCall.ts";
 import type { View } from "../view.ts";
 import { Leaders } from "./Evidence.tsx";
 
-type InspectorProps = { open: boolean; onClose(): void; view: View; snapshot: Snapshot; config: Config; feed: Feed; controls: CallControls };
+type InspectorProps = { open: boolean; onClose(): void; view: View; snapshot: Snapshot | IncidentSnapshot; config: CheckoutConfig; feed: Feed; controls: CallControls };
 
 function Section({ title, state, open, children, testid }: { title: string; state: string; open?: boolean; children: ReactNode; testid: string }) {
   return (
@@ -49,8 +49,8 @@ function Locks({ view }: { view: View }) {
   );
 }
 
-function Lines({ view, controls, primaryEnded, onClose }: { view: View; controls: CallControls; primaryEnded: boolean; onClose(): void }) {
-  const busy = view.activeCall !== null || controls.starting;
+function Lines({ view, controls, primaryEnded, runbook, onClose }: { view: View; controls: CallControls; primaryEnded: boolean; runbook: boolean; onClose(): void }) {
+  const busy = view.activeCall !== null || controls.starting || view.handoff === 2;
   const start = (role: Role) => {
     onClose();
     controls.start(role, "voice_sdk");
@@ -61,14 +61,14 @@ function Lines({ view, controls, primaryEnded, onClose }: { view: View; controls
       <button className={`line${view.call === "primary" ? " on" : ""}`} disabled={busy} onClick={() => start("primary-oncall")}>
         <span>
           <b>{ROLE_NAME["primary-oncall"]}</b>
-          <small>Away from keyboard · holds the rollback approval</small>
+          <small>{runbook ? "Away from keyboard · holds the rollback approval" : "Away from keyboard · acknowledges the page"}</small>
         </span>
         <em>{view.call === "primary" ? "On call" : primaryEnded ? "Call ended" : "Not on a call"}</em>
       </button>
       <button className={`line${view.call === "secondary" ? " on" : view.handoff === 1 && !view.activeCall ? " ready" : ""}`} disabled={busy} onClick={() => start("secondary-responder")}>
         <span>
           <b>{ROLE_NAME["secondary-responder"]}</b>
-          <small>Joins later · gets the verified briefing</small>
+          <small>{runbook ? "Joins later · gets the verified briefing" : "Joins later · gets the briefing"}</small>
         </span>
         <em>{secondaryState}</em>
       </button>
@@ -90,6 +90,7 @@ export function Inspector({ open, onClose, view, snapshot, config, feed, control
   const thresholds = config.probe.thresholds;
   const notes = feed.lines.filter((line) => line.kind === "sys");
   const primaryEnded = feed.calls.some((c) => c.role === "primary-oncall" && c.endedAt !== null);
+  const runbook = !("runbook" in snapshot) || snapshot.runbook !== null;
 
   return (
     <dialog className="sheet" ref={sync} onClose={(event) => open && !event.currentTarget.open && onClose()} onClick={(event) => event.target === event.currentTarget && onClose()} aria-label="Inspector" data-testid="inspector">
@@ -98,9 +99,11 @@ export function Inspector({ open, onClose, view, snapshot, config, feed, control
           <header className="sheethead">
             <div>
               <h2>Inspector</h2>
-              <p>
-                {snapshot.incident?.id} · raw locks, bindings and Relay protocol
-              </p>
+              {snapshot.incident && (
+                <p>
+                  <code>{snapshot.incident.id}</code> {snapshot.incident.service}
+                </p>
+              )}
             </div>
             <button className="close" onClick={onClose} aria-label="Close the inspector" autoFocus>
               <svg viewBox="0 0 14 14" aria-hidden="true">
@@ -109,29 +112,33 @@ export function Inspector({ open, onClose, view, snapshot, config, feed, control
             </button>
           </header>
           <div className="sheetbody">
-            <Section title="Postgres locks" state={view.applied ? "released" : view.locks ? "read live · blocking" : "not read yet"} open testid="inspect-locks">
-              <Locks view={view} />
-            </Section>
-            <Section title="Proposal and keypad binding" state={proposal ? proposal.status.replaceAll("_", " ") : "not proposed"} open={view.reveal.proposal} testid="inspect-proposal">
-              <Leaders
-                rows={[
-                  { label: "Action", value: `${proposal?.action ?? "rollback_checkout"} → ${proposal?.targetRelease ?? config.rollbackTarget}` },
-                  ...(proposal
-                    ? [
-                        { label: "Approver", value: ROLE_NAME[proposal.authorizedRole] },
-                        { label: "Bound to", value: `${proposal.callSid} · single use` },
-                        { label: "Deadline", value: `${clock(proposal.expiresAt)} · ${Math.round(config.proposalTtlMs / 1000)} s from when it was issued` },
-                      ]
-                    : []),
-                  { label: "Applies only by", value: `${config.codeLength} keypad digits, then #, on the live call` },
-                  { label: "Actuations", value: `${snapshot.actuations.completed}${unfinishedAttempts(snapshot.actuations)}` },
-                ]}
-              />
-            </Section>
+            {runbook && (
+              <>
+                <Section title="Postgres locks" state={view.applied ? "released" : view.locks ? "read live · blocking" : "not read yet"} open testid="inspect-locks">
+                  <Locks view={view} />
+                </Section>
+                <Section title="Rollback proposal" state={proposal ? proposal.status.replaceAll("_", " ") : "not proposed"} open={view.reveal.proposal} testid="inspect-proposal">
+                  <Leaders
+                    rows={[
+                      { label: "Action", value: `${proposal?.action ?? "rollback_checkout"} → ${proposal?.targetRelease ?? config.rollbackTarget}` },
+                      ...(proposal
+                        ? [
+                            { label: "Approver", value: ROLE_NAME[proposal.authorizedRole] },
+                            { label: "Bound to", value: `${proposal.callSid} · single use` },
+                            { label: "Deadline", value: `${clock(proposal.expiresAt)} · ${Math.round(config.proposalTtlMs / 1000)} s from when it was issued` },
+                          ]
+                        : []),
+                      { label: "Applies only by", value: `${config.codeLength} keypad digits, then #, on the live call` },
+                      { label: "Actuations", value: `${snapshot.actuations.completed}${unfinishedAttempts(snapshot.actuations)}` },
+                    ]}
+                  />
+                </Section>
+              </>
+            )}
             <Section title="Bridge lines" state={view.activeCall ? "1 on call" : "idle"} testid="inspect-lines">
-              <Lines view={view} controls={controls} primaryEnded={primaryEnded} onClose={onClose} />
+              <Lines view={view} controls={controls} primaryEnded={primaryEnded} runbook={runbook} onClose={onClose} />
             </Section>
-            <Section title="Admission and spend lease" state={plural(snapshot.pools.length, "pool")} testid="inspect-pools">
+            <Section title="Voice budget" state={plural(snapshot.pools.length, "pool")} testid="inspect-pools">
               <Leaders
                 rows={[
                   ...snapshot.pools.map((pool) => ({ label: pool.pool, value: `${usd(pool.reservedMicros)} reserved of ${usd(pool.capMicros)} · ${pool.active}/${pool.maxConcurrent} lines` })),
@@ -139,15 +146,17 @@ export function Inspector({ open, onClose, view, snapshot, config, feed, control
                 ]}
               />
             </Section>
-            <Section title="Independent probe" state={`${config.probe.rps} / s · uncached`} testid="inspect-probe">
-              <Leaders
-                rows={[
-                  { label: "Request", value: "POST /checkout · GET /version before and after" },
-                  { label: "Window", value: `${view.windows.length} × ${Math.round(config.probe.windowMs / 1000)} s at ${config.probe.rps} / s` },
-                  { label: "Bar", value: `error rate under ${(thresholds.maxErrorRate * 100).toFixed(1)}% · p99 under ${thresholds.maxP99Ms} ms · ${thresholds.minRequestsPerWindow}+ requests` },
-                ]}
-              />
-            </Section>
+            {runbook && (
+              <Section title="Independent probe" state={`${config.probe.rps} / s · uncached`} testid="inspect-probe">
+                <Leaders
+                  rows={[
+                    { label: "Request", value: "POST /checkout · GET /version before and after" },
+                    { label: "Window", value: `${view.windows.length} × ${Math.round(config.probe.windowMs / 1000)} s at ${config.probe.rps} / s` },
+                    { label: "Bar", value: `error rate under ${(thresholds.maxErrorRate * 100).toFixed(1)}% · p99 under ${thresholds.maxP99Ms} ms · ${thresholds.minRequestsPerWindow}+ requests` },
+                  ]}
+                />
+              </Section>
+            )}
             <Section title="Relay protocol" state={plural(notes.length, "note")} testid="inspect-relay">
               <p className="empty">{config.transport === "twilio" ? "Twilio Conversation Relay · interruptible" : "Simulated Relay frames over a real WebSocket · interruptible"}</p>
               {notes.length > 0 && (
@@ -160,12 +169,12 @@ export function Inspector({ open, onClose, view, snapshot, config, feed, control
                 </ol>
               )}
             </Section>
-            <Section title="Incident ledger" state={plural(snapshot.timeline.length, "entry", "entries")} testid="inspect-ledger">
+            <Section title="Incident ledger" state={plural(snapshot.timeline.length, "entry", "entries")} open={!runbook} testid="inspect-ledger">
               <ol className="ledger">
                 {snapshot.timeline.map((entry) => (
                   <li key={entry.id}>
                     <time>{clock(entry.at)}</time>
-                    <b>{entry.kind}</b>
+                    <b>{entry.kind.replaceAll("_", " ")}</b>
                     <span>{entry.actor}</span>
                   </li>
                 ))}

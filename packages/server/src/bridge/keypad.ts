@@ -162,29 +162,29 @@ export class KeypadConfirmations {
     return this.clear(incidentId, callSid, "cleared_call_ended", "The call ended before a valid confirmation, so its proposal was cleared.", "bound_to_call");
   }
 
-  async expireStale(incidentId: string): Promise<number> {
-    return this.clear(incidentId, null, "expired", "The keypad proposal expired before a valid confirmation.", "expired");
+  async expireStale(): Promise<number> {
+    return this.clear(null, null, "expired", "The keypad proposal expired before a valid confirmation.", "expired");
   }
 
-  private async clear(incidentId: string, callSid: string | null, status: Proposal["status"], summary: string, which: "any" | "bound_to_call" | "expired"): Promise<number> {
+  private async clear(incidentId: string | null, callSid: string | null, status: Proposal["status"], summary: string, which: "any" | "bound_to_call" | "expired"): Promise<number> {
     const client = await this.db.connect();
     try {
       await client.query("BEGIN");
       const rows = (
         await client.query(
           `UPDATE pageout.proposals SET status = $2, decided_at = clock_timestamp()
-           WHERE incident_id = $1 AND status = 'pending'
+           WHERE ($1::text IS NULL OR incident_id = $1) AND status = 'pending'
              AND ($3 <> 'expired' OR expires_at <= clock_timestamp())
-             AND ($3 <> 'bound_to_call' OR call_sid = $4) RETURNING id`,
+             AND ($3 <> 'bound_to_call' OR call_sid = $4) RETURNING id, incident_id`,
           [incidentId, status, which, callSid],
         )
       ).rows;
-      if (rows.length > 0) {
-        await this.ledger.transition(incidentId, "diagnosing", client);
-        await this.ledger.record(incidentId, "proposal_cleared", "pageout", summary, { proposalIds: rows.map((r) => r.id), status }, callSid, client);
+      for (const row of rows) {
+        await this.ledger.transition(row.incident_id, "diagnosing", client);
+        await this.ledger.record(row.incident_id, "proposal_cleared", "pageout", summary, { proposalIds: [row.id], status }, callSid, client);
       }
       await client.query("COMMIT");
-      if (rows.length > 0) this.ledger.notify(incidentId);
+      for (const row of rows) this.ledger.notify(row.incident_id);
       return rows.length;
     } catch (error) {
       await client.query("ROLLBACK");

@@ -1,3 +1,4 @@
+import type { Bus } from "./bus.ts";
 import type { Admissions } from "./admission.ts";
 import type { KeypadConfirmations } from "./keypad.ts";
 import type { Ledger } from "./ledger.ts";
@@ -11,12 +12,12 @@ export class Watchdog {
   private running: Promise<void> | null = null;
   private readonly deps: {
     admissions: Admissions;
+    bus: Bus;
     callControl: CallControl;
     ledger: Ledger;
     keypad: KeypadConfirmations;
     relay: RelayServer;
     graceSeconds: number;
-    currentIncidentId: () => Promise<string | null>;
     log: (line: string) => void;
   };
 
@@ -50,10 +51,11 @@ export class Watchdog {
         this.deps.log(`watchdog could not complete ${redactSid(callSid)}: ${(error as Error).message}`);
         continue;
       }
-      await this.deps.admissions.end(callSid, alreadyEnded ? "watchdog_already_ended" : "watchdog_completed");
+      const ended = await this.deps.admissions.end(callSid, alreadyEnded ? "watchdog_already_ended" : "watchdog_completed");
       this.deps.relay.endCall(callSid);
-      const incidentId = await this.deps.currentIncidentId();
+      const incidentId = ended?.incidentId;
       if (incidentId) {
+        this.deps.bus.emit({ type: "relay_note", incidentId, callSid, at: Date.now(), note: "call_ended", detail: { sessionStatus: "deadline" } });
         await this.deps.keypad.clearForCallEnded(incidentId, callSid);
         await this.deps.ledger.record(
           incidentId,
@@ -67,8 +69,7 @@ export class Watchdog {
       result.completed.push(callSid);
     }
     result.expiredTokens = await this.deps.admissions.expireUnusedTokens();
-    const incidentId = await this.deps.currentIncidentId();
-    if (incidentId) result.expiredProposals = await this.deps.keypad.expireStale(incidentId);
+    result.expiredProposals = await this.deps.keypad.expireStale();
     return result;
   }
 }

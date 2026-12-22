@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { HttpError } from "../shared/http.ts";
 
 export type AlertmanagerPayload = {
   version: string;
@@ -65,5 +66,24 @@ export function checkoutAlert(release: string, startsAt = new Date().toISOString
         fingerprint,
       },
     ],
+  };
+}
+
+export function testAlert(input: unknown): AlertmanagerPayload {
+  const { serviceName, summary, severity } = (input ?? {}) as Record<string, unknown>;
+  if (typeof serviceName !== "string" || !/^[a-z0-9][a-z0-9._-]{0,62}$/i.test(serviceName.trim())) throw new HttpError(400, "invalid_service_name");
+  if (typeof summary !== "string" || !summary.trim() || summary.trim().length > 200 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(summary)) throw new HttpError(400, "invalid_summary");
+  if (typeof severity !== "string" || !/^sev[1-5]$/i.test(severity)) throw new HttpError(400, "invalid_severity");
+  return {
+    version: "4",
+    status: "firing",
+    receiver: "pageout",
+    alerts: [{
+      status: "firing",
+      labels: { alertname: "TestAlert", service: serviceName.trim(), severity: severity.toLowerCase() },
+      annotations: { summary: summary.trim() },
+      startsAt: new Date().toISOString(),
+      fingerprint: randomUUID(),
+    }],
   };
 }

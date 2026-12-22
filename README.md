@@ -2,19 +2,55 @@
 
 [![CI](https://github.com/markmdev/pageout/actions/workflows/ci.yml/badge.svg)](https://github.com/markmdev/pageout/actions/workflows/ci.yml)
 
-PageOut answers the page by phone. When checkout starts failing, the on-call picks up a call, interrupts the briefing mid-sentence, asks for the Postgres locks, and approves one rollback on the phone keypad. An independent probe then proves the recovery from outside, and the next responder gets the verified briefing on a fresh call.
+PageOut gives the on-call responder a briefing for the incident they open. They can acknowledge an alert, ask for a repeat and hand it off. The included checkout sandbox also supports a lock diagnosis and one keypad-approved rollback, followed by independent verification.
 
-Built for the Twilio Voice AI Hackathon on Twilio Conversation Relay and the Twilio Voice JS SDK.
+Built for the Twilio Voice AI Hackathon with Twilio Conversation Relay and the Voice JavaScript SDK.
 
-## What is real
+## Run locally
 
-- **The fault.** `checkout-service` release `v2.14.2-bad` ships a reconciler that takes a table lock in Postgres. Real checkouts time out behind it and return 503.
-- **The diagnosis.** The bridge reads `pg_stat_activity`, `pg_locks` and `pg_blocking_pids()` live when the caller asks.
-- **The one allowed change.** An allowlisted, idempotent `rollback_checkout`. It applies only after an out-of-band keypad confirmation: a 4-digit code keyed on the live call, bound to that call and that proposal, single use, expiring after 60 seconds. Spoken digits, a spoken yes while a code is pending, caller ID, a prompt injection and an HTTP POST from the web page are all refused and logged. `*` clears the digits keyed so far.
-- **The verification.** A separate probe service sends real `POST /checkout` requests at a fixed rate with no caching and reads `GET /version` before and after each window. Recovery needs three clean 10-second windows.
-- **Call control.** Twilio signatures on every webhook and on the WebSocket upgrade, spend reserved in Postgres before a call is answered, `<Reject/>` as the first verb when there is no room, and a hard call time limit.
+Use Node 24.2 or newer and Docker. The default setup uses typed calls, local Postgres and fixed rules. It needs no provider accounts and costs $0.
 
-Keypad confirmation is a signal on one call for one proposal. It is not identity and not a second factor.
+```sh
+npm ci
+npm run setup     # generates local secrets in .env once
+npm run db:up     # Postgres 16 on 127.0.0.1:55432
+npm start         # builds the page, resets the sandbox and stages checkout
+```
+
+Open [PageOut](http://127.0.0.1:4100/). On desktop, **Incidents** keeps the queue beside the selected incident. On a phone, choose a row and use **← Incidents** to return. Each row has its own URL, call and incident ledger. Stop the stack with Ctrl+C. `npm run db:down` removes the local database.
+
+## Connect an alert source
+
+**Try your own service.** Open **Connect alert source**, enter a service name, a one-line summary and a severity, then choose **Send test alert**. PageOut signs the alert on the server and opens it in this browser. Choose **Answer the page**, then **Acknowledged.** and **Hand off.** in the local simulator. The alert stays open. Choose **Take the handoff** and let the briefing finish. The alert then moves to **Resolved**. This records the handoff without claiming the service recovered.
+
+- Test alerts belong to the sending browser’s cookie. Each browser can have five open at once. A slot opens when the secondary responder takes a handoff and hears the full briefing.
+- Sending a test alert makes no call. A test alert never runs checks or changes a service, even if you enter `checkout-service`.
+- For automation, `POST /api/alerts/test` accepts JSON such as `{"serviceName":"media-worker","summary":"Video queue stalled","severity":"sev2"}`. Keep the response cookie for subsequent requests. Valid severities are `sev1` through `sev5`.
+
+**Use a signed webhook on your own deployment.** Open **Connect alert source** and copy the command under **Webhook intake**. Set `ALERT_HMAC_SECRET` in the sender’s environment to the same secret used by your server. Keep it out of browser code. The example uses curl and OpenSSL.
+
+1. Send one firing alert per Alertmanager v4 payload to `POST /api/alerts/ingest`. PageOut reads the first alert. Supply a fingerprint, `labels.alertname`, `labels.service` and an optional `annotations.summary`.
+2. Compute the lowercase hex HMAC-SHA256 of the Unix timestamp in seconds, a literal dot and the exact request body. Set `x-pageout-signature` to `t=<seconds>,v1=<hex>`. The server accepts timestamps within five minutes.
+3. A new fingerprint returns HTTP 201 and an incident ID. Repeating it returns HTTP 200 with the same ID. Webhook incidents appear in the shared queue. Only the shared `checkout-service` uses the sandbox runbook.
+
+## Walk through checkout
+
+1. Open the failing checkout incident (INC-419 on a fresh setup with the included recording) and select **Answer the page**.
+2. **Barge in** during the briefing to check the Postgres locks. Ask for a rollback. A proposal and its countdown appear alongside the keypad.
+3. Try a spoken approval or a wrong code. The release stays put. Key the code from the call, then press `#`. Use `*` to clear an entry.
+4. Watch the release switch and the three probe windows complete. After recovery, hand off and choose **Take the handoff** for a fresh call. **Open a new incident** stages the fault again.
+
+**Inspect** shows the locks, proposal binding, voice budget, Relay events and incident ledger. **Receipts** opens on the selected incident once it has had a call or a rollback. Before then, it opens on the recorded proof if available. Choose the tab with the live incident ID to follow its measurements, refused approvals, call reservations and planner usage. During a call you can return from Receipts or hang up there.
+
+Open **INC-418** under **Resolved** to read the stored before-and-after counts, call events and handoff without starting a call. Its receipt describes that run only.
+
+## What the sandbox measures
+
+The bad release, `v2.14.2-bad`, holds a Postgres table lock. Checkouts waiting behind it time out with HTTP 503. On request the bridge reads `pg_stat_activity`, `pg_locks` and `pg_blocking_pids()` to identify the blocker.
+
+A rollback proposal expires after 60 seconds. A four-digit code entered on the same live call can approve `rollback_checkout` once. The bridge refuses and logs spoken digits, spoken approval, caller-ID claims, prompt injection and HTTP approval attempts. The code binds the proposal to a call. It does not authenticate the caller.
+
+A separate probe sends uncached `POST /checkout` requests at a fixed rate and checks `GET /version` before and after each window. Recovery requires three passing 10-second windows. An interrupted probe leaves recovery unverified.
 
 ## Two transports
 
@@ -24,53 +60,29 @@ Keypad confirmation is a signal on one call for one proposal. It is not identity
 | Voice | Simulated: typed Conversation Relay frames over a real WebSocket, signed TwiML webhooks, no audio | Conversation Relay over the phone network or the Voice JS SDK |
 | Cost | $0 | Twilio usage |
 
-The page always shows which one is running. A half-filled Twilio configuration refuses to start. On Twilio the keypad code is spoken to the caller only: the page and its event stream get bullets for the code and for every keyed digit.
+The pickup button identifies the call type. A half-filled Twilio configuration refuses to start. On Twilio the caller hears the code. The page and its event stream receive bullets for the code and each keyed digit.
 
 ### How a call reaches the bridge on Twilio
 
-The hosted demo takes browser calls only. It has no phone number, so the page shows none.
+Browser calls work without a phone number.
 
-1. **Call from this browser** asks the bridge for a short-lived token. The bridge reserves the call's spend before it mints one, and the [Twilio Voice JS SDK](https://www.twilio.com/docs/voice/sdks/javascript) places a real call to a TwiML App.
+1. **Answer the page** asks the bridge for a short-lived token. The bridge reserves the call's spend before it mints one, and the [Twilio Voice JS SDK](https://www.twilio.com/docs/voice/sdks/javascript) places a real call to a TwiML App.
 2. Twilio posts a signed webhook to `/twilio/voice/sdk`. The bridge binds the reservation to that one CallSid and answers with `<Connect><ConversationRelay>`.
 3. Speech, interruptions and keypad DTMF arrive on the signed Conversation Relay WebSocket. The page's keypad sends real DTMF on that call with the SDK's `sendDigits`.
 
-Conversation Relay is the voice integration. The Voice JS SDK is only the way in, the route [Twilio's tutorial](https://www.twilio.com/en-us/blog/developers/tutorials/product/voice-ai-conversationrelay-twilio-voice-sdk) uses to reach Conversation Relay without a phone number. Setting `TWILIO_PHONE_NUMBER` adds PSTN dial-in through `/twilio/voice` into the same Conversation Relay session code, and the page then shows the number under the call button.
+See [Conversation Relay](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay) and the [Voice SDK call API](https://www.twilio.com/docs/voice/sdks/javascript/twiliocall). Browser calls bind to the selected incident. An optional PSTN number routes inbound calls to the latest shared checkout incident.
 
-## The planner
+## Checkout planner
 
 | | Deterministic router | Language model |
 |---|---|---|
 | When | `ANTHROPIC_API_KEY` empty (the default) | `ANTHROPIC_API_KEY` set |
 | Turns | Fixed rules in code | Claude Haiku 4.5 (`claude-haiku-4-5-20251001`) by default, streamed, cut off by an interrupt |
-| Cost | $0 | Real tokens, under a hard `PAGEOUT_LLM_CAP_USD` cap (default $10) kept in Postgres |
+| Cost | $0 | Real tokens, under the `PAGEOUT_LLM_CAP_USD` cap kept in Postgres |
 
-The model is optional and never holds the approval. Before it is called, code refuses prompt injection, spoken digits, a spoken yes and caller-ID claims. It gets five tools, all read or propose: `inspect_locks`, `get_incident_status`, `propose_rollback`, `reverify_recovery`, `prepare_handoff`. None can confirm or execute a rollback, and the keypad code is spoken by the server and never sent to the model. At the cap, or if the model API fails, the turn falls back to the deterministic router. Receipts show which planner ran, the model, the host that served it, its time to first token, tokens and spend.
+Alerts without a runbook always use fixed rules. For checkout, the model can call `inspect_locks`, `get_incident_status`, `propose_rollback`, `reverify_recovery` and `prepare_handoff`. The bridge handles refusals before contacting the model and keeps the keypad code out of the model’s input. Only the keypad can approve the change.
 
-`PAGEOUT_LLM_MODEL` picks another model; set `PAGEOUT_LLM_INPUT_USD_PER_MTOK` and `PAGEOUT_LLM_OUTPUT_USD_PER_MTOK` to its prices so the cap stays honest.
-
-## Run it locally
-
-Needs Node 24.2 or newer and Docker.
-
-```sh
-npm install
-npm run setup     # writes .env with fresh local secrets
-npm run db:up     # Postgres 16 on 127.0.0.1:55432
-npm start         # builds the page, starts four services, stages the fault
-```
-
-Open http://127.0.0.1:4100/. Click **Call from this browser**, then walk it:
-
-1. **Barge in** while the bridge is still talking. It stops and checks the locks.
-2. Say **“OK, roll back.”** The hazard-striped card shows the one proposal and its countdown, and the keypad appears.
-3. Try the refusals: say the digits, say yes, key a wrong code. Nothing changes.
-4. Key the code, then `#`. The release switches and three probe windows run.
-5. Hand off, then **Call in as Secondary Responder** for the briefing.
-6. Open **Receipts** for the probe numbers, the approvals your run refused, latency and spend reservations. It stays reachable during a call: the call bar there keeps **Hang up** and the way back.
-
-The bridge shows each piece when it matters: the keypad at proposal time, the probe windows once verification starts. **Inspect** opens the raw Postgres locks, the keypad binding, call admission, Relay notes and the incident ledger at any point.
-
-**Restage the fault** opens a new incident so the walk can be repeated. `npm run db:down` removes the database.
+If the model fails or the budget runs out, the bridge uses the rules router. **Receipts** separates the configured model from its actual request count, token usage, latency and spend. To change models, set `PAGEOUT_LLM_MODEL` and update `PAGEOUT_LLM_INPUT_USD_PER_MTOK` and `PAGEOUT_LLM_OUTPUT_USD_PER_MTOK` to match.
 
 ## Run on Render Free with Neon Postgres 18
 
@@ -89,25 +101,24 @@ Set the six required values in `.env` locally or in Render's environment (`TWILI
 ```sh
 npm run typecheck
 npm test          # server suite on real Postgres 16, then the page's unit tests
-npm run e2e       # headless walk of the whole incident, then outages and overlapping calls on a stack it breaks itself, at desktop and phone size
-npm run verify    # scripted end-to-end run; rewrites the recorded receipt
+npx playwright install chromium
+npm run e2e       # queue, alerts, calls, receipts, layout, outages and overlapping calls
+npm run verify    # runs the verification script and rewrites the stored receipt
 ```
 
-GitHub Actions runs `npm run typecheck`, `npm run build` and `npm test` on every push to `main` and every pull request, against the same Postgres container that `compose.yaml` starts locally. The test count on the Receipts page comes from that suite.
+Run tests on a disposable database. Stop `npm start` before `npm test` or `npm run e2e`. Both reset the sandbox. For `npm run verify`, start a clean stack in a separate terminal with `npm run stack:clean -w @pageout/server`.
 
-`npm test`, `npm run e2e` and `npm run verify` reset the database, so stop `npm start` first. `npm run verify` needs a clean stack: `npm run stack:clean -w @pageout/server`.
+GitHub Actions runs typecheck, build, server and web tests, then the alert and layout Playwright specs. The test count shown in **Receipts** comes from the server suite.
 
 ## Layout
 
 ```
 packages/server   checkout service, probe, storefront traffic, the bridge, the local call simulator
-packages/web      the Incident Bridge page and the Receipts page (React, TypeScript, Vite)
+packages/web      incident queue, call controls and receipts (React, TypeScript, Vite)
 ```
 
-## Not proven yet
+## Limits
 
-- PSTN phone-network audio and a physical phone handset keypad. The live hosted demo and its recorded verification run (`INC-418`) run real WebRTC browser audio, Twilio speech-to-text/text-to-speech, Conversation Relay WebSockets, live Claude Haiku 4.5 tool calling on `api.anthropic.com`, and real DTMF via the Twilio Voice JS SDK, not over a carrier phone number.
-- Caller-heard latency.
-- Scope is one isolated checkout service and one Postgres. No customer systems, no claim of production safety.
+The simulator sends typed Relay frames over a WebSocket. It cannot measure audio, speech recognition or latency at the caller’s ear. The stored browser call does not establish phone network or physical keypad behavior. The checkout runbook operates on the isolated sandbox only.
 
 MIT licensed.
