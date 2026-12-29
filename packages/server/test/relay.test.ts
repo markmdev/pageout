@@ -72,7 +72,7 @@ await test("torn, malformed, early and unknown frames are ignored without touchi
   client.raw('{"type":"teleport"}');
   client.sendSetup({ callSid: dial.callSid, accountSid: stack.config.twilio.accountSid, from: dial.from, to: dial.to, customParameters: dial.parameters });
   client.sendSetup({ callSid: dial.callSid, accountSid: stack.config.twilio.accountSid, from: dial.from, to: dial.to });
-  await client.waitForText("tell me what to check first.");
+  await client.waitForReplyEnd(0);
   assert.equal(stack.bridge.relay.stats.framesBeforeSetup, before.framesBeforeSetup + 1);
   assert.equal(stack.bridge.relay.stats.malformedFrames, before.malformedFrames + 2);
   assert.equal(stack.bridge.relay.stats.duplicateSetups, before.duplicateSetups + 1);
@@ -113,7 +113,7 @@ await test("interrupt stops token streaming at once: no stale tokens, no side ef
   assert.equal(lateTokens.length, 0);
   assert.equal(session.metrics.staleTokens, 0);
   assert.ok(client.received.length - tokensBefore <= 1, "at most one token was already in flight");
-  assert.ok(!client.texts().includes("tell me what to check first."), "the cancelled greeting never finished");
+  assert.ok(!client.received.some(({ frame }) => frame.type === "text" && frame.last), "the cancelled greeting never finished");
   assert.ok(utterance.length > 0);
   assert.equal((await stack.bridge.keypad.proposals("INC-409")).length, 0);
   const mark = client.received.length;
@@ -126,11 +126,11 @@ await test("interrupt stops token streaming at once: no stale tokens, no side ef
 
 await test("keypad digits during active speech cut the speech and are still delivered in order", async () => {
   const { dial, client } = await primaryCall();
-  await client.waitForText("Checkout is returning");
+  await client.waitFor(() => client.received.some(({ frame }) => frame.type === "text" && !frame.last), 3000, "speech to start");
   const mark = client.received.length;
   client.dtmf("42#");
   await client.waitForText("Got 4 2. Nothing is waiting for a code", 5000, mark);
-  assert.ok(!client.texts().includes("tell me what to check first."));
+  assert.ok(events.some((e) => e.type === "relay_note" && e.callSid === dial.callSid && e.note === "speech_cut_by_keypad"));
   await client.close();
   await stack.sim.connectAction(dial.callSid, client.setup.sessionId, "completed");
 });
@@ -152,7 +152,6 @@ await test("the app ends the call before the cap: end + handoffData, then <Conne
 
 await test("if the socket dies, the watchdog completes the original CallSid over the Calls REST API", async () => {
   const { dial, client } = await primaryCall();
-  await client.waitForText("Checkout is returning");
   await client.waitForReplyEnd(0);
   const asked = client.received.length;
   client.prompt("roll back");

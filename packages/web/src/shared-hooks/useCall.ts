@@ -1,31 +1,40 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { PageProps } from "../Controls.tsx";
-import { api, problem, type RecordView } from "../api.ts";
-import { applyEvent, emptyFeed, type BridgeEvent } from "../model.ts";
+import { api, ApiError, problem, type RecordView } from "../api.ts";
+import { applyEvent, callFor, emptyFeed, type BridgeEvent } from "../model.ts";
 import { placeBrowserCall, type VoiceCall } from "../browserCall.ts";
 import { orderedReads } from "../reads.ts";
+import { CallGuard } from "./workspace.ts";
 import { redactSid } from "../format.ts";
 export function useCall({ data, initial, auto, reload }: PageProps & { initial?: string; auto: boolean }) {
   const [id, setId] = useState(initial),
     [record, set] = useState<RecordView>(),
     [error, fail] = useState(""),
-    [offline, setOffline] = useState(false);
+    [offline, setOffline] = useState(false),
+    [unavailable, setUnavailable] = useState(false);
   const [feed, update] = useState(emptyFeed),
     [connected, contact] = useState(false);
   const [sid, setSid] = useState(""),
     [busy, wait] = useState(false),
-    [pad, toggle] = useState(false),
+    [keypad, setKeypad] = useState<{ approval?: string; open: boolean }>(),
     [mute, muteCall] = useState(false);
   const voice = useRef<VoiceCall | null>(null),
     abort = useRef<AbortController | null>(null),
     started = useRef(false);
   const local = data.local;
+  const guard = useContext(CallGuard);
+  const [leaving, leave] = useState<() => void>();
+  useImperativeHandle(sid && !unavailable ? guard : null, () => (proceed: () => void) => leave(() => proceed), [sid]);
+  const approval = record?.pending?.expires;
+  const pad = keypad && keypad.approval === approval ? keypad.open : !!approval;
+  const toggle = (open: boolean) => setKeypad({ approval, open });
 
   const stage = async () => {
     wait(true);
     fail("");
     try {
       const r = await api<{ incidentId: string }>("workspace/sample", {});
+      if (location.hash !== "#browser") return;
       setId(r.incidentId);
       window.history.replaceState(null, "", "#incident/" + r.incidentId);
       reload();
@@ -39,21 +48,26 @@ export function useCall({ data, initial, auto, reload }: PageProps & { initial?:
     if (auto) void stage();
   }, []);
   useEffect(() => {
-    if (!id) return;
+    if (!id || unavailable) return;
     let alive = true,
       source: EventSource,
       retry: number;
     const reads = orderedReads(
-      () => api<RecordView>("record?incidentId=" + id),
+      () => api<RecordView>("record?incidentId=" + encodeURIComponent(id)),
       (r) => {
         if (alive) {
           if (r.ok) set(r.value);
+          else if (r.failure instanceof ApiError && r.failure.status === 404) {
+            setUnavailable(true);
+            set(undefined);
+            return;
+          }
           setOffline(!r.ok);
         }
       },
     );
     const open = () => {
-      source = new EventSource("/api/events?incidentId=" + id);
+      source = new EventSource("/api/events?incidentId=" + encodeURIComponent(id));
       const tape = emptyFeed();
       source.onopen = () => contact(true);
       source.onmessage = (e) => {
@@ -81,9 +95,9 @@ export function useCall({ data, initial, auto, reload }: PageProps & { initial?:
       clearInterval(timer);
       abort.current?.abort();
     };
-  }, [id]);
+  }, [id, unavailable]);
   const connectedId = redactSid(sid);
-  const call = feed.calls.findLast((c) => c.callSid === connectedId);
+  const call = callFor(feed, connectedId);
   useEffect(() => {
     if (call?.endedAt) {
       setSid("");
@@ -95,6 +109,7 @@ export function useCall({ data, initial, auto, reload }: PageProps & { initial?:
     if (!id || busy || sid) return;
     wait(true);
     fail("");
+    leave(undefined);
     muteCall(false);
     toggle(false);
     const role = record?.handoff && !data.team ? "secondary-responder" : "primary-oncall";
@@ -104,12 +119,16 @@ export function useCall({ data, initial, auto, reload }: PageProps & { initial?:
       if (local) {
         const result = await api<{ callSid: string }>("local/calls", { incidentId: id, role });
         if (controller.signal.aborted) {
-          void api("local/calls/" + result.callSid + "/hangup", {});
+          await api("local/calls/" + result.callSid + "/hangup", {});
           return;
         }
-        controller.signal.addEventListener("abort", () => void api("local/calls/" + result.callSid + "/hangup", {}).catch((error) => fail(problem(error))), {
-          once: true,
-        });
+        controller.signal.addEventListener(
+          "abort",
+          () => void api("local/calls/" + result.callSid + "/hangup", {}).catch((error) => fail(problem(error))),
+          {
+            once: true,
+          },
+        );
         setSid(result.callSid);
       } else {
         const { Device } = await import("@twilio/voice-sdk");
@@ -121,6 +140,9 @@ export function useCall({ data, initial, auto, reload }: PageProps & { initial?:
             live(c) {
               voice.current = c;
               setSid(c.parameters.CallSid ?? "live");
+              c.on("accept", () => {
+                if (voice.current === c && c.parameters.CallSid) setSid(c.parameters.CallSid);
+              });
             },
             ended() {
               setSid("");
@@ -158,12 +180,26 @@ export function useCall({ data, initial, auto, reload }: PageProps & { initial?:
         toggle(false);
         reload();
       }
+      return true;
+    } catch (e) {
+      fail(problem(e));
+      return false;
+    }
+  };
+  const confirmLeave = async () => {
+    if (!leaving || !(await act("hangup"))) return;
+    if (guard) guard.current = null;
+    leaving();
+  };
+  const toggleMute = () => {
+    try {
+      voice.current?.mute?.(!mute);
+      muteCall(!mute);
     } catch (e) {
       fail(problem(e));
     }
   };
-  const remain = record?.pending ? Math.max(0, Math.ceil((Date.parse(record.pending.expires) - Date.now()) / 1000)) : 0;
-  const lines = feed.lines.filter((l) => l.kind !== "sys" && (!sid || !call || l.callSid === connectedId));
+  const lines = feed.lines.filter((l) => l.callSid === connectedId);
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
@@ -171,5 +207,31 @@ export function useCall({ data, initial, auto, reload }: PageProps & { initial?:
   const speak = (text: string) => void act("say", { text });
   const onCall = Boolean(sid);
 
-  return { id, record, error, offline, connected, feed, sid, busy, pad, toggle, mute, muteCall, voice, local, stage, start, act, remain, lines, log, speak, onCall, fail };
+  return {
+    id,
+    record,
+    error,
+    offline,
+    unavailable,
+    connected,
+    digitCount: call?.digitCount ?? 0,
+    startedAt: call?.startedAt,
+    busy,
+    pad,
+    toggle,
+    mute,
+    toggleMute,
+    local,
+    stage,
+    start,
+    act,
+    lines,
+    log,
+    speak,
+    onCall,
+    leaving,
+    confirmLeave,
+    cancelLeave: () => leave(undefined),
+    fail,
+  };
 }

@@ -46,6 +46,9 @@ test("a failed start can be retried, a second browser cannot read the call, and 
   await expect(state(page)).toHaveAttribute("data-stage", "proposed");
   await expect.poll(async () => /key (?:\d, ){3}\d,/.test(await page.getByTestId("live").innerText())).toBe(true);
   const code = codeFrom(await page.getByTestId("live").innerText());
+  await expect(page.locator("[data-key]")).toHaveCount(12);
+  await page.getByTestId("keypad").click();
+  await expect(page.locator("[data-key]")).toHaveCount(0);
   await page.getByTestId("keypad").click();
   for (const key of code + "#") await page.locator('[data-key="' + key + '"]').click();
   await expect(state(page)).toHaveAttribute("data-stage", "verifying");
@@ -60,7 +63,7 @@ test("a failed start can be retried, a second browser cannot read the call, and 
   await expect(page.getByTestId("hangup")).toHaveCount(0);
   await page.reload();
   await expect(state(page)).toHaveAttribute("data-recovered", "true");
-  await page.locator(".callbox button").click();
+  await page.getByTestId("copy-summary").click();
   const saved = await (await page.request.get(stack.bridgeUrl + "/api/record?incidentId=" + id)).json();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   expect(copied).toBe(saved.summary);
@@ -142,4 +145,114 @@ test("without a phone line visitors can enter the browser sample directly from p
   } finally {
     await next.close();
   }
+});
+
+test("the call preview stays local and a mobile visitor can filter incidents and navigate", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST") posts.push(r.url());
+  });
+  await page.goto(stack.bridgeUrl + "/");
+  const next = page.getByTestId("preview-next");
+  const preview = page.getByTestId("preview");
+  const initial = await preview.textContent();
+  await next.click();
+  await expect.poll(() => preview.textContent()).not.toBe(initial);
+  await page.goto(stack.bridgeUrl + "/app");
+  const row = page.locator('a[href="#archive/0"]');
+  await expect(row).toBeVisible();
+  await page.getByTestId("filter-open").click();
+  await expect(row).toHaveCount(0);
+  await page.getByTestId("filter-closed").click();
+  await expect(row).toBeVisible();
+  const search = page.getByRole("searchbox");
+  await search.fill("missing-" + Date.now());
+  await expect(row).toHaveCount(0);
+  await search.clear();
+  await expect(row).toBeVisible();
+  await page.getByTestId("open-navigation").click();
+  await page.getByRole("dialog").locator('a[href="#services"]').click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.locator('main a[href="#services/0"]').click();
+  await expect(page.locator('main a[href$="#browser"]')).toBeVisible();
+  expect(posts).toEqual([]);
+});
+
+test("hand off ends the first call and opens the same incident for a second responder", async ({ page }) => {
+  const incident = await freshIncident(stack);
+  await pageFor(page, incident);
+  await page.getByTestId("browser").click();
+  await page.locator('[data-prompt="3"]').click();
+  await expect(page.getByTestId("hangup")).toHaveCount(0);
+  const id = page.url().split("/").at(-1)!;
+  await expect
+    .poll(async () => (await (await page.request.get(stack.bridgeUrl + "/api/record?incidentId=" + id)).json()).handoff)
+    .toBe(true);
+  await page.getByTestId("browser").click();
+  await expect(page.getByTestId("hangup")).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await stack.bridge.ledger.timeline(id)).some((t) => t.kind === "handoff_briefed" && t.actor === "secondary-responder"),
+    )
+    .toBe(true);
+  await page.getByTestId("hangup").click();
+  await expect(page.getByTestId("hangup")).toHaveCount(0);
+});
+
+test("leaving a browser call requires confirmation and cancel protects the proposal", async ({ page }) => {
+  const id = await freshIncident(stack);
+  await pageFor(page, id);
+  await page.getByTestId("browser").click();
+  await page.locator('[data-prompt="2"]').click();
+  await expect(state(page)).toHaveAttribute("data-stage", "proposed");
+  const confirm = page.getByRole("alertdialog");
+  for (const target of ["services", "on-call"]) {
+    await page.locator('nav a[href="#' + target + '"]').click();
+    await expect(confirm).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(confirm).toHaveCount(0);
+    await expect(page.getByTestId("hangup")).toBeVisible();
+    expect(await stack.bridge.admissions.liveCount(id)).toBe(1);
+    expect(await stack.bridge.keypad.pending(id)).toBeTruthy();
+  }
+  await page.getByTestId("workspace").click();
+  await page.getByRole("menuitem").first().click();
+  await expect(confirm).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
+  await page.locator('nav a[href="#services"]').click();
+  await confirm.getByTestId("confirm").click();
+  await expect(page).toHaveURL(/#services$/);
+  await expect.poll(() => stack.bridge.admissions.liveCount(id)).toBe(0);
+  await expect.poll(() => stack.bridge.keypad.pending(id)).toBeFalsy();
+});
+
+test("a missing record offers account access and a return to the incident list", async ({ page }) => {
+  await page.route("**/api/workspace", (r) => r.fulfill({ json: { local: false, phone: "+14155550100", incidents: [] } }));
+  await page.goto(stack.bridgeUrl + "/app#incident/INC-999999");
+  await expect(page.locator('main a[href="/app#signin"]')).toBeVisible();
+  await page.locator('main a[href="#incidents"]').click();
+  await expect(page.getByRole("searchbox")).toBeVisible();
+});
+test("landing section links open their destinations from a direct visit and from privacy", async ({ page }) => {
+  for (const id of ["pricing", "setup", "questions"]) {
+    await page.goto(stack.bridgeUrl + "/#" + id);
+    await expect(page.locator("#" + id)).toBeInViewport();
+    await page.goto(stack.bridgeUrl + "/privacy");
+    await page.locator('a[href="/#' + id + '"]').click();
+    await expect(page.locator("#" + id)).toBeInViewport();
+  }
+});
+
+test("search accepts an incident number copied from a record", async ({ page }) => {
+  const id = "INC-704";
+  await page.route("**/api/workspace", (r) =>
+    r.fulfill({ json: { local: true, phone: null, incidents: [{ id, openedAt: new Date().toISOString() }] } }),
+  );
+  await page.goto(stack.bridgeUrl + "/app");
+  await page.getByRole("searchbox").fill(id.toLowerCase());
+  await expect(page.locator('a[href="#incident/' + id + '"]')).toBeVisible();
+  await expect(page.locator('a[href^="#archive/"]')).toHaveCount(0);
 });

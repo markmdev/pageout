@@ -12,11 +12,12 @@ async function callAndPropose() {
   const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!);
   const primary = await stack.sim.openRelay(dial);
   await primary.waitForText("tell me what to check first.");
+  const greeting = primary.texts();
   const mark = primary.received.length;
   primary.prompt("roll back");
   await primary.waitForText("Saying it won't count.", 10_000, mark);
   await primary.waitForReplyEnd(mark);
-  return { dial, primary, code: codeFrom(primary.texts(mark)) };
+  return { dial, primary, greeting, code: codeFrom(primary.texts(mark)) };
 }
 
 await freshDatabase();
@@ -25,7 +26,8 @@ stack = await startStack({ tokenDelayMs: 1, probeWindowMs: 4000 });
 await test("a caller who confirms while the baseline probe is still measuring gets a clean recovery, and the baseline never holds post-rollback numbers", async () => {
   await stack.injectFault();
   await stack.fireAlert();
-  const { dial, primary, code } = await callAndPropose();
+  const { dial, primary, code, greeting } = await callAndPropose();
+  assert.doesNotMatch(greeting, /\d+ of (?:the last )?\d+ orders/, "no order count before the first measurement");
   assert.equal((await stack.bridge.ledger.probeReceipts("INC-409")).length, 0, "the baseline window is still open when the code is keyed");
   const mark = primary.received.length;
   primary.dtmf(code + "#");

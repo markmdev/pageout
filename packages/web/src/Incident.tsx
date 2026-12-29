@@ -1,284 +1,306 @@
-import { useCall } from "./shared-hooks/useCall.ts";
-import { ArrowRight, CircleCheck, Grid3X3, Headphones, Mic, MicOff, Phone, PhoneOff, Send } from "lucide-react";
-import { Back, Copy, type PageProps } from "./Controls.tsx";
-import { Wave } from "./Home.tsx";
-import { api, clock, problem } from "./api.ts";
-export function IncidentPage({ data, initial, auto, reload }: PageProps & { initial?: string; auto: boolean }) {
-  const {
-    id,
-    record,
-    error,
-    offline,
-    connected,
-    feed,
-    busy,
-    pad,
-    toggle,
-    mute,
-    muteCall,
-    voice,
-    local,
-    stage,
-    start,
-    act,
-    remain,
-    lines,
-    log,
-    speak,
-    onCall,
-    fail,
-  } = useCall({
-    data,
-    initial,
-    auto,
-    reload,
-  });
-  const service = data.services?.find((s) => s.id === data.incidents.find((i) => i.id === id)?.serviceId);
-  const closed = record?.stage === "resolved" || record?.stage === "handed_off";
-  const showCall =
-    (!closed || (!data.team && record?.handoff && record.stage !== "handed_off")) && !data.incidents.find((i) => i.id === id)?.superseded;
-  const suggestions = data.team
-    ? ["What changed?", ...(service?.requests.map((r) => r.name) ?? []), "Hand off"]
-    : ["What changed?", "Is it the database?", "Roll it back.", "Hand off"];
+import { ArrowRight, Check, CircleCheck, CircleDot, GitBranch, Headphones, History, MessagesSquare, Phone, Search } from "lucide-react";
+import { useCall } from "./shared-hooks/useCall";
+import { CallPanel } from "./CallPanel";
+import { Back, Confirm, Copy, Loading, Notice, Panel, Title, useAction, type PageProps } from "./Controls";
+import { api, clock, type RecordView } from "./api";
+import { Button } from "./components/ui/button";
+import { cn } from "./components/ui/utils";
+
+function Activity({ record, copy }: { record: RecordView; copy: boolean }) {
+  return (
+    <div className="space-y-7">
+      <section>
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-base font-semibold tracking-tight">
+            <History className="text-muted-foreground" />
+            Timeline <span className="text-xs font-normal text-muted-foreground">UTC</span>
+          </h2>
+          {copy && (
+            <Copy value={record.summary} testId="copy-summary">
+              Copy summary
+            </Copy>
+          )}
+        </div>
+        <ol>
+          {record.timeline.map(({ at, text }, i) => (
+            <li
+              className="relative flex items-start gap-3 pb-5 text-[13px] leading-5 before:absolute before:top-3 before:bottom-0 before:left-[7px] before:w-px before:bg-border last:before:hidden"
+              key={at + i}
+            >
+              <div
+                className={cn(
+                  "z-10 mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-muted ring-2 ring-white",
+                  i === record.timeline.length - 1 && (record.recovered ? "bg-emerald-100 text-emerald-700" : "bg-indigo-100 text-primary"),
+                )}
+              >
+                {i === record.timeline.length - 1 && record.recovered ? (
+                  <Check className="size-3" />
+                ) : (
+                  <span className="size-1.5 rounded-full bg-current opacity-65" />
+                )}
+              </div>
+              <time className="font-mono text-xs leading-5 text-muted-foreground">{clock(at)}</time>
+              <p>{text}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+      {record.transcript.length > 0 && (
+        <section className="border-t pt-6">
+          <h2 className="mb-5 flex items-center gap-2 text-base font-semibold">
+            <MessagesSquare className="text-muted-foreground" />
+            Transcript
+          </h2>
+          <div className="space-y-5">
+            {record.transcript.map((line, i) => (
+              <div key={line.at + i}>
+                <div className="mb-1 flex items-center gap-2 text-[13px]">
+                  <strong className="font-medium">{line.actor}</strong>
+                  <time className="font-mono text-xs text-muted-foreground">{clock(line.at)}</time>
+                </div>
+                <p className="whitespace-pre-line text-muted-foreground leading-relaxed">{line.text}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+function Findings({ record }: { record: RecordView }) {
+  const { before, after, recovered, released, finding, stage, count, service } = record;
   return (
     <>
-      <Back />
-      <div className="pagehead">
-        <h1>{record?.title ?? "Opening call…"}</h1>
-        <small>{id}</small>
-        {id && record && data.team && !closed && (
-          <button
-            data-testid="resolve"
-            onClick={async () => {
-              if (!confirm("Mark " + id + " resolved? This stops paging and cancels pending approvals.")) return;
-              try {
-                await api("workspace/resolve", { id });
-                reload();
-              } catch (error) {
-                fail(problem(error));
-              }
-            }}
-          >
-            <CircleCheck />
-            Resolve incident
-          </button>
-        )}
-      </div>
-      {!id && error && (
-        <>
-          <p role="alert">{error}</p>
-          <button onClick={stage}>Try again</button>
-        </>
+      {recovered && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-emerald-900">
+          <h2 className="mb-2 flex items-center gap-2 text-lg font-semibold tracking-tight">
+            <CircleCheck className="size-5" />
+            {service} is back
+          </h2>
+          <p>
+            {after
+              ? after.errors + " of " + after.requests + " orders failed after the rollback."
+              : "Three consecutive health checks passed."}
+          </p>
+        </div>
       )}
-      {offline && <p role="alert">Updates paused. Reconnecting…</p>}
-      {id && (
-        <div className="recordGrid">
-          <article className="record">
-            {record && (
-              <>
-                <div
-                  data-testid="state"
-                  data-stage={record.stage}
-                  data-recovered={record.recovered && !offline}
-                  className={"status " + (closed ? "good" : "")}
-                >
-                  {closed ? <CircleCheck /> : <span className="dot" />}
-                  {offline ? "Updating…" : record.status}
-                </div>
-                {record.recovered && (
-                  <>
-                    <h2>{record.service} is back</h2>
-                    {record.after && (
-                      <p>
-                        {record.after.errors} of {record.after.requests} orders failed after the rollback.
-                      </p>
-                    )}
-                  </>
-                )}
-                {record.before && (
-                  <>
-                    <h3>{record.recovered ? "Before the fix" : "What’s happening"}</h3>
-                    <p>
-                      {record.before.errors} of {record.before.requests} orders failed.
-                    </p>
-                  </>
-                )}
-                {record.released && (
-                  <>
-                    <h3>What changed</h3>
-                    <p>Version {record.released} was the latest release when the alert arrived.</p>
-                  </>
-                )}
-                {record.finding && (
-                  <>
-                    <h3>What PageOut found</h3>
-                    <p>{record.finding}</p>
-                  </>
-                )}
-                {record.stage === "verifying" && (
-                  <div className="checking">
-                    <b>Checking {record.service}</b>
-                    <progress value={record.count} max="3" />
-                    {record.count} of 3 passed
-                  </div>
-                )}
-                {record.stage === "verify_failed" && <p>Recovery isn’t confirmed. Ask PageOut to check again or hand off.</p>}
-                {record.stage === "apply_failed" && <p>Check the service before trying another fix.</p>}
-                <div className="group">Timeline · UTC {!closed && <Copy value={record.summary}>Copy summary</Copy>}</div>
-                {record.timeline.map((r, i) => (
-                  <div className="event" key={i}>
-                    <time>{clock(r.at)}</time>
-                    {r.text}
-                  </div>
-                ))}
-                {record.transcript.length > 0 && (
-                  <>
-                    <div className="group">Transcript</div>
-                    {record.transcript.map((line, i) => (
-                      <div className="speech" key={i}>
-                        <b>{line.actor}</b> {line.text}
-                      </div>
-                    ))}
-                  </>
-                )}
-              </>
-            )}
-          </article>
-          <div className="callbox">
-            {onCall ? (
-              <>
-                <div className="calling">
-                  <Wave />
-                  <b>PageOut</b>
-                  <div className="callbuttons">
-                    <button
-                      aria-pressed={mute}
-                      onClick={() => {
-                        voice.current?.mute?.(!mute);
-                        muteCall(!mute);
-                      }}
-                    >
-                      {mute ? <MicOff /> : <Mic />}
-                      {mute ? "Unmute" : "Mute"}
-                    </button>
-                    <button data-testid="keypad" aria-pressed={pad} onClick={() => toggle(!pad)}>
-                      <Grid3X3 />
-                      Keypad
-                    </button>
-                    <button data-testid="hangup" onClick={() => act("hangup")}>
-                      <PhoneOff />
-                      Hang up
-                    </button>
-                  </div>
-                </div>
-                {!connected && <small role="status">Reconnecting live updates…</small>}
-                {record?.pending && (
-                  <div className="pending">
-                    <b>{record.pending.name}</b>
-                    <p>{record.pending.rejected ? "That didn’t match. Nothing changed. " : ""}Key in the code you heard, then press #.</p>
-                    Expires in {Math.floor(remain / 60)}:{String(remain % 60).padStart(2, "0")}
-                  </div>
-                )}
-                <div ref={log} className="livelog" data-testid="live">
-                  {lines.slice(-5).map((l) => (
-                    <div key={l.id}>
-                      <b>{l.kind === "caller" ? "You" : "PageOut"}</b> {l.text}
-                    </div>
-                  ))}
-                </div>
-                {pad ? (
-                  <>
-                    <div className="keyline">{"•".repeat(feed.entry.length)}</div>
-                    <div className="keypad">
-                      {[..."123456789*0#"].map((d) => (
-                        <button key={d} data-key={d} onClick={() => act("dtmf", { digits: d })}>
-                          {d}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <small>Try asking</small>
-                    <div className="prompts">
-                      {suggestions.map((q, i) =>
-                        local ? (
-                          <button disabled={mute} data-prompt={i} onClick={() => speak(q)} key={q}>
-                            {q}
-                          </button>
-                        ) : (
-                          <span key={q}>“{q}”</span>
-                        ),
-                      )}
-                    </div>
-                    {local && (
-                      <form
-                        className="local"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          speak(String(new FormData(e.currentTarget).get("line")));
-                          e.currentTarget.reset();
-                        }}
-                      >
-                        <input name="line" aria-label="Your question" placeholder="Ask PageOut…" disabled={mute} required />
-                        <button aria-label="Send" disabled={mute}>
-                          <Send />
-                        </button>
-                      </form>
-                    )}
-                  </>
-                )}
-              </>
-            ) : record && showCall ? (
-              <>
-                <h3>
-                  {record.handoff && !data.team
-                    ? "Take the next call as Priya"
-                    : record.current
-                      ? record.current + " is on the call"
-                      : "Take the call"}
-                </h3>
-                <p>
-                  {record.handoff && !data.team
-                    ? "Hear the briefing from the other side."
-                    : "Ask what changed, run a check or hand off to a teammate."}
-                </p>
-                <button className="dark" data-testid="browser" onClick={start} disabled={busy}>
-                  <Headphones />
-                  {busy ? "Connecting…" : "Talk in the browser"}
-                </button>
-                {data.team && data.phone && (
-                  <button
-                    onClick={async () => {
-                      try {
-                        const r = await api<{ called: string | null }>("workspace/callback", { id });
-                        if (!r.called) fail("We couldn’t place another call.");
-                      } catch (e) {
-                        fail(problem(e));
-                      }
-                    }}
-                  >
-                    <Phone />
-                    Call me back
-                  </button>
-                )}
-              </>
-            ) : record ? (
-              <>
-                <h3>Summary</h3>
-                <p data-testid="summary">{record.summary}</p>
-                <Copy value={record.summary}>Copy summary</Copy>
-                {!data.team && (
-                  <a href="#sample">
-                    Start another call <ArrowRight />
-                  </a>
-                )}
-              </>
-            ) : null}
-            {error && <div role="alert">{error}</div>}
+      {stage === "verifying" && (
+        <Panel>
+          <div className="flex items-center justify-between gap-2">
+            <strong>Checking {service}</strong>
+            <span>{count} of 3 passed</span>
           </div>
+          <progress className="mt-4 h-2 w-full accent-indigo-600" value={count} max="3" />
+        </Panel>
+      )}
+      {stage === "verify_failed" && <Notice>Recovery isn’t confirmed. Ask PageOut to check again or hand off.</Notice>}
+      {stage === "apply_failed" && <Notice>Check the service before trying another fix.</Notice>}
+      {(before || released || finding) && (
+        <div className="divide-y rounded-xl border bg-muted/50 px-5">
+          {before && (
+            <div className="py-4">
+              <h3 className="text-xs font-medium text-muted-foreground">{recovered ? "Before the fix" : "Failed orders"}</h3>
+              <div className="mt-2 flex items-center gap-4">
+                <p className="shrink-0 text-lg font-semibold tracking-tight tabular-nums">
+                  {before.errors} <span className="text-sm font-normal text-muted-foreground">of {before.requests}</span>
+                </p>
+                <div aria-hidden className="h-1.5 grow overflow-hidden rounded-full bg-slate-200">
+                  <div
+                    className="h-full rounded-full bg-rose-400"
+                    style={{ width: (100 * before.errors) / Math.max(1, before.requests) + "%" }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+          {released && (
+            <div className="flex flex-wrap items-center justify-between gap-2 py-4">
+              <h3 className="text-[13px] text-muted-foreground">Release at alert</h3>
+              <span className="inline-flex items-center gap-1.5 rounded-md border bg-white px-2 py-1 font-mono text-xs wrap-anywhere">
+                <GitBranch className="size-3.5 text-muted-foreground" />
+                {released}
+              </span>
+            </div>
+          )}
+          {finding && (
+            <div className="py-4">
+              <h3 className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground">
+                <Search className="size-3.5" />
+                What PageOut found
+              </h3>
+              <p className="leading-relaxed">{finding}</p>
+            </div>
+          )}
         </div>
       )}
     </>
+  );
+}
+export function IncidentPage({ data, initial, auto, reload }: PageProps & { initial?: string; auto: boolean }) {
+  const call = useCall({ data, initial, auto, reload });
+  const { id, record, error, offline, onCall } = call;
+  const { run, busy, error: actionError } = useAction();
+  const service = data.services?.find((s) => s.id === data.incidents.find((i) => i.id === id)?.serviceId);
+  const closed = record?.stage === "resolved" || record?.stage === "handed_off";
+  const handoff = record?.handoff && !data.team && record.stage !== "handed_off";
+  const showCall = (!closed || handoff) && !data.incidents.find((i) => i.id === id)?.superseded;
+  const suggestions = data.team
+    ? ["What changed?", ...(service?.requests.map((r) => r.name) ?? []), "Hand off"]
+    : ["What changed?", "Is it the database?", "Roll it back.", "Hand off"];
+  if (call.unavailable || (!id && !auto))
+    return (
+      <div className="mx-auto max-w-lg">
+        <Back />
+        <Panel>
+          <Title
+            description={
+              data.phone
+                ? "This link may be out of date, or the incident may belong to another workspace. Sign in with the phone number you use on call."
+                : "This link may be out of date or belong to a different browser."
+            }
+          >
+            Incident unavailable
+          </Title>
+          {data.phone && (
+            <Button asChild>
+              <a href="/app#signin">Sign in</a>
+            </Button>
+          )}
+        </Panel>
+      </div>
+    );
+  if (!id || !record)
+    return (
+      <>
+        <Back />
+        {error ? (
+          <div className="grid justify-items-start gap-3">
+            <Notice>{error}</Notice>
+            <Button disabled={call.busy} onClick={call.stage}>
+              Try again
+            </Button>
+          </div>
+        ) : offline ? (
+          <Notice>Updates paused. Reconnecting…</Notice>
+        ) : (
+          <Loading>Opening incident…</Loading>
+        )}
+      </>
+    );
+  return (
+    <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(345px,40%)] xl:gap-12">
+      <div className="min-w-0 space-y-6 lg:col-start-1">
+        <div>
+          <div className="mb-4 flex flex-wrap items-baseline justify-between gap-3">
+            <a className="font-mono text-xs text-muted-foreground hover:text-primary" href="#incidents">
+              {id}
+            </a>
+            <div
+              data-testid="state"
+              data-stage={record.stage}
+              data-recovered={record.recovered && !offline}
+              className={cn(
+                "flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium wrap-anywhere text-amber-800",
+                closed && "bg-emerald-50 text-emerald-800",
+                offline && "bg-muted text-muted-foreground",
+              )}
+            >
+              {closed ? <CircleCheck className="size-3.5" /> : <CircleDot className="size-3.5" />}
+              {offline ? "Updating…" : record.status}
+            </div>
+          </div>
+          <Title
+            actions={
+              data.team &&
+              !closed && (
+                <Confirm
+                  title={"Resolve " + id + "?"}
+                  body="This stops paging and cancels any pending approval."
+                  action="Resolve incident"
+                  destructive={false}
+                  onConfirm={() =>
+                    run(async () => {
+                      await api("workspace/resolve", { id });
+                      reload();
+                    })
+                  }
+                >
+                  <Button variant="outline" disabled={busy} data-testid="resolve">
+                    <CircleCheck />
+                    Resolve incident
+                  </Button>
+                </Confirm>
+              )
+            }
+          >
+            {record.title}
+          </Title>
+          <Notice>{actionError}</Notice>
+          {offline && <Notice>Updates paused. Reconnecting…</Notice>}
+        </div>
+        <Findings record={record} />
+      </div>
+      <div className={cn("min-w-0 space-y-4 lg:sticky lg:top-20 lg:col-start-2 lg:row-start-1 lg:row-span-2", onCall && "max-lg:-order-1")}>
+        {onCall ? (
+          <CallPanel call={call} suggestions={suggestions} />
+        ) : (
+          <>
+            <Notice>{error}</Notice>
+            {showCall ? (
+              <Panel className="grid gap-3">
+                <Headphones className="mb-2 size-6 text-primary" />
+                <h2 className="text-lg font-semibold tracking-tight">
+                  {handoff ? "Take the next call as Priya" : record.current ? record.current + " is on the call" : "Take the call"}
+                </h2>
+                <p className="mb-2 leading-6 text-muted-foreground">
+                  {handoff ? "Hear the briefing from the other side." : "Ask what changed, run a check or hand off to a teammate."}
+                </p>
+                <Button data-testid="browser" onClick={call.start} disabled={call.busy}>
+                  <Headphones />
+                  {call.busy ? "Connecting…" : "Talk in the browser"}
+                </Button>
+                {data.team && data.phone && (
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        const r = await api<{ called: string | null }>("workspace/callback", { id });
+                        if (!r.called) call.fail("We couldn’t place another call.");
+                      })
+                    }
+                  >
+                    <Phone />
+                    Call me back
+                  </Button>
+                )}
+              </Panel>
+            ) : (
+              <Panel className="grid gap-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base font-semibold">Summary</h2>
+                  <Copy testId="copy-summary" value={record.summary}>
+                    Copy summary
+                  </Copy>
+                </div>
+                <p data-testid="summary" className="leading-6">
+                  {record.summary}
+                </p>
+                {!data.team && (
+                  <Button variant="outline" asChild>
+                    <a href="#sample">
+                      Start another call <ArrowRight />
+                    </a>
+                  </Button>
+                )}
+              </Panel>
+            )}
+          </>
+        )}
+      </div>
+      <div className="min-w-0 lg:col-start-1">
+        <Activity record={record} copy={onCall || !!showCall} />
+      </div>
+    </div>
   );
 }
