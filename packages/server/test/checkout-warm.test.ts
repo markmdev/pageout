@@ -1,8 +1,69 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { codeFrom, placeCall, startStack } from "./harness.ts";
+import { codeFrom, freshDatabase, placeCall, startStack } from "./harness.ts";
+import { createCheckoutService } from "../src/checkout/service.ts";
 import type { RunReceipt } from "../src/probe/runs.ts";
+import { requireEnv } from "../src/shared/env.ts";
+import { close, listen } from "../src/shared/http.ts";
+import { StorefrontTraffic } from "../src/traffic/generator.ts";
+
+await test("storefront checkouts keep using healthy connections while the missing connections stall during warm-up", async (t) => {
+  await freshDatabase();
+  const database = new URL(requireEnv("CHECKOUT_DATABASE_URL"));
+  const port = Number(database.port || 5432);
+  const connected: Socket[] = [];
+  const resume = Promise.withResolvers<void>();
+  let stall = false;
+  let pending = 0;
+  const proxy = createServer(async (socket) => {
+    if (stall) {
+      pending++;
+      await resume.promise;
+    }
+    connected.push(socket);
+    const upstream = connect(port, database.hostname);
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+    socket.pipe(upstream).pipe(socket);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  database.port = String((proxy.address() as AddressInfo).port);
+  const adminSecret = requireEnv("CHECKOUT_ADMIN_SECRET");
+  const checkout = createCheckoutService({ databaseUrl: database.href, adminSecret, log: () => {} });
+  t.after(async () => {
+    resume.resolve();
+    await close(checkout.server);
+    await checkout.stop();
+    await new Promise<void>((resolve) => proxy.close(() => resolve()));
+  });
+  await checkout.ready;
+  const url = `http://127.0.0.1:${await listen(checkout.server, 0)}`;
+  await Promise.all(connected.slice(-3).map((socket) => once(socket.end(), "close")));
+
+  stall = true;
+  const opening = once(proxy, "connection", { signal: AbortSignal.timeout(5000) });
+  const warm = fetch(url + "/admin/warm", { method: "POST", headers: { "x-admin-secret": adminSecret } });
+  await opening;
+  const traffic = new StorefrontTraffic(url, 5);
+  const signal = AbortSignal.timeout(5000);
+  traffic.start();
+  try {
+    for (let i = 0; i < 5; i++) await once(checkout.server, "request", { signal });
+  } finally {
+    await traffic.stop();
+  }
+  const samples = traffic.since(0);
+  stall = false;
+  resume.resolve();
+  assert.equal((await warm).status, 204);
+  assert.ok(samples.length >= 5);
+  assert.equal(samples.filter((sample) => sample.ok).length, samples.length, "all storefront requests must succeed during the stall");
+  assert.equal(pending, 3, "all missing connections should start in parallel");
+});
 
 await test("after idle eviction, rollback has eight configured checkout connections before the first verification window", async (t) => {
   const stack = await startStack({ trafficRps: 0, checkoutIdleTimeoutMs: 2500, tokenDelayMs: 1, probeRps: 55 });

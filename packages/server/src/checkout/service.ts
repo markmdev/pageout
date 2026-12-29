@@ -48,15 +48,10 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
   let state: ReleaseState = { release: GOOD_RELEASE, changedAt: new Date().toISOString(), idempotencyKey: null };
 
   async function warmCheckoutPool() {
-    const clients: pg.PoolClient[] = [];
-    try {
-      while (clients.length < 8) {
-        if (pool.waitingCount || (pool.idleCount === 0 && pool.totalCount >= pool.options.max)) break;
-        clients.push(await pool.connect());
-      }
-    } finally {
-      for (const client of clients) client.release();
-    }
+    if (pool.waitingCount) return;
+    const room = pool.idleCount + pool.options.max - pool.totalCount;
+    const count = Math.max(0, Math.min(8, room));
+    await Promise.all(Array.from({ length: count }, async () => (await pool.connect()).release()));
   }
 
   const ready = (async () => {
