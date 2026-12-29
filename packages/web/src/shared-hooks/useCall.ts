@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { PageProps } from "../App.tsx";
+import type { PageProps } from "../Controls.tsx";
 import { api, problem, type RecordView } from "../api.ts";
 import { applyEvent, emptyFeed, type BridgeEvent } from "../model.ts";
 import { placeBrowserCall, type VoiceCall } from "../browserCall.ts";

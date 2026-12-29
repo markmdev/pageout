@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, BellRing, ChevronRight, Clock, Contact, Layers3, Plus, UserPlus } from "lucide-react";
-import { Back, Copy, Jump, type PageProps, type Roster } from "./App.tsx";
+import { Back, Copy, Jump, type PageProps, type Roster } from "./Controls.tsx";
 import { api, problem, type Service } from "./api.ts";
 
 export function Services({ data, reload, services, id }: PageProps & { services: Service[]; id?: string }) {

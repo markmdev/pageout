@@ -1,6 +1,6 @@
 import { useCall } from "./shared-hooks/useCall.ts";
 import { ArrowRight, CircleCheck, Grid3X3, Headphones, Mic, MicOff, Phone, PhoneOff, Send } from "lucide-react";
-import { Back, Copy, type PageProps } from "./App.tsx";
+import { Back, Copy, type PageProps } from "./Controls.tsx";
 import { Wave } from "./Home.tsx";
 import { api, clock, problem } from "./api.ts";
 export function IncidentPage({ data, initial, auto, reload }: PageProps & { initial?: string; auto: boolean }) {

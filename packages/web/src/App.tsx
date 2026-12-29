@@ -1,16 +1,12 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import {
   Activity,
-  ArrowLeft,
-  ArrowRight,
   ArrowUpRight,
   BellRing,
-  Check,
   ChevronDown,
   ChevronRight,
   CircleCheck,
   CircleDot,
-  Copy as CopyIcon,
   Layers3,
   LogOut,
   Menu,
@@ -19,37 +15,13 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api, problem, type Workspace, type Service, type Member } from "./api.ts";
+import { api, problem, type Workspace, type Service } from "./api.ts";
 import { Brand, Home, Privacy, Sample } from "./Home.tsx";
 import { IncidentPage } from "./Incident.tsx";
 import { OnCall, Services } from "./Settings.tsx";
 import { useWorkspace, useDial } from "./shared-hooks/workspace.ts";
 
-export function Copy({ value, children }: { value: string; children: ReactNode }) {
-  const [done, set] = useState(false);
-  return (
-    <button
-      className="subtle"
-      type="button"
-      onClick={async () => {
-        await navigator.clipboard.writeText(value);
-        set(true);
-        setTimeout(() => set(false), 1800);
-      }}
-    >
-      {done ? <Check /> : <CopyIcon />}
-      {done ? "Copied" : children}
-    </button>
-  );
-}
-export function Jump({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a className="btn dark" href={href}>
-      {children}
-      <ArrowRight />
-    </a>
-  );
-}
+import { Back, Copy, Jump } from "./Controls.tsx";
 export const sampleMembers = ["Sam", "Priya", "Leo"].map((name, i) => ({ name, id: String(i) }));
 export const samples: Service[] = ["Checkout", "Search", "Email"].map((name, i) => ({
   name,
@@ -222,14 +194,6 @@ export function App() {
   );
 }
 
-export function Back({ href = "#incidents", children = "Incidents" }: { href?: string; children?: ReactNode }) {
-  return (
-    <a href={href} className="back">
-      <ArrowLeft />
-      {children}
-    </a>
-  );
-}
 function Account({ type, invite, data }: { type: string; invite?: string; data: Workspace }) {
   const [dial, set] = useState<{ code: string; id: string }>(),
     [error, fail] = useState(""),
@@ -413,5 +377,3 @@ function Archive({ index }: { index: number }) {
     </>
   );
 }
-export type PageProps = { data: Workspace; reload: () => void };
-export type Roster = Member[];
