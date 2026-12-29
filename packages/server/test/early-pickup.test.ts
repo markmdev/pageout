@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { llmFromEnv } from "../src/bridge/config.ts";
 import { close } from "../src/shared/http.ts";
 import { startAnthropicStub, toolResults } from "./anthropic-stub.ts";
-import { freshDatabase, startStack, placeCall } from "./harness.ts";
+import { codeFrom, freshDatabase, startStack, placeCall } from "./harness.ts";
 import type { RunReceipt } from "../src/probe/runs.ts";
 
 test("early pickups hear the measured count once, waiting for speech and respecting a status answer", async (t) => {
@@ -41,7 +41,7 @@ test("early pickups hear the measured count once, waiting for speech and respect
   }
 });
 
-test("the model's status tool and the pending announcement deliver one measurement between them", async (t) => {
+test("a pending count leaves the model free to run a second tool and answer the question", async (t) => {
   await freshDatabase();
   const stub = await startAnthropicStub();
   t.after(() => close(stub.server));
@@ -52,28 +52,78 @@ test("the model's status tool and the pending announcement deliver one measureme
     tokenDelayMs: 1,
   });
   t.after(() => stack.stop());
-  stub.reply = (body) => {
-    const [result] = toolResults(body);
-    if (!result) return { tool: "get_incident_status" };
-    const window = JSON.parse(result).noActionBaseline;
-    return { text: [`${window.failed} of ${window.requests} orders failed.`] };
-  };
+  stub.reply = (body) =>
+    toolResults(body).length
+      ? { text: ["Yes, you can still roll back. I just need a keypad code."] }
+      : { tool: ["get_incident_status", "inspect_locks"] };
   await stack.injectFault();
   const { body } = await stack.fireAlert();
   const call = await placeCall(stack, "primary-oncall", /checking how many/);
   const other = await placeCall(stack, "primary-oncall", /checking how many/);
-  call.line.send({ type: "prompt", voicePrompt: "how many", lang: "en-US", last: false });
+  call.line.send({ type: "prompt", voicePrompt: "can", lang: "en-US", last: false });
   other.line.send({ type: "prompt", voicePrompt: "can", lang: "en-US", last: false });
   await stack.bridge.settle();
   const receipt = (await stack.bridge.ledger.probeReceipts(body.incidentId))[0]!.receipt as RunReceipt;
   const { errors, requests } = receipt.windows[0]!;
-  const answer = await call.ask("How many orders failed?", /failed/);
+  const answer = await call.ask("Can you still fix this from here?", /failed/);
   const count = new RegExp(errors + " of (?:the last )?" + requests + " ", "g");
   assert.equal(answer.match(count)?.length, 1, answer);
-  assert.equal(stub.requests.length, 1);
+  assert.equal(stub.requests.length, 2);
+  assert.ok(answer.startsWith(errors + " of the last " + requests + " orders failed."));
+  assert.match(answer, /Yes, you can still roll back/);
+  const [status, locks] = toolResults(stub.requests[1]!.body).map((text) => JSON.parse(text));
+  assert.equal(status.noActionBaseline.countAlreadySpoken, true);
+  assert.equal(status.noActionBaseline.failed, errors);
+  assert.equal(status.noActionBaseline.requests, requests);
+  assert.ok(Array.isArray(locks.blockers));
   stub.reply = () => ({ text: ["I can hear you."] });
   const unrelated = await other.ask("Can you hear me?", /I can hear you/);
   assert.equal(unrelated.match(count)?.length, 1, unrelated);
   await other.hangUp();
+  await call.hangUp();
+});
+
+test("a count delivered after a code leaves repeat intact, and a disconnected caller hears the count on reconnect", async (t) => {
+  await freshDatabase();
+  const stack = await startStack({ tokenDelayMs: 1, probeWindowMs: 1500 });
+  t.after(() => stack.stop());
+  await stack.injectFault();
+  const { body } = await stack.fireAlert();
+  const pickUp = () => placeCall(stack, "primary-oncall", /checking how many/);
+  const [caller, returning] = await Promise.all([pickUp(), pickUp()]);
+  await returning.line.drop();
+  const code = codeFrom(await caller.ask("Roll it back", /then pound/));
+  await stack.bridge.settle();
+  const receipt = (await stack.bridge.ledger.probeReceipts(body.incidentId))[0]!.receipt as RunReceipt;
+  const { errors, requests } = receipt.windows[0]!;
+  const impact = errors + " of the last " + requests + " orders failed.";
+  await caller.line.waitForText(impact, 3000);
+  assert.ok(codeFrom(await caller.ask("Repeat that", /then pound|orders failed/)) === code);
+  const mark = returning.line.received.length;
+  await returning.line.reconnect();
+  await returning.line.waitForText(impact, 3000, mark);
+  await returning.ask("What changed?", /rollback target/);
+  assert.equal(returning.line.texts(mark).split(impact).length, 2);
+  await caller.hangUp();
+  await returning.hangUp();
+});
+
+test("a count due between keypad digits stays silent and is retired when the code is accepted", async (t) => {
+  await freshDatabase();
+  const stack = await startStack({ tokenDelayMs: 1, probeWindowMs: 1500, probeRps: 80 });
+  t.after(() => stack.stop());
+  await stack.injectFault();
+  const { body } = await stack.fireAlert();
+  const call = await placeCall(stack, "primary-oncall", /checking how many/);
+  const code = codeFrom(await call.ask("Roll it back", /then pound/));
+  const mark = call.line.received.length;
+  call.line.dtmf(code.slice(0, 2));
+  await stack.bridge.settle();
+  const receipt = (await stack.bridge.ledger.probeReceipts(body.incidentId))[0]!.receipt as RunReceipt;
+  assert.equal(receipt.kind, "baseline");
+  await call.key(code.slice(2) + "#", /Recovered/);
+  await call.ask("What changed?", /rollback target/);
+  assert.match(call.line.texts(mark), /^Confirmed/);
+  assert.doesNotMatch(call.line.texts(mark), /of the last .* orders failed/);
   await call.hangUp();
 });

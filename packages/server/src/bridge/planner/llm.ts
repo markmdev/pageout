@@ -29,7 +29,8 @@ export const LLM_TOOLS: MessageRequest["tools"] = [
   },
   {
     name: "get_incident_status",
-    description: "Read the incident's current stage, the no-action baseline, the latest recovery verification and the release checkout reports right now.",
+    description:
+      "Read the incident's current stage, the no-action baseline, the latest recovery verification and the release checkout reports right now. If countAlreadySpoken is true, answer the remaining question without repeating the count.",
     input_schema: NO_INPUT,
   },
   {

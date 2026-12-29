@@ -296,8 +296,8 @@ export function Home({ data, error }: { data?: Workspace; error: string }) {
 const policies = [
   [
     Radio,
-    "Sample calls",
-    "We use your number for the call you request and keep a scrambled identifier to enforce daily limits. If you press 9 to opt out, we also keep that identifier to prevent further sample calls.",
+    "Sample and verification calls",
+    "We use your number for the call you request and keep a scrambled identifier to enforce daily limits. Press 9 to stop future sample and verification calls. We use that identifier to remember your choice. Your team can still page you on a verified number.",
   ],
   [
     Users,

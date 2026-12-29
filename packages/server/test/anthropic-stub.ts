@@ -4,7 +4,7 @@ import { listen, readBody } from "../src/shared/http.ts";
 
 export type StubMessage = { role: string; content: string | { type: string; text?: string; name?: string; tool_use_id?: string; content?: string }[] };
 export type StubBody = { model: string; max_tokens: number; stream: boolean; system: string; messages: StubMessage[]; tools: { name: string }[] };
-export type StubReply = { refusal?: boolean; status?: number; text?: string[]; tool?: string; deltaDelayMs?: number; inputTokens?: number; outputTokens?: number };
+export type StubReply = { refusal?: boolean; status?: number; text?: string[]; tool?: string | string[]; deltaDelayMs?: number; inputTokens?: number; outputTokens?: number };
 export type StubRequest = { body: StubBody; raw: string; apiKey: string | undefined; version: string | undefined; finished: boolean; closedAt: number | null; deltasSent: number };
 
 export type AnthropicStub = { url: string; server: Server; requests: StubRequest[]; reply: (body: StubBody, index: number) => StubReply };
@@ -55,13 +55,15 @@ export async function startAnthropicStub(): Promise<AnthropicStub> {
         await send({ type: "content_block_stop", index });
         index++;
       }
-      if (reply.tool) {
-        await send({ type: "content_block_start", index, content_block: { type: "tool_use", id: `toolu_stub_${stub.requests.length}`, name: reply.tool, input: {} } });
+      const tools = typeof reply.tool === "string" ? [reply.tool] : reply.tool ?? [];
+      for (const name of tools) {
+        await send({ type: "content_block_start", index, content_block: { type: "tool_use", id: `toolu_stub_${stub.requests.length}_${index}`, name, input: {} } });
         await send({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: "" } });
         await send({ type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: "{}" } });
         await send({ type: "content_block_stop", index });
+        index++;
       }
-      await send({ type: "message_delta", delta: { stop_reason: reply.refusal ? "refusal" : reply.tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: reply.outputTokens ?? 40 } });
+      await send({ type: "message_delta", delta: { stop_reason: reply.refusal ? "refusal" : tools.length ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: reply.outputTokens ?? 40 } });
       await send({ type: "message_stop" });
       seen.finished = true;
       res.end();

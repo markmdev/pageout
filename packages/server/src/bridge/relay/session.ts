@@ -26,7 +26,7 @@ import { hasRunbook, type Incident } from "../ledger.ts";
 import type { ChatMessage, ToolOutcome, Turn } from "../planner/planner.ts";
 import { standingOf, type Standing } from "../standing.ts";
 import { asksAboutNotes, classify, classifyAlert, isRefusal, type Refusal, type Request } from "./intents.ts";
-import { maskSpeech } from "./speech.ts";
+import { maskSpeech, publicReply, spokenImpact } from "./speech.ts";
 import type { InterruptMetric, RelayDeps } from "./types.ts";
 import type { DtmfMessage, InfoMessage, InterruptMessage, OutboundMessage, PromptMessage, SetupMessage } from "./protocol.ts";
 
@@ -38,14 +38,6 @@ const CLEAR_KEY = "*";
 const DTMF_BUFFER_LIMIT = 8;
 const PLAYOUT_QUIET_MS = 250;
 const PLAYOUT_POLL_MS = 40;
-
-function impact(window: WindowVerdict): string {
-  return `${window.errors} of the last ${window.requests} orders failed.`;
-}
-
-function publicReply(text: string, privateDigits: string): string {
-  return privateDigits ? text.replace(privateDigits, privateDigits.replace(/\d/g, "•")) : text;
-}
 
 export class RelaySession {
   readonly callSid: string;
@@ -342,11 +334,11 @@ export class RelaySession {
 
   private async announceImpact(): Promise<void> {
     const window = this.pendingImpact;
-    if (!window || window === "checking" || !this.socket || this.ended || this.pendingPrompt || this.speakers.size) return;
+    if (!window || window === "checking" || !this.socket || this.ended || this.pendingPrompt || this.speakers.size || this.dtmfBuffer) return;
     this.pendingImpact = undefined;
     // WHY: A background count must not replace a keypad instruction when the caller asks to repeat it.
-    if (this.lastPrivateDigits) await this.queueSpeech(impact(window));
-    else await this.say(impact(window));
+    if (this.lastPrivateDigits) await this.queueSpeech(spokenImpact(window));
+    else await this.say(spokenImpact(window));
   }
 
   onDtmf(message: DtmfMessage): void {
@@ -404,7 +396,7 @@ export class RelaySession {
       "Hi Sam, it's PageOut. Checkout is failing after " +
         spokenRelease(incident.suspectRelease ?? BAD_RELEASE) +
         " went out. " +
-        (w ? impact(w) : "I'm checking how many orders failed.") +
+        (w ? spokenImpact(w) : "I'm checking how many orders failed.") +
         " Say roll back, or tell me what to check first.",
     );
   }
@@ -729,7 +721,7 @@ export class RelaySession {
     this.turnStartedAt = null;
     if (digit === CLEAR_KEY) {
       this.dtmfBuffer = "";
-      return;
+      return this.announceImpact();
     }
     if (digit !== "#") {
       this.dtmfBuffer = (this.dtmfBuffer + digit).slice(-DTMF_BUFFER_LIMIT);
@@ -748,8 +740,9 @@ export class RelaySession {
     if (!result.accepted) {
       this.note("keypad_rejected", { reason: result.reason, digits: digits.length });
       await this.say(rejectionLine(result.reason, digits), result.reason === "no_pending_proposal" ? digits.split("").join(" ") : "");
-      return;
+      return this.announceImpact();
     }
+    this.pendingImpact = undefined;
     this.note("keypad_accepted", { proposalId: result.proposal.id });
     if (this.serviceId) {
       const service = await this.deps.services.get(this.serviceId);
@@ -900,32 +893,37 @@ export class RelaySession {
       this.deps.liveRelease(),
     ]);
     const w = baseline?.windows[0];
+    const countDue = this.pendingImpact && standing.canProposeRollback ? w : undefined;
+    if (countDue) {
+      this.pendingImpact = countDue;
+      await this.announceImpact();
+    }
     const result = {
       incidentId: this.incidentId,
       stage: SPOKEN_STAGE[incident.stage],
       suspectRelease: incident.suspectRelease,
       rollbackTarget: incident.targetRelease ?? GOOD_RELEASE,
       checkoutReportsRelease: liveRelease,
-      noActionBaseline: w ? { index: w.index, failed: w.errors, requests: w.requests, p99Ms: w.p99Ms, passed: w.passed } : "not measured",
+      noActionBaseline: w
+        ? {
+            index: w.index, failed: w.errors, requests: w.requests, p99Ms: w.p99Ms, passed: w.passed,
+            countAlreadySpoken: Boolean(countDue && !this.pendingImpact),
+          }
+        : "not measured",
       rollbackCanBeProposed: this.rollbackOffer(standing).open,
       probeCanRunAgain: standing.canReverify,
       verification: standing.verification ?? (standing.state === "verifying" ? "PageOut is checking now" : "not run yet"),
       keypadProposalPending: pending !== null,
       openQuestions: incident.openQuestions,
     };
-    const spoken = Boolean(w && this.pendingImpact && standing.canProposeRollback);
-    if (spoken) await this.reportImpact(incident, w);
-    return { result, spoken };
+    return { result, spoken: false };
   }
 
   private async status(): Promise<void> {
     const { incident, standing } = await this.standing();
-    if (standing.canProposeRollback) return this.reportImpact(incident, (await this.latestReceipt("baseline"))?.windows[0]);
-    await this.say(`${spokenId(this.incidentId, true)} is ${SPOKEN_STAGE[incident.stage]}. ${await this.spokenNow(incident, standing)}`);
-  }
-
-  private reportImpact(incident: Incident, w?: WindowVerdict): Promise<void> {
     const summary = `${spokenId(this.incidentId, true)} is ${SPOKEN_STAGE[incident.stage]}.`;
+    if (!standing.canProposeRollback) return this.say(`${summary} ${await this.spokenNow(incident, standing)}`);
+    const w = (await this.latestReceipt("baseline"))?.windows[0];
     if (w) this.pendingImpact = undefined;
     return this.say(`${summary} ${w ? `With no action, ${w.errors} of ${w.requests} checkouts failed.` : "I’m still checking the service."}`);
   }

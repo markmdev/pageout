@@ -29,7 +29,7 @@ Ask “What changed?”, “Is it the database?” and “Roll it back.” PageO
 | --- | --- |
 | [Calls API](https://www.twilio.com/docs/voice/api/call-resource) | Outbound alerts, escalation, handoff and number verification. Completion callbacks and a deadline sweep handle missed calls. |
 | [Answering machine detection](https://www.twilio.com/docs/voice/answering-machine-detection) | Synchronous detection stops voicemail from taking the page. A person still has to respond. |
-| [Gather](https://www.twilio.com/docs/voice/twiml/gather) | Verify a new number, opt out with 9, or answer an on-call page with speech or a key. |
+| [Gather](https://www.twilio.com/docs/voice/twiml/gather) | Press 9 to stop sample and verification calls. On a team page, speak or press 1 to answer. |
 | [Voice JavaScript SDK](https://www.twilio.com/docs/voice/sdks/javascript/twiliocall) | Browser audio, mute, hangup and keypad. A short-lived token reserves capacity for one call. |
 | [Conversation Relay](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay) | Real-time speech and interruption events, partial prompts, turn detection and DTMF. Signed WebSocket upgrades and signed webhooks bind the session to an admitted call. |
 
@@ -112,7 +112,7 @@ The signed sample intake still checks a timestamped HMAC. Customer requests requ
 
 Sample and verification dials share a rolling 24-hour allowance. Team pages use a separate allowance. Each defaults to $3, six attempts per number and twelve per visitor. Busy, failed and unanswered calls release unused funds. Voicemail keeps a short call estimate. Every attempt still counts toward rate limits. Set `PAGEOUT_DAILY_PHONE_USD`, `PAGEOUT_CALLS_PER_NUMBER` and `PAGEOUT_CALLS_PER_VISITOR` to change those bounds. The outbound allowlist covers US and Canadian standard numbers. The server reserves estimated maximum call cost before dialing. Provider charges and taxes may differ. Use a trusted reverse proxy that sets the forwarded address and protocol. Voice admission pools count active holds plus charges settled in the past 24 hours. Team calls use the reserved pool and sample calls use the public pool. Model requests have their own cap.
 
-PageOut stores transcript text and incident events, not audio. Sample calls retain a keyed digest of the number for limits and opt-outs. The service stores team information until administrative removal. Read [Privacy](https://pageout.onrender.com/privacy) in the running app.
+PageOut stores transcript text and incident events, not audio. Sample and verification calls retain a keyed digest of the number for limits and opt-outs. A verified team page is exempt from that opt-out. The service stores team information until administrative removal. Read [Privacy](https://pageout.onrender.com/privacy) in the running app.
 
 ## Cost
 

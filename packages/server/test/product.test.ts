@@ -207,8 +207,8 @@ test("two verified teammates take a group alert, hand off and recover once by ke
   assert.equal(calls.length, count);
   config.limits.dailyMicros = 20_000_000;
   await first("workspace/call", { purpose: "signin", phone: phones[2] });
-  assert.doesNotMatch(await hook(-1, "", { AnsweredBy: "human" }), /nine|press 9/i);
+  assert.match(await hook(-1, "", { AnsweredBy: "human" }), /nine|press 9/i);
   assert.doesNotMatch(await hook(-1, "/answer", { Digits: "9" }), /ConversationRelay/);
-  await first("workspace/call", { purpose: "signin", phone: phones[2] });
-  assert.equal(calls.length, count + 2);
+  await first("workspace/call", { purpose: "signin", phone: phones[2] }, 403);
+  assert.equal(calls.length, count + 1);
 });

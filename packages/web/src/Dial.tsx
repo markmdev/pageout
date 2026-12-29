@@ -104,7 +104,7 @@ export function Sample({ phone, dark = false }: { phone?: string | null; dark?: 
       {phone && (
         <p className={cn("max-w-[386px] text-xs leading-[1.55]", dark ? "text-indigo-100/80" : "text-muted-foreground")}>
           By pressing Call my phone, you agree to a sample call using an AI voice. We use your number for this call and keep a scrambled
-          identifier only to enforce daily limits.{" "}
+          identifier for daily limits and opt-outs.{" "}
           <a href="/privacy" className="underline underline-offset-2">
             Privacy and opt-outs
           </a>

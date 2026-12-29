@@ -105,7 +105,8 @@ export async function setupTeam(t: TestContext, model = true) {
     });
     const twiml = await hook(-1, "", { AnsweredBy: "human" });
     assert.match(twiml, /<Gather/);
-    assert.doesNotMatch(twiml, /ConversationRelay|North|Sam|press nine/i);
+    assert.doesNotMatch(twiml, /ConversationRelay|North|Sam/);
+    assert.match(twiml, /press nine|press 9/i);
     await hook(-1, "/answer", { Digits: data.code });
     return api("workspace");
   }

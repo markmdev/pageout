@@ -130,7 +130,7 @@ export class Phones {
     try {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('pageout phone budget'))");
-      if (input.purpose === "sample" && (await client.query("SELECT FROM pageout.blocked WHERE contact=$1", [contact])).rowCount)
+      if (input.purpose !== "page" && (await client.query("SELECT FROM pageout.blocked WHERE contact=$1", [contact])).rowCount)
         throw new HttpError(403, "blocked_number");
       const counts = (
         await client.query(
@@ -505,16 +505,16 @@ export class Phones {
       if (row.member && row.incident) {
         const incident = params.AnsweredBy === "human" ? await this.ledger.incident(row.incident) : null;
         prompt = `${incident?.title ?? "You have a page"}. Say hello or press one to take the page from PageOut.`;
-      } else if (row.purpose === "sample") {
-        prompt += " If you didn’t ask for this call, press nine to stop sample calls.";
+      } else if (row.purpose !== "page") {
+        prompt += " If you didn’t ask for this call, press nine to stop sample and verification calls.";
       }
       return `<Response><Gather ${input} timeout="7" actionOnEmptyResult="true" action="/twilio/dials/${id}/answer">${sayTwiml(prompt)}</Gather><Hangup/></Response>`;
     }
     if (action !== "answer" || row.state !== "waiting") return hangupTwiml();
-    if (row.purpose === "sample" && params.Digits === "9") {
+    if (row.purpose !== "page" && params.Digits === "9") {
       await this.db.query("INSERT INTO pageout.blocked VALUES($1) ON CONFLICT DO NOTHING", [row.contact]);
       await this.finish(id, "blocked");
-      return hangupTwiml("We won’t make any more sample calls to this number.");
+      return hangupTwiml("We won’t make any more sample or verification calls to this number.");
     }
     if (row.member ? !(params.SpeechResult?.trim() || params.Digits === "1") : row.challenge !== this.vault.digest(id + (params.Digits ?? ""))) {
       await this.finish(id, "no-answer");

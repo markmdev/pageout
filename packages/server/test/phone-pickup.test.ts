@@ -33,7 +33,7 @@ test("pickup limits initial silence independently of how long the phone rings", 
 
 test("nine cannot accept or silence a page, including after a sample opt-out on the same number", async (t) => {
   await freshDatabase();
-  const { signup, first, phones, hook, calls, bridge } = await setupTeam(t, false);
+  const { signup, first, stranger, phones, hook, calls, bridge } = await setupTeam(t, false);
   await signup(first, 0, "create");
   const service = await first("workspace/services", { name: "Freight", health: "https://freight.example/health" });
   const page = async () => {
@@ -58,6 +58,27 @@ test("nine cannot accept or silence a page, including after a sample opt-out on 
   await first("workspace/call", { purpose: "sample", phone: phones[0] });
   assert.match(await hook(-1, "", { AnsweredBy: "human" }), /nine|press 9/i);
   await hook(-1, "/answer", { Digits: "9" });
-  await first("workspace/call", { purpose: "sample", phone: phones[0] }, 403);
+  const { invite } = await first("workspace/invite", {});
+  const before = calls.length;
+  for (const purpose of ["sample", "create", "join", "signin"]) {
+    await stranger("workspace/call", { purpose, phone: phones[0], name: "Lee", workspace: "East", invite }, 403);
+  }
+  assert.equal(calls.length, before);
   await page();
+});
+
+test("alert titles cannot break the pickup XML", async (t) => {
+  const { signup, first, hook } = await setupTeam(t, false);
+  await signup(first, 1, "create");
+  const service = await first("workspace/services", { name: "Storage", health: "https://storage.example/health" });
+  const title = 'disk \u001b[31mfull\u001b[0m & <cache> "east" 📦\u0001\u000b\ufffe\uffff';
+  await first(
+    "hooks/" + service.id + "/alerts",
+    { alerts: [{ status: "firing", fingerprint: "disk", labels: { alertname: "Disk" }, annotations: { summary: title } }] },
+    201,
+    service.token,
+  );
+  const xml = await hook(-1, "", { AnsweredBy: "human" });
+  assert.doesNotMatch(xml, /[\u0001\u000b\u001b\ufffe\uffff]/u);
+  assert.match(xml, /disk .*full.* &amp; &lt;cache&gt; &quot;east&quot; 📦/);
 });

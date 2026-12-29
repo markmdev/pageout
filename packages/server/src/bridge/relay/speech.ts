@@ -1,3 +1,5 @@
+import type { WindowVerdict } from "../../probe/runs.ts";
+
 const NUMBERS = new Map<string, string>([
   ["zero", "0"], ["oh", "0"], ["one", "1"], ["two", "2"], ["three", "3"], ["four", "4"], ["for", "4"],
   ["five", "5"], ["six", "6"], ["seven", "7"], ["eight", "8"], ["ate", "8"], ["nine", "9"],
@@ -9,6 +11,14 @@ const NUMBERS = new Map<string, string>([
 const REPEATS = new Map([["double", 2], ["triple", 3]]);
 const SEPARATORS = new Set(["and", "then", "point", "dash", "hyphen", "space", "comma"]);
 const TOKEN = /[a-z]+|\p{Nd}+/giu;
+
+export function spokenImpact(window: WindowVerdict): string {
+  return `${window.errors} of the last ${window.requests} orders failed.`;
+}
+
+export function publicReply(text: string, privateDigits: string): string {
+  return privateDigits ? text.replace(privateDigits, privateDigits.replace(/\d/g, "•")) : text;
+}
 
 function number(token: string): string | undefined {
   return /^\p{Nd}/u.test(token) ? token : NUMBERS.get(token);
