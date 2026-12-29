@@ -71,11 +71,5 @@ await Promise.all([
   start("bridge", `${BRIDGE_URL}/api/config`),
 ]);
 
-if (process.argv.includes("--stage-incident")) {
-  const staged = await fetch(`${BRIDGE_URL}/api/sandbox/restage`, { method: "POST" });
-  if (staged.status === 409) console.log("restage skipped: incident or call in progress");
-  else if (!staged.ok) throw new Error(`restage failed: ${staged.status}`);
-  else console.log(`fault staged: ${staged.status} ${await staged.text()}`);
-}
 const { transport } = (await (await fetch(`${BRIDGE_URL}/api/config`)).json()) as { transport: string };
-console.log(`Incident Bridge: ${BRIDGE_URL}/ · ${transport === "local" ? "Local Sandbox Bridge · Simulated Voice Transport" : "Twilio Conversation Relay"}`);
+console.log(`PageOut ${BRIDGE_URL}/ · ${transport === "local" ? "local calls" : "Twilio Voice"}`);

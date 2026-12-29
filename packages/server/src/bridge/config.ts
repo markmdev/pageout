@@ -55,7 +55,7 @@ export function voiceFromEnv(env: NodeJS.ProcessEnv = process.env): { transport:
   };
 }
 
-export const DEFAULT_LLM_MODEL = "claude-haiku-4-5-20251001";
+export const DEFAULT_LLM_MODEL = "claude-haiku-5-5";
 
 export function llmFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig | null {
   const apiKey = optionalEnv("ANTHROPIC_API_KEY", env);
@@ -66,8 +66,8 @@ export function llmFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig | nu
     model: optionalEnv("PAGEOUT_LLM_MODEL", env) ?? DEFAULT_LLM_MODEL,
     baseUrl: (optionalEnv("PAGEOUT_ANTHROPIC_BASE_URL", env) ?? "https://api.anthropic.com").replace(/\/+$/, ""),
     capMicros: Math.round(usd("PAGEOUT_LLM_CAP_USD", 10) * 1_000_000),
-    inputMicrosPerToken: usd("PAGEOUT_LLM_INPUT_USD_PER_MTOK", 1.0),
-    outputMicrosPerToken: usd("PAGEOUT_LLM_OUTPUT_USD_PER_MTOK", 5.0),
+    inputMicrosPerToken: usd("PAGEOUT_LLM_INPUT_USD_PER_MTOK", 0.1),
+    outputMicrosPerToken: usd("PAGEOUT_LLM_OUTPUT_USD_PER_MTOK", 0.5),
   };
 }
 
@@ -83,6 +83,11 @@ export function bridgeConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Bridg
     checkoutAdminSecret: requireEnv("CHECKOUT_ADMIN_SECRET", env),
     alertSecret: requireEnv("ALERT_HMAC_SECRET", env),
     transport: voice.transport,
+    limits: {
+      number: intEnv("PAGEOUT_CALLS_PER_NUMBER", 6, env),
+      visitor: intEnv("PAGEOUT_CALLS_PER_VISITOR", 12, env),
+      dailyMicros: dollars("PAGEOUT_DAILY_PHONE_USD", 3),
+    },
     twilio: voice.twilio,
     llm: llmFromEnv(env),
     maxCallSeconds: intEnv("PAGEOUT_MAX_CALL_SECONDS", 240, env),
@@ -92,16 +97,15 @@ export function bridgeConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Bridg
     tokenDelayMs: intEnv("PAGEOUT_TOKEN_DELAY_MS", voice.transport.kind === "local" ? 110 : 45, env),
     tokenTtlSeconds: intEnv("PAGEOUT_TOKEN_TTL_SECONDS", 120, env),
     pools: [
-      { pool: "judge", capMicros: dollars("PAGEOUT_JUDGE_POOL_USD", 13.02), maxConcurrent: intEnv("PAGEOUT_JUDGE_CONCURRENCY", 3, env) },
+      { pool: "reserved", capMicros: dollars("PAGEOUT_RESERVED_POOL_USD", 13.02), maxConcurrent: intEnv("PAGEOUT_RESERVED_CONCURRENCY", 3, env) },
       { pool: "public", capMicros: dollars("PAGEOUT_PUBLIC_POOL_USD", 6.51), maxConcurrent: intEnv("PAGEOUT_PUBLIC_CONCURRENCY", 2, env) },
     ],
-    judgeNumbers: (optionalEnv("PAGEOUT_JUDGE_NUMBERS", env) ?? inbound).split(",").filter(Boolean),
+    reservedNumbers: (optionalEnv("PAGEOUT_RESERVED_NUMBERS", env) ?? inbound).split(",").filter(Boolean),
     roster: {
       "primary-oncall": optionalEnv("PAGEOUT_PRIMARY_NUMBER", env) ?? "+15005550101",
       "secondary-responder": optionalEnv("PAGEOUT_SECONDARY_NUMBER", env) ?? "+15005550102",
     },
-    judgeCode: optionalEnv("PAGEOUT_JUDGE_CODE", env),
+    recoveryIntervalMs: Math.max(1000, intEnv("PAGEOUT_RECOVERY_INTERVAL_MS", 10000, env)),
     webDir: fileURLToPath(new URL("../../../web/dist/", import.meta.url)),
-    receiptsDir: fileURLToPath(new URL("../../receipts/", import.meta.url)),
   };
 }

@@ -119,14 +119,14 @@ export async function readLedger(sources: ReceiptSources, incidentId: string): P
   const verified = last("verified");
   const between = (from: string, to: string) => new Date(to).getTime() - new Date(from).getTime();
   const standing = incidentStanding(incident, timeline, receipts);
-  const judged = standing.verification && standing.verification.outcome !== "interrupted" ? standing.verification.receiptId : null;
+  const evaluated = standing.verification && standing.verification.outcome !== "interrupted" ? standing.verification.receiptId : null;
   const receipt: Receipt = {
     generatedAt: new Date().toISOString(),
     transport: sources.transport.kind,
     incident: { superseded: incident.superseded, id: incident.id, service: incident.service, title: incident.title, stage: incident.stage, suspectRelease: incident.suspectRelease, targetRelease: incident.targetRelease, openedAt: incident.openedAt, resolvedAt: incident.resolvedAt },
     probe: sources.probe,
     baseline: (receipts.filter((r) => r.kind === "baseline").at(-1)?.receipt as RunReceipt | undefined) ?? null,
-    verify: (receipts.find((r) => r.id === judged)?.receipt as RunReceipt | undefined) ?? null,
+    verify: (receipts.find((r) => r.id === evaluated)?.receipt as RunReceipt | undefined) ?? null,
     diagnosis: diagnostic ? { at: diagnostic.at, summary: diagnostic.summary, snapshot: diagnostic.detail.snapshot as LockSnapshot } : null,
     rollback: applied
       ? {

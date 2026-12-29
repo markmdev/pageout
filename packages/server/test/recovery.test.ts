@@ -9,7 +9,7 @@ let stack: Stack;
 const post = (path: string) => fetch(`${stack.bridgeUrl}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
 
 async function callAndPropose() {
-  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!);
   const primary = await stack.sim.openRelay(dial);
   await primary.waitForText("tell me what to check first.");
   const mark = primary.received.length;
@@ -56,15 +56,15 @@ await test("a probe that dies mid-verification leaves the incident at verify_fai
   const { dial, primary, code } = await callAndPropose();
   let mark = primary.received.length;
   primary.dtmf(code + "#");
-  await primary.waitForText("Now the independent probe", 20_000, mark);
-  await primary.waitForText("Window 1:", 20_000, mark);
+  await primary.waitForText("Now I’m checking", 20_000, mark);
+  await primary.waitForText("Check 1:", 20_000, mark);
   stack.probeServer.closeAllConnections();
-  await primary.waitForText("Say verify and I'll probe again.", 20_000, mark);
+  await primary.waitForText("Say verify and I'll check again.", 20_000, mark);
   await stack.bridge.relay.bySid(dial.callSid)!.idle();
 
   const heard = primary.texts(mark);
   assert.ok(!heard.includes("The rollback failed"), heard);
-  assert.match(heard, /The rollback is applied, but the probe did not finish/);
+  assert.match(heard, /The rollback is applied, but the check did not finish/);
   assert.deepEqual(await incidentState(stack, "INC-410"), { stage: "verify_failed", proposals: ["consumed"], actuations: 1, release: GOOD_RELEASE });
   const kinds = (await stack.bridge.ledger.timeline("INC-410")).map((t) => t.kind);
   assert.ok(kinds.includes("verify_failed") && !kinds.includes("rollback_failed"), kinds.join(","));
@@ -90,14 +90,14 @@ await test("a probe that stays down still leaves verify_failed, never a wedged v
     stack.probeServer.closeAllConnections();
   });
   primary.dtmf(code + "#");
-  await primary.waitForText("Say verify and I'll probe again.", 20_000, mark);
+  await primary.waitForText("Say verify and I'll check again.", 20_000, mark);
   await stack.bridge.relay.bySid(dial.callSid)!.idle();
   assert.equal((await stack.bridge.ledger.incident("INC-411"))!.stage, "verify_failed");
   assert.deepEqual(await stack.bridge.actuator.tally("INC-411"), { attempts: 1, completed: 1 });
 
   const again = primary.received.length;
   primary.prompt("verify again");
-  await primary.waitForText("Say verify and I'll probe again.", 20_000, again);
+  await primary.waitForText("Say verify and I'll check again.", 20_000, again);
   await stack.bridge.relay.bySid(dial.callSid)!.idle();
   assert.equal((await stack.bridge.ledger.incident("INC-411"))!.stage, "verify_failed", "a second failed attempt does not wedge the stage either");
   await primary.close();

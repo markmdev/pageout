@@ -1,5 +1,3 @@
-import { ApiError, BridgeUnreachable } from "./api.ts";
-
 type Listens = { on(event: string, listener: (failure: Error) => void): unknown };
 
 export type VolumeListener = (inputVolume: number, outputVolume: number) => void;
@@ -8,6 +6,7 @@ export type VoiceCall = Listens & {
   on(event: "volume", listener: VolumeListener): unknown;
   removeListener(event: "volume", listener: VolumeListener): unknown;
   parameters: { CallSid?: string };
+  mute?(value: boolean): void;
   sendDigits(digits: string): void;
   disconnect(): void;
 };
@@ -55,32 +54,4 @@ export async function placeBrowserCall(device: VoiceDevice, hooks: BrowserCallHo
     cleanup();
     throw failure;
   }
-}
-
-const REJECTED: Record<string, string> = {
-  over_budget: "The bridge's spend reservation is full, so this call was rejected before it was answered.",
-  over_concurrency: "Every line on the bridge is in use, so this call was rejected before it was answered.",
-  twiml_reject: "The bridge answered <Reject/> before picking up: no room for another call right now.",
-  no_live_call: "That call has already ended.",
-};
-
-const SDK_MICROPHONE_BLOCKED = 31401;
-const SDK_MICROPHONE_UNAVAILABLE = 31402;
-const MICROPHONE: Record<number, string> = {
-  [SDK_MICROPHONE_BLOCKED]: "The browser blocked the microphone. Allow microphone access for this page, then call again.",
-  [SDK_MICROPHONE_UNAVAILABLE]: "No microphone could be opened. Connect or free up a microphone, then call again.",
-};
-
-export function callFailure(failure: unknown, when: "start" | "during" | "hangup"): string {
-  if (when === "hangup" && !(failure instanceof ApiError && failure.status < 500)) {
-    return `Hang up did not go through${failure instanceof ApiError ? ` (HTTP ${failure.status})` : ""}. You are still on the call. Try again.`;
-  }
-  if (failure instanceof BridgeUnreachable) return `Could not reach the voice bridge${when === "start" ? " to start the call" : ""}. Check your connection and try again.`;
-  if (failure instanceof ApiError) {
-    if (failure.status >= 500) return `The voice bridge is not ready yet (HTTP ${failure.status}). Give it a moment and try again.`;
-    return REJECTED[failure.code] ?? `The bridge refused the call (${failure.code}).`;
-  }
-  const reason = failure instanceof Error ? ` (${failure.message})` : "";
-  const microphone = failure instanceof Error ? MICROPHONE[(failure as { code?: number }).code ?? 0] : undefined;
-  return microphone ?? (when === "start" ? `The call did not connect${reason}. Try again in a moment.` : `The call dropped${reason}. Call again to rejoin the bridge.`);
 }

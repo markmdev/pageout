@@ -100,7 +100,22 @@ export class CallControl {
     this.config = config;
   }
 
-  async complete(callSid: string): Promise<{ status: number; alreadyEnded: boolean }> {
+  async dial(params: Record<string, string>): Promise<string> {
+    const { apiBase, accountSid, apiKeySid, apiKeySecret } = this.config;
+    const result = await fetch(apiBase + "/2010-04-01/Accounts/" + accountSid + "/Calls.json", {
+      method: "POST",
+      headers: { authorization: "Basic " + Buffer.from(apiKeySid + ":" + apiKeySecret).toString("base64") },
+      body: new URLSearchParams(params),
+      redirect: "error",
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!result.ok) throw new Error("Unable to place call");
+    const { sid } = (await result.json()) as { sid: string };
+    if (!/^CA[0-9a-f]{32}$/i.test(sid)) throw new Error("Invalid call id");
+    return sid;
+  }
+
+  async complete(callSid: string, status: "completed" | "canceled" = "completed"): Promise<{ status: number; alreadyEnded: boolean }> {
     const url = `${this.config.apiBase}/2010-04-01/Accounts/${this.config.accountSid}/Calls/${callSid}.json`;
     const res = await fetch(url, {
       method: "POST",
@@ -108,7 +123,7 @@ export class CallControl {
         authorization: `Basic ${Buffer.from(`${this.config.apiKeySid}:${this.config.apiKeySecret}`).toString("base64")}`,
         "content-type": "application/x-www-form-urlencoded",
       },
-      body: new URLSearchParams({ Status: "completed" }),
+      body: new URLSearchParams({ Status: status }),
       signal: AbortSignal.timeout(5000),
     });
     const text = await res.text();

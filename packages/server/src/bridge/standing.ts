@@ -47,7 +47,7 @@ type StoredReceipt = { id: string; kind: string; receipt: unknown };
 
 const VERIFICATION_MARKS = new Set(["rollback_applied", "verify_restarted", "verified", "verify_failed"]);
 
-function judged(receiptId: string, receipt: RunReceipt): Verification {
+function evaluated(receiptId: string, receipt: RunReceipt): Verification {
   if (receipt.passed) {
     return {
       outcome: "passed",
@@ -70,7 +70,7 @@ function latestVerification(state: StandingState, timeline: Entry[], receipts: S
   const mark = timeline.findLast((t) => VERIFICATION_MARKS.has(t.kind));
   if (!mark || (mark.kind !== "verified" && mark.kind !== "verify_failed")) return null;
   const stored = receipts.find((r) => r.kind === "verify" && r.id === mark.detail.receiptId);
-  if (stored) return judged(stored.id, stored.receipt as RunReceipt);
+  if (stored) return evaluated(stored.id, stored.receipt as RunReceipt);
   return { outcome: "interrupted", reason: typeof mark.detail.reason === "string" ? mark.detail.reason : "" };
 }
 

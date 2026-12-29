@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startStack, codeFrom, freshDatabase, viewerEvents, type Stack } from "./harness.ts";
+import { sdkDial, startStack, codeFrom, freshDatabase, viewerEvents, type Stack } from "./harness.ts";
 import { voiceFromEnv } from "../src/bridge/config.ts";
 import { eventForViewers } from "../src/bridge/app.ts";
 import type { BusEvent } from "../src/bridge/bus.ts";
@@ -73,7 +73,7 @@ await test("on Twilio transport the page is told the real line and the local cal
 });
 
 await test("on Twilio transport the caller hears the keypad code but the companion page only ever receives bullets", async () => {
-  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const dial = await sdkDial(stack);
   const primary = await stack.sim.openRelay(dial);
   await primary.waitForText("tell me what to check first.");
   const mark = primary.received.length;
@@ -97,7 +97,7 @@ await test("on Twilio transport the caller hears the keypad code but the compani
 await test("on Twilio transport no viewer of /api/events ever receives a code digit: not on the proposal, a repeat, keyed digits, or the echo of stray digits", async () => {
   const earlierPrompts = events.filter((e) => e.type === "frame" && e.direction === "out" && (e.frame as { token?: string }).token === "confirm, ").length;
   const viewer = await viewerEvents(stack);
-  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const dial = await sdkDial(stack);
   const primary = await stack.sim.openRelay(dial);
   await primary.waitForText("tell me what to check first.");
 
@@ -141,7 +141,7 @@ await test("on Twilio transport no viewer of /api/events ever receives a code di
 });
 
 await test("the goodbye is played out before the call ends: end waits for Twilio to report the agent has stopped speaking", async () => {
-  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const dial = await sdkDial(stack);
   const caller = await stack.sim.openRelay(dial);
   await caller.waitForReplyEnd(0);
   const mark = caller.received.length;
@@ -162,7 +162,7 @@ await test("the goodbye is played out before the call ends: end waits for Twilio
 });
 
 await test("with no speaker events at all, end still waits for the time the goodbye takes to say, and no longer", async () => {
-  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const dial = await sdkDial(stack);
   const caller = await stack.sim.openRelay(dial);
   await caller.waitForReplyEnd(0);
   const mark = caller.received.length;

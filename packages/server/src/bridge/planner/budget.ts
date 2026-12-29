@@ -26,7 +26,7 @@ export class LlmBudget {
   }
 
   costMicros(inputTokens: number, outputTokens: number): number {
-    return Math.ceil(inputTokens * this.pricing.inputMicrosPerToken + outputTokens * this.pricing.outputMicrosPerToken);
+    return Math.round((inputTokens * this.pricing.inputMicrosPerToken + outputTokens * this.pricing.outputMicrosPerToken) * 1000) / 1000;
   }
 
   async reserve(input: { incidentId: string; callSid: string; model: string; reserveMicros: number }): Promise<string | null> {

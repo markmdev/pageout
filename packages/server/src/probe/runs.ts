@@ -51,7 +51,7 @@ export function describeMiss(miss: Miss): string {
   }
 }
 
-export function judgeWindow(window: WindowReceipt, thresholds: Thresholds, expectedRelease: string | null): WindowVerdict {
+export function assessWindow(window: WindowReceipt, thresholds: Thresholds, expectedRelease: string | null): WindowVerdict {
   const failures = windowMisses(window, thresholds, expectedRelease).map(describeMiss);
   return { ...window, passed: failures.length === 0, failures };
 }
@@ -70,7 +70,7 @@ export async function executeRun(
   const startedAt = new Date().toISOString();
   const windows: WindowVerdict[] = [];
   for (let i = 1; i <= WINDOWS_BY_KIND[kind]; i++) {
-    const verdict = judgeWindow(await runWindow(spec, i, onProgress, stop), thresholds, expectedRelease);
+    const verdict = assessWindow(await runWindow(spec, i, onProgress, stop), thresholds, expectedRelease);
     windows.push(verdict);
     onWindow(verdict);
   }
