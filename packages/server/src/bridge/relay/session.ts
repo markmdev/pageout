@@ -604,7 +604,7 @@ export class RelaySession {
       redact: (value) => privateText(value, this.codes),
       tools: {
         inspect_locks: async () => ({ result: (await this.inspectLocks()).report, spoken: false }),
-        get_incident_status: async () => ({ result: await this.incidentStatus(), spoken: false }),
+        get_incident_status: () => this.incidentStatus(),
         propose_rollback: () => this.propose(),
         reverify_recovery: () => this.reverify(),
         prepare_handoff: () => this.handoff(),
@@ -892,7 +892,7 @@ export class RelaySession {
     return { result: { started: true, targetRelease }, spoken: true };
   }
 
-  private async incidentStatus(): Promise<Record<string, unknown>> {
+  private async incidentStatus(): Promise<ToolOutcome> {
     const [{ incident, standing }, baseline, pending, liveRelease] = await Promise.all([
       this.standing(),
       this.latestReceipt("baseline"),
@@ -900,7 +900,7 @@ export class RelaySession {
       this.deps.liveRelease(),
     ]);
     const w = baseline?.windows[0];
-    return {
+    const result = {
       incidentId: this.incidentId,
       stage: SPOKEN_STAGE[incident.stage],
       suspectRelease: incident.suspectRelease,
@@ -913,18 +913,21 @@ export class RelaySession {
       keypadProposalPending: pending !== null,
       openQuestions: incident.openQuestions,
     };
+    const spoken = Boolean(w && this.pendingImpact && standing.canProposeRollback);
+    if (spoken) await this.reportImpact(incident, w);
+    return { result, spoken };
   }
 
   private async status(): Promise<void> {
     const { incident, standing } = await this.standing();
+    if (standing.canProposeRollback) return this.reportImpact(incident, (await this.latestReceipt("baseline"))?.windows[0]);
+    await this.say(`${spokenId(this.incidentId, true)} is ${SPOKEN_STAGE[incident.stage]}. ${await this.spokenNow(incident, standing)}`);
+  }
+
+  private reportImpact(incident: Incident, w?: WindowVerdict): Promise<void> {
     const summary = `${spokenId(this.incidentId, true)} is ${SPOKEN_STAGE[incident.stage]}.`;
-    if (!standing.canProposeRollback) {
-      await this.say(`${summary} ${await this.spokenNow(incident, standing)}`);
-      return;
-    }
-    const w = (await this.latestReceipt("baseline"))?.windows[0];
     if (w) this.pendingImpact = undefined;
-    await this.say(`${summary} ${w ? `With no action, ${w.errors} of ${w.requests} checkouts failed.` : "I’m still checking the service."}`);
+    return this.say(`${summary} ${w ? `With no action, ${w.errors} of ${w.requests} checkouts failed.` : "I’m still checking the service."}`);
   }
 
   private async handoff(): Promise<ToolOutcome> {
