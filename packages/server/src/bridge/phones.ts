@@ -386,7 +386,7 @@ export class Phones {
         member = (
           await client.query(
             `INSERT INTO pageout.members(name,team,phone,contact,position) VALUES ($1,$2,$3,$4,
-          (SELECT count(*) FROM pageout.members WHERE team=$2)) ON CONFLICT(team,contact) DO UPDATE SET name=excluded.name RETURNING id`,
+          (SELECT coalesce(max(position),0)+1 FROM pageout.members WHERE team=$2)) ON CONFLICT(team,contact) DO UPDATE SET name=excluded.name RETURNING id`,
             [info.name, team, info.phone, row.contact],
           )
         ).rows[0];

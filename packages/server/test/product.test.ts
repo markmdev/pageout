@@ -8,7 +8,7 @@ import { startAnthropicStub } from "./anthropic-stub.ts";
 import { parseTwiml } from "../src/mock-relay/twilio-sim.ts";
 import { sid } from "../src/mock-relay/client.ts";
 import { listen, close, readBody } from "../src/shared/http.ts";
-import { destination, publicAddress } from "../src/bridge/services.ts";
+import { destination, privateText, publicAddress } from "../src/bridge/services.ts";
 import { callOrder } from "../src/bridge/phones.ts";
 import { llmFromEnv } from "../src/bridge/config.ts";
 
@@ -36,6 +36,12 @@ test("HTTPS requests refuse private destinations, even when only one answer is p
     await assert.rejects(destination(url));
   await assert.rejects(destination("https://example.org", resolve(["1.1.1.1", "10.0.0.2"])));
   assert.equal((await destination("https://example.org", resolve(["1.1.1.1"]))).address.address, "1.1.1.1");
+});
+
+test("numeric parts of identifiers survive while approval codes and phone numbers are masked", () => {
+  const clean = privateText("west-486284 Team ac7145 1293 pin=764802 +1 (415) 555-0117");
+  assert.ok(clean.includes("west-486284") && clean.includes("Team ac7145"));
+  assert.doesNotMatch(clean, /1293|764802|415|555|0117/);
 });
 
 test("rotation advances weekly and cover excludes the person away", () => {
@@ -157,9 +163,13 @@ test("two verified teammates take a group alert, hand off and recover once by ke
   }
   const team = await signup(first, 0, "create");
   assert.ok(team.team?.id);
+  await first("workspace/schedule", { order: team.order, ring: 18 });
   const { invite } = await first("workspace/invite", {});
   const roster = await signup(second, 1, "join", invite);
   assert.equal(team.team.id, roster.team.id);
+  const positions = (await bridge.db.query("SELECT position FROM pageout.members WHERE team=$1 ORDER BY position", [team.team.id])).rows;
+  assert.ok(positions[1].position > positions[0].position, "an invite must append a new position, even after saving a one-person schedule");
+  assert.deepEqual(roster.order.slice(0, team.order.length), team.order);
   await first("workspace/schedule", { order: roster.order, ring: 18 });
   await signup(stranger, 2, "create");
   const service = await second("workspace/services", {

@@ -521,7 +521,7 @@ await test("the caller can ask about private Alertmanager data and runbook notes
   t.after(async () => { await stack.stop(); await close(stub.server); });
   const cookie = await owner(stack);
   const other = await owner(stack);
-  const region = "west-" + randomUUID().slice(0, 6);
+  const region = "west-" + randomUUID().slice(0, 2) + "6284";
   const payload = { version: "4", alerts: [{ status: "firing", labels: { service: "Media worker", alertname: "QueueHigh", severity: "critical", region }, annotations: { summary: "Backlog rising", description: "Drain offline workers." } }] };
   for (const context of ["{", "{}", JSON.stringify({ alerts: [...payload.alerts, ...payload.alerts] }), JSON.stringify({ ...payload, status: "resolved" }), "x".repeat(8001)]) {
     assert.equal((await request(stack, "alerts/test", cookie, { context })).status, 400);
@@ -590,7 +590,7 @@ await test("handoff questions on a call with notes get answers and only explicit
   const llm = llmFromEnv({ ANTHROPIC_API_KEY: "stub", PAGEOUT_ANTHROPIC_BASE_URL: stub.url });
   const stack = await startStack({ llm, trafficRps: 0, tokenDelayMs: 1 });
   t.after(async () => { await stack.stop(); await close(stub.server); });
-  const contact = "Team " + randomUUID().slice(0, 6);
+  const contact = "Team a" + randomUUID().slice(0, 1) + "7145";
   const context = `Queue stalled\nEscalation contact: ${contact}\nHand off after ten minutes.`;
   stub.reply = (body) => {
     const notes = JSON.parse(body.messages[0]!.content as string).incidentReference.notes;

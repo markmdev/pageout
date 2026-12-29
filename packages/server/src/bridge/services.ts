@@ -16,8 +16,9 @@ export function field(value: unknown, limit: number, optional = false): string {
 export function privateText(value: string) {
   const clean = value
     .replace(/(?:bearer\s+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s",}]+/gi, "••••")
-    .replace(/(?:\+?\d[ ().-]*){7,}/g, "••••")
-    .replace(/\d{4,}/g, "••••");
+    .replace(/(?<![\p{L}\d])\+?\d(?:[ ().-]*\d){6,}|\d{7,}/gu, "••••")
+    .replace(/\b(?:code|pin|otp)\s*[:=-]?\s*\d{4,}\b/gi, "••••")
+    .replace(/\b\d{4}\b/g, "••••");
   return spokenDigits(clean).length >= 7 ? maskSpeech(clean) : clean;
 }
 
