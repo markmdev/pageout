@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
-import { startStack, freshIncident, incidentState, placeCall, codeFrom, whileDown, type Stack } from "../../server/test/harness.ts";
+import { startStack, freshIncident, incidentState, placeCall, codeFrom, keypadInstruction, whileDown, type Stack } from "../../server/test/harness.ts";
 import { GOOD_RELEASE, BAD_RELEASE } from "../../server/src/checkout/releases.ts";
 
 process.loadEnvFile(fileURLToPath(new URL("../../../.env", import.meta.url)));
@@ -44,8 +44,12 @@ test("a failed start can be retried, a second browser cannot read the call, and 
   }
   await page.locator("[data-prompt='2']").click();
   await expect(state(page)).toHaveAttribute("data-stage", "proposed");
-  await expect.poll(async () => /key (?:\d, ){3}\d,/.test(await page.getByTestId("live").innerText())).toBe(true);
-  const code = codeFrom(await page.getByTestId("live").innerText());
+  let transcript = "";
+  await expect.poll(async () => {
+    transcript = await page.getByTestId("live").innerText();
+    return keypadInstruction.test(transcript);
+  }).toBe(true);
+  const code = codeFrom(transcript);
   await expect(page.locator("[data-key]")).toHaveCount(12);
   await page.getByTestId("keypad").click();
   await expect(page.locator("[data-key]")).toHaveCount(0);

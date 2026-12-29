@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { startStack, freshDatabase, codeFrom } from "../../server/test/harness.ts";
+import { startStack, freshDatabase, codeFrom, keypadInstruction } from "../../server/test/harness.ts";
 import { readBody, listen, close } from "../../server/src/shared/http.ts";
 import { sid } from "../../server/src/mock-relay/client.ts";
 import { parseTwiml } from "../../server/src/mock-relay/twilio-sim.ts";
@@ -55,7 +55,7 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     await expect(page.getByTestId("browser")).toHaveCount(0);
     const mark = line.received.length;
     line.prompt("roll it back");
-    await line.waitForText(/key (?:\d, ){3}\d,/, 5000, mark);
+    await line.waitForText(keypadInstruction, 5000, mark);
     await line.waitForReplyEnd(mark);
     line.dtmf(codeFrom(line.texts(mark)) + "#");
     const recovery = page.getByRole("progressbar", { name: /checkout/i });

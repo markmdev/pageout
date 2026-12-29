@@ -180,9 +180,11 @@ export async function sdkDial(stack: Stack, role: Role = "primary-oncall", id = 
   return stack.sim.dialSdk(token.identity);
 }
 
+export const keypadInstruction = /key ((?:\d, ){3}\d), then pound/;
+
 export function codeFrom(text: string): string {
-  const match = /key ((?:\d, )+\d), then pound/.exec(text);
-  if (!match) throw new Error(`no keypad code in: ${text}`);
+  const match = keypadInstruction.exec(text);
+  if (!match) throw new Error("Missing complete keypad instruction");
   return match[1]!.replaceAll(", ", "");
 }
 
