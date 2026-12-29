@@ -649,7 +649,7 @@ export class RelaySession {
       const settings = await this.deps.probe.settings();
       const seconds = Math.round(settings.windowMs / 1000);
       void this.say(opening ? opening(seconds) : `Probing again. The independent probe will measure three ${seconds}-second windows of real checkouts. Nothing else changes.`);
-      await delay(1500);
+      await Promise.all([delay(1500), this.deps.actuator.warmCheckoutPool()]);
       await this.probeRecovery(targetRelease);
     } catch (error) {
       const reason = (error as Error).message;

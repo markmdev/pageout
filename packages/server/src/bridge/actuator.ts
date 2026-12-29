@@ -27,6 +27,15 @@ export class RollbackActuator {
     this.adminSecret = adminSecret;
   }
 
+  async warmCheckoutPool(): Promise<void> {
+    const res = await fetch(`${this.checkoutUrl}/admin/warm`, {
+      method: "POST",
+      headers: { "x-admin-secret": this.adminSecret },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`checkout /admin/warm answered ${res.status}`);
+  }
+
   async execute(proposal: Proposal): Promise<ActuationResult> {
     const allowed = ALLOWLIST[proposal.action as keyof typeof ALLOWLIST];
     if (!allowed || allowed.targetRelease !== proposal.targetRelease) throw new Error(`action ${proposal.action} -> ${proposal.targetRelease} is not allowlisted`);

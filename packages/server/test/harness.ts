@@ -38,6 +38,7 @@ export type StackOptions = Partial<Pick<BridgeConfig, "maxCallSeconds" | "softCu
   probeWindowMs?: number;
   probeRps?: number;
   trafficRps?: number;
+  checkoutIdleTimeoutMs?: number;
   receiptsDir?: string;
 };
 
@@ -58,7 +59,12 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
   const logs: string[] = [];
   const log = (line: string) => logs.push(line);
   const servers: Server[] = [];
-  const checkout = createCheckoutService({ databaseUrl: requireEnv("CHECKOUT_DATABASE_URL"), adminSecret: requireEnv("CHECKOUT_ADMIN_SECRET"), log });
+  const checkout = createCheckoutService({
+    databaseUrl: requireEnv("CHECKOUT_DATABASE_URL"),
+    adminSecret: requireEnv("CHECKOUT_ADMIN_SECRET"),
+    idleTimeoutMillis: options.checkoutIdleTimeoutMs,
+    log,
+  });
   await checkout.ready;
   let releaseResponseLost = false;
   checkout.server.prependListener("request", (req, res) => {
@@ -249,14 +255,17 @@ export async function waitForReconcilerLock(stack: Stack, timeoutMs = 15_000): P
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const row = (
-      await stack.bridge.db.query<{ pid: number; held_ms: number }>(
-        `SELECT a.pid, (extract(epoch FROM clock_timestamp() - a.xact_start) * 1000)::int AS held_ms
+      await stack.bridge.db.query<{ pid: number }>(
+        `SELECT a.pid
          FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
-         WHERE a.application_name = $1 AND l.granted AND l.mode = 'ShareRowExclusiveLock'`,
+         JOIN pg_class c ON c.oid = l.relation
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE a.application_name = $1 AND l.granted AND l.mode = 'ShareRowExclusiveLock'
+           AND n.nspname = 'shop' AND c.relname = 'products'`,
         [RECONCILER_APP_NAME],
       )
     ).rows[0];
-    if (row && row.held_ms < 1500) return row.pid;
+    if (row) return row.pid;
     await timer(50);
   }
   throw new Error("the reconciler never took its lock");

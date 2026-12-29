@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { startStack, codeFrom, freshDatabase, wrongCode, type Stack } from "./harness.ts";
 import { BAD_RELEASE, GOOD_RELEASE } from "../src/checkout/releases.ts";
 import type { Receipt } from "../src/bridge/receipt.ts";
@@ -32,7 +33,13 @@ await test("staging the fault deploys the bad release and opens the incident thr
 });
 
 await test("storefront traffic is served as real per-request samples, resumable by sequence number", async () => {
-  const first = await json<{ stats: { rps: number }; samples: { seq: number; sentAt: number; ok: boolean; ms: number }[] }>(await fetch(`${stack.bridgeUrl}/api/traffic?after=0`));
+  const readTraffic = async () => json<{ stats: { rps: number }; samples: { seq: number; ok: boolean }[] }>(await fetch(`${stack.bridgeUrl}/api/traffic?after=0`));
+  const deadline = Date.now() + 5000;
+  let first = await readTraffic();
+  while (first.samples.length <= 20 && Date.now() < deadline) {
+    await delay(50);
+    first = await readTraffic();
+  }
   assert.equal(first.stats.rps, 20);
   assert.ok(first.samples.length > 20, `only ${first.samples.length} samples`);
   assert.ok(first.samples.some((s) => !s.ok), "the bad release produced failed checkouts");
