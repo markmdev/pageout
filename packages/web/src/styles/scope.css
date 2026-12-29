@@ -3,18 +3,18 @@
 .scope[data-mode="tape"][data-charted="false"]{height:112px}
 .lanes{position:relative;border-right:1px solid var(--line)}
 .lanes span{position:absolute;left:14px;transform:translateY(-50%);display:grid;gap:3px}
-.lanes b{font:600 12px/1 var(--cond);letter-spacing:.1em;text-transform:uppercase}
-.lanes small{font:400 11px/1 var(--sans);color:var(--mut);white-space:nowrap}
+.lanes b{font:600 13px/1 var(--cond);letter-spacing:.1em;text-transform:uppercase}
+.lanes small{font:400 13px/1 var(--sans);color:var(--mut);white-space:nowrap}
 .lanes em{font:400 15px/1 var(--mono);font-stretch:82%;font-style:normal;font-variant-numeric:tabular-nums;color:var(--sig);transition:color .5s}
 .lanes .l2 b{color:var(--caller)}
 .lanes .l3 b{color:var(--sig);transition:color .5s}
 .plot{position:relative;min-width:0;min-height:0}
 .plot svg{position:absolute;inset:0;display:block}
-.plot text{font:500 11px/1 var(--sans);fill:var(--mut)}
+.plot text{font:500 13px/1 var(--sans);fill:var(--mut)}
 .plot .lane{fill:none;stroke:var(--line2);stroke-dasharray:2 4}
 .plot .level{fill:none;stroke:var(--line2);stroke-dasharray:1 6;opacity:.7}
 .plot .floor{fill:none;stroke:var(--line2)}
-.plot .scale text{text-anchor:end;font:400 11px/1 var(--mono);font-stretch:82%;fill:var(--dim)}
+.plot .scale text{text-anchor:end;font:400 13px/1 var(--mono);font-stretch:82%;fill:var(--dim)}
 .plot .sec{fill:none;stroke:rgba(240,233,221,.04)}
 .plot .sec.five{stroke:rgba(240,233,221,.085)}
 .plot .rate{fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
@@ -37,7 +37,7 @@
 .plot .mark.strong path{stroke-width:1.5}
 .plot .mark .gem{fill:var(--ink);stroke:none}
 .plot .keycap rect{fill:#17130f;stroke:var(--caller)}
-.plot .keycap text{font:500 11px/1 var(--mono);fill:var(--caller)}
+.plot .keycap text{font:500 13px/1 var(--mono);fill:var(--caller)}
 .plot .head circle{fill:var(--fault)}
 .plot .head.ok circle{fill:var(--ok)}
 .plot .head .halo{opacity:.3;transform-box:fill-box;transform-origin:center}
@@ -58,6 +58,6 @@
 .lanes span{left:9px}
 .lanes small{display:none}
 .lanes .l3 small:first-of-type{display:block}
-.lanes b{font-size:11px;letter-spacing:.06em}
+.lanes b{font-size:13px;letter-spacing:.06em}
 .lanes em{font-size:13px}
 }

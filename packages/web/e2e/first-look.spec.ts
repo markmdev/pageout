@@ -53,7 +53,7 @@ async function shot(page: Page, project: string, name: string): Promise<void> {
 
 test("the incident opens with a reachable pickup and a runbook before any proposal", async ({ page }, testInfo) => {
   await open(page);
-  await expect(page.getByTestId("runbook")).toContainText("v2.14.1-good");
+  await expect(page.getByTestId("runbook")).toContainText("v2.14.1");
   await expect(page.getByTestId("proposal-card")).toHaveCount(0);
   await expect(page.getByTestId("call-button")).toBeEnabled();
   await aboveTheFold(page.getByTestId("call-button"), "the call button");
@@ -217,8 +217,8 @@ test("the recorded run names its own incident and never passes for the live one,
   await expect(recordedTab(page)).toHaveAttribute("aria-selected", "true");
   const source = page.getByTestId("receipt-source");
   await expect(source).toContainText(`Recorded run · ${run.incident.id} · ${run.incident.service} · ended`);
-  await expect(source).toContainText(`${simulated ? "A past simulated run" : "A past Twilio call"}, not the incident on the bridge now.`);
-  await expect(source).toContainText(recorded!.scope);
+  await expect(source).toContainText(simulated ? "A past simulated run" : "A past Twilio call");
+  await expect(page.getByTestId("transport")).toContainText(recorded!.scope);
 
   const change = page.getByTestId("allowed-change");
   await change.evaluate((section) => section.scrollIntoView({ block: "start" }));

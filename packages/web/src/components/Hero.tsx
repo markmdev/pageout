@@ -169,7 +169,7 @@ export function Hero({ view, snapshot, rollbackTarget, receiptsHref = "/results"
             <time dateTime={hero.resolvedAt}>{stamp(hero.resolvedAt)}</time>
           ) : (
             hero.openedAt &&
-            !hero.resolved && (
+            !hero.resolved && !snapshot?.incident?.superseded && (
               <time dateTime={hero.openedAt} title={`Opened ${stamp(hero.openedAt)}`}>
                 {openFor(hero.openedAt, now)}
               </time>
@@ -202,7 +202,7 @@ export function Hero({ view, snapshot, rollbackTarget, receiptsHref = "/results"
             <dd>{hero.p99}</dd>
           </div>
           <div>
-            <dt>{LIVE_RELEASE}</dt>
+            <dt>{snapshot?.liveRelease ? LIVE_RELEASE : "Final release"}</dt>
             <dd className="rel" data-testid="live-release">
               {hero.release}
             </dd>
@@ -213,10 +213,11 @@ export function Hero({ view, snapshot, rollbackTarget, receiptsHref = "/results"
         <Resolved story={story} receiptsHref={receiptsHref} onNavigate={onNavigate} />
       ) : alertOnly ? (
         <p className="norunbook" data-testid="no-runbook">
-          <span>{noRunbookLine(hero.service)}</span>
+          <span>{snapshot.briefing?.context ? "Attached notes" : noRunbookLine(hero.service)}</span>
+          {snapshot.briefing?.context && <span className="reference-notes">{snapshot.briefing.context}</span>}
         </p>
       ) : (
-        runbook && snapshot && !view?.activeCall && <Runbook name={runbook} rows={runbookRows(runbook, rollbackTarget ?? snapshot.incident?.targetRelease ?? null, snapshot.standing.state)} />
+        runbook && snapshot && !view?.activeCall && <Runbook name={runbook} rows={runbookRows(runbook, snapshot.incident?.targetRelease ?? rollbackTarget ?? null, snapshot.standing.state)} />
       )}
     </section>
   );

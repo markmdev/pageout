@@ -5,7 +5,7 @@ import { standingOf } from "../../server/src/bridge/standing.ts";
 import type { ProbeWindow, Snapshot, TimelineEntry } from "../src/api.ts";
 import { freshIncident, openCheckout, SHOTS } from "./incident.ts";
 
-const GOOD = "v2.14.1-good";
+const GOOD = "v2.14.1";
 const thresholds = { maxErrorRate: 0.01, maxP99Ms: 150, minRequestsPerWindow: 100 };
 const liveGood = { release: GOOD, since: "2026-12-20T10:00:00.000Z" };
 const consumed: Snapshot["proposals"][number] = { id: "generated-proposal", status: "consumed", action: "rollback_checkout", targetRelease: GOOD, authorizedRole: "primary-oncall", callSid: "CA…2397", expiresAt: "2026-12-20T10:00:00.000Z" };
@@ -77,4 +77,25 @@ test("after a clean run the hero's p99 is the labelled worst window and matches 
   await expect(page.locator(".stats div", { has: page.getByTestId("hero-p99-label") }).locator("dd")).toHaveText("103 ms");
   await expect(page.getByTestId("handoff")).toContainText("worst p99 103 ms");
   await shot(page, testInfo.project.name, "6d-resolved-worst-p99");
+});
+
+test("a past incident without a transcript shows all recent activity without an inner scroll", async ({ page }) => {
+  const run = verifyRun("finished", [measured(1, 21), measured(2, 15), measured(3, 10)]);
+  const call = { actor: "primary-oncall", callSid: "CA…2397" };
+  await showIncidentAs(page, (real) => ({
+    ...real,
+    incident: { ...real.incident!, stage: "resolved", superseded: true, targetRelease: GOOD },
+    timeline: [
+      { ...entry("call_started"), ...call },
+      entry("keypad_confirmed"), applied(), entry("verified", { receiptId: run.receipt.id }),
+      { ...entry("call_ended"), ...call },
+    ],
+    proposals: [consumed], actuations: { attempts: 1, completed: 1 }, receipts: [...real.receipts, run],
+  }));
+  await expect(page.getByTestId("call-status")).toBeVisible();
+  await expect(page.getByTestId("transcript")).toHaveCount(0);
+  const activity = page.locator(".activity");
+  await expect(activity.getByRole("listitem")).toHaveCount(5);
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(() => activity.evaluate((box) => box.scrollHeight <= box.clientHeight)).toBe(true);
 });

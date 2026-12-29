@@ -116,6 +116,13 @@ await test("restaging waits for the call to end, then opens a fresh incident wit
   assert.equal((await post("/api/sandbox/restage", { incidentId: "INC-409" })).status, 409);
   assert.deepEqual((await stack.bridge.ledger.visibleIncidents()).map((i) => i.id), ["INC-410", "INC-409"]);
   assert.equal((await json<{ release: string }>(await fetch(`${stack.checkoutUrl}/version`))).release, BAD_RELEASE);
+  const previous = await json<{ incident: { superseded: boolean }; traffic: unknown; liveRelease: unknown; standing: { canRestage: boolean } }>(await fetch(stack.bridgeUrl + "/api/incident?incidentId=INC-409"));
+  assert.deepEqual([previous.incident.superseded, previous.traffic, previous.liveRelease, previous.standing.canRestage], [true, null, null, false]);
+  assert.deepEqual(await json(await fetch(stack.bridgeUrl + "/api/traffic?incidentId=INC-409")), { stats: null, samples: [] });
+  assert.equal((await post("/api/local/calls", { incidentId: "INC-409", role: "primary-oncall" })).status, 409);
+  const old = await json<{ live: Receipt }>(await fetch(stack.bridgeUrl + "/api/receipts?incidentId=INC-409"));
+  assert.equal(old.live.liveRelease, null);
+  assert.equal(old.live.verify?.windows.at(-1)?.releaseAfter, GOOD_RELEASE);
   assert.deepEqual(stack.bridge.bus.replay("INC-410")[0], { ...stack.bridge.bus.replay("INC-410")[0], type: "incident_opened", incidentId: "INC-410" });
   await stack.bridge.settle();
   const snapshot = (await stack.bridge.snapshot()) as { incident: { id: string; stage: string }; receipts: { kind: string }[]; actuations: { attempts: number; completed: number } };

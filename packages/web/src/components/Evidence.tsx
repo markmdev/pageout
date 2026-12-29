@@ -1,8 +1,55 @@
 import type { Config, IncidentSnapshot, ProbeSettings } from "../api.ts";
-import { ms, pct, plural } from "../format.ts";
+import { clock, ms, pct, plural } from "../format.ts";
 import { KEYPAD_RULE } from "../incidentCopy.ts";
 import type { View } from "../view.ts";
 import { Strip } from "./Strip.tsx";
+
+export function FinalChart({ view }: { view: View }) {
+  const after = view.windows.filter((row) => row.p99Ms !== null);
+  const samples = after.length ? after : view.baseline ? [view.baseline] : [];
+  if (!samples.length) return null;
+  return (
+    <section className="final-chart" aria-label="Saved probe samples">
+      <p>{after.length ? "After rollback" : "Before rollback"} <span>· {view.hero.failed} failed</span></p>
+      {samples.map((row) => <Strip key={row.index} count={row.requests} total={row.requests} sequence={row.sequence} good={view.verified} />)}
+    </section>
+  );
+}
+
+const ACTIVITY: Record<string, string> = {
+  alert_ingested: "Alert opened",
+  fault_staged: "Checkout release deployed",
+  baseline_recorded: "Opening failure rate measured",
+  acknowledged: "Alert acknowledged",
+  call_started: "Call answered",
+  call_ended: "Call ended",
+  diagnostic: "Postgres locks checked",
+  keypad_confirmed: "Rollback approved on the keypad",
+  rollback_applied: "Release rolled back",
+  rollback_failed: "Rollback did not complete",
+  verify_restarted: "Verification restarted",
+  verified: "Recovery verified",
+  verify_failed: "Recovery unverified",
+  handoff_prepared: "Handoff prepared",
+  handoff_briefed: "Secondary responder briefed",
+};
+
+export function Activity({ snapshot }: { snapshot: IncidentSnapshot }) {
+  const events = snapshot.timeline.filter((entry) => ACTIVITY[entry.kind]).slice(-5).reverse();
+  if (!events.length) return null;
+  return (
+    <section className="activity">
+      <h2>Recent activity</h2>
+      <ol>{events.map((entry) => (
+        <li key={entry.id}>
+          <time dateTime={entry.at}>{clock(entry.at)}</time>
+          <span>{ACTIVITY[entry.kind]}</span>
+          <small>{entry.actor === "primary-oncall" ? "Primary" : entry.actor === "secondary-responder" ? "Secondary" : entry.actor === "probe" ? "Probe" : "PageOut"}</small>
+        </li>
+      ))}</ol>
+    </section>
+  );
+}
 
 export function Leaders({ rows, className }: { rows: { label: string; value: string; kind?: string }[]; className?: string }) {
   return (
@@ -67,7 +114,7 @@ export function Diagnosis({ view, onInspect }: { view: View; onInspect(): void }
   );
 }
 
-export function Proposal({ view, snapshot, config }: { view: View; snapshot: IncidentSnapshot; config: Config }) {
+export function Proposal({ view, snapshot, config, canKey }: { view: View; snapshot: IncidentSnapshot; config: Config; canKey: boolean }) {
   const target = view.proposalView?.targetRelease ?? snapshot.incident?.targetRelease ?? config.rollbackTarget;
   const pid = view.terminatedPids[0] ?? view.locks?.blocker.pid;
   const pending = view.proposal === "pending";
@@ -86,11 +133,11 @@ export function Proposal({ view, snapshot, config }: { view: View; snapshot: Inc
       </div>
       {pending && (
         <p className="rule" data-testid="keypad-rule">
-          {KEYPAD_RULE}
+          {canKey ? KEYPAD_RULE : "Waiting for the caller to confirm on their keypad."}
         </p>
       )}
       <p className="approval" data-testid="approval">
-        {view.approval}
+        {pending && !canKey ? "Only the active caller can approve this rollback." : view.approval}
       </p>
     </section>
   );
@@ -134,7 +181,7 @@ export function Handoff({ view, snapshot }: { view: View; snapshot: IncidentSnap
     <section className="ev hand" data-testid="handoff">
       <div className="eh">
         <span>Handoff</span>
-        <em>{view.handoff === 2 ? "Next responder briefed" : view.handoff === 1 ? "Ready for the next responder" : "Ready when the caller hands off"}</em>
+        <em>{snapshot.incident.superseded && view.handoff !== 2 ? "No completed handoff" : view.handoff === 2 ? "Next responder briefed" : view.handoff === 1 ? "Ready for the next responder" : "Ready when the caller hands off"}</em>
       </div>
       <Leaders
         rows={[

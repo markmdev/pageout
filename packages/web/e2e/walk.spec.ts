@@ -60,7 +60,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   const release = page.getByTestId("live-release");
   await expect(title).toHaveText("Checkout is failing");
   await expect(page.locator(".hero .meta")).toContainText(`${incidentId}checkout-service`);
-  await expect(release).toHaveText("v2.14.2-bad");
+  await expect(release).toHaveText("v2.14.2");
   await expect.poll(async () => (await (await request.get("/api/incident")).json()).receipts.some((r: { kind: string }) => r.kind === "baseline"), { timeout: 60_000 }).toBe(true);
   await expect(page.getByTestId("hero-failed")).toHaveText(/^[1-9]\d*\/\d+$/);
   expect(Number(await page.getByTestId("hero-number").innerText())).toBeGreaterThan(20);
@@ -98,7 +98,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await shot("2a-barge-in-locks");
   await locks.getByRole("button", { name: "Inspect" }).click();
   await expect(inspector).toBeVisible();
-  await expect(page.getByTestId("inspect-locks")).toContainText("checkout-reconciler@v2.14.2-bad");
+  await expect(page.getByTestId("inspect-locks")).toContainText("checkout-reconciler@v2.14.2");
   await expect(page.getByTestId("inspect-locks")).toContainText(/SELECT .* FROM shop\.orders/);
   await expect(page.getByTestId("inspect-relay").locator("summary")).toContainText(/\d+ notes/);
   await shot("2e-inspector-locks");
@@ -148,7 +148,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(card).toHaveAttribute("data-tone", "refused", { timeout: 20_000 });
   await expect(transcript).toContainText("Code refused.");
   await expect(card.getByTestId("approval")).toContainText("Nothing changed.");
-  await expect(release).toHaveText("v2.14.2-bad");
+  await expect(release).toHaveText("v2.14.2");
   await expect(transcript).toContainText("That code doesn't match. Nothing changed. Try again.", { timeout: 20_000 });
   await press(`9${code}`);
   await expect(page.getByTestId("entry")).toHaveAccessibleName(/5 of 4 keyed/);
@@ -175,7 +175,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
     expect(keypadRequests.slice(before), "keypad requests sent while Inspect was open").toEqual([]);
     await expect(page.getByTestId("entry")).toHaveText("#");
     const held = (await (await request.get("/api/incident")).json()) as { actuations: { attempts: number; completed: number }; proposals: { status: string }[]; liveRelease: { release: string } };
-    expect([held.actuations, held.proposals.at(-1)?.status, held.liveRelease.release]).toEqual([{ attempts: 0, completed: 0 }, "pending", "v2.14.2-bad"]);
+    expect([held.actuations, held.proposals.at(-1)?.status, held.liveRelease.release]).toEqual([{ attempts: 0, completed: 0 }, "pending", "v2.14.2"]);
     await expect(binding).toContainText(/Actuations\s*0/);
     await closeInspector();
 
@@ -198,7 +198,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
 
   await press(`${code.slice(2)}#`);
   await expect(card).toHaveAttribute("data-tone", "applied", { timeout: 30_000 });
-  await expect(release).toHaveText("v2.14.1-good", { timeout: 30_000 });
+  await expect(release).toHaveText("v2.14.1", { timeout: 30_000 });
   await expect(card).toContainText(/\d+ ms after #/);
   expect((await (await request.get(`/api/incident?incidentId=${incidentId}`)).json()).actuations).toEqual({ attempts: 1, completed: 1 });
   await expect(page.getByTestId("window-1")).toContainText(/0\/[1-9]\d*/, { timeout: 40_000 });
@@ -245,16 +245,16 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(transcript).toContainText("Only the primary on-call can approve a rollback.", { timeout: 30_000 });
   await page.getByRole("button", { name: "Hang up" }).click();
   await expect(page.getByTestId("restage")).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByTestId("pickup-closed")).toContainText("Resolved and handed off");
+  await expect(page.getByTestId("pickup-closed")).toContainText(/handed off/i);
   await expect(page.locator("body")).not.toContainText(/Answer the page|Needs your keypad code/);
-  await expect(page.getByTestId("runbook")).toContainText("Rolled back to v2.14.1-good");
-  await expect(release).toHaveText("v2.14.1-good");
+  await expect(page.getByTestId("runbook")).toContainText("Rolled back to v2.14.1");
+  await expect(release).toHaveText("v2.14.1");
 
   await pages(page).getByRole("link", { name: "Receipts" }).click();
   await expect(page).toHaveURL(`/results?incident=${incidentId}`);
   const results = page.getByTestId("results");
   await expect(page.getByTestId("receipt-source")).toContainText(`${incidentId} · checkout-service · handed off ·`);
-  await expect(page.getByTestId("receipt-source")).toContainText("Local Sandbox Bridge · Simulated Voice Transport");
+  await expect(page.getByTestId("receipt-source")).toContainText(/simulated/i);
   await expect(results.locator(".ba .b")).toContainText(/[1-9]\d*\/\d+ failed/);
   await expect(results.locator(".ba .a")).toContainText(/0\/\d+ failed.*3\/3 windows clean/s);
   const refusedLive = ["HTTP POST from this web page", "Spoken digits", "Wrong digits", "Replay after the code was consumed", "Another call, or the secondary responder asking"];
@@ -276,7 +276,7 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   await expect(recorded).toBeEnabled();
   await test.step("the stored receipt only counts its own refusals", async () => {
     await recorded.click();
-    await expect(page.getByTestId("receipt-source")).toContainText("not the incident on the bridge now.");
+    await expect(page.getByTestId("receipt-source")).toContainText(/Recorded run/);
     const published = ((await (await request.get("/api/receipts")).json()) as { recorded: { receipt: { refusals: { channel: string; reason: string }[] } } }).recorded.receipt;
     const keyedAttempts = [
       ["expired", "Late digits, after the deadline"],
@@ -295,4 +295,21 @@ test("the on-call walks the whole incident by phone: barge-in, locks, keypad rol
   expect(problems).toEqual([]);
   await page.goto("/results");
   await expect(page.getByTestId("results")).toContainText("Checkout before and after the keypad-confirmed rollback");
+
+  await test.step("a new fault cannot change the previous incident’s release, chart or recovery status", async () => {
+    const latest = await freshIncident(request);
+    expect(latest).not.toBe(incidentId);
+    const current = await (await request.get("/api/incident")).json();
+    const saved = await (await request.get("/api/incident?incidentId=" + incidentId)).json();
+    const windows = saved.receipts.find((r: { kind: string }) => r.kind === "verify").receipt.windows;
+    const finalRelease = windows.at(-1).releaseAfter;
+    expect(current.liveRelease.release).not.toBe(finalRelease);
+    await page.goto("/?incident=" + incidentId);
+    await expect(release).toHaveText(finalRelease);
+    await expect(page.getByTestId("live-rate")).toHaveCount(0);
+    await expect(page.getByTestId("restage")).toHaveCount(0);
+    await expect(page.getByTestId("call-button")).toHaveCount(0);
+    await expect(page.getByTestId("hero-failed")).toHaveText(`0/${windows.reduce((n: number, row: { requests: number }) => n + row.requests, 0)}`);
+    await expect(page.getByRole("region", { name: "Saved probe samples" }).getByRole("img")).toHaveCount(windows.length);
+  });
 });

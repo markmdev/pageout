@@ -6,15 +6,18 @@ import { firstTokenRow, pastRunKind, refusalRows, releaseRow, voiceLoopBasis } f
 
 type Refusal = Receipt["refusals"][number];
 const refused = (channel: string, reason: string): Refusal => ({ at: "2026-12-19T10:29:29.306Z", channel, reason, callSid: "CA…f868" });
-const run = { incident: { id: "INC-409" }, liveRelease: "v2.14.1-good" };
+const run = {
+  incident: { id: "INC-409", stage: "ingested" as const, service: "checkout-service", title: "", openedAt: "", resolvedAt: null, targetRelease: null, suspectRelease: null },
+  liveRelease: "v2.14.1", verify: null, rollback: null,
+};
 
 describe("the ending release on a receipt", () => {
   test("a recorded run names its own incident and reads as ended, never as the live release", () => {
-    expect(releaseRow("recorded", run)).toEqual({ label: "Recorded run · ended", value: "INC-409 · v2.14.1-good" });
+    expect(releaseRow("recorded", run)).toEqual({ label: "Recorded run · ended", value: "INC-409 · v2.14.1" });
   });
 
   test("the live incident keeps the release that /version reports now", () => {
-    expect(releaseRow("live", run)).toEqual({ label: "Live release now", value: "v2.14.1-good" });
+    expect(releaseRow("live", run)).toEqual({ label: "Live release now", value: "v2.14.1" });
     expect(releaseRow("live", { ...run, liveRelease: null }).value).toBe("—");
   });
 });

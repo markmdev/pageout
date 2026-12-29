@@ -13,7 +13,7 @@ import { hasRunbook, type Incident, type Ledger } from "../ledger.ts";
 import type { ChatMessage, Planner, ToolOutcome, Turn } from "../planner/planner.ts";
 import type { ProbeClient } from "../probe-client.ts";
 import { standingOf, type Standing } from "../standing.ts";
-import { classify, classifyAlert, isRefusal, type Refusal, type Request } from "./intents.ts";
+import { asksAboutNotes, classify, classifyAlert, isRefusal, type Refusal, type Request } from "./intents.ts";
 import { maskSpeech } from "./speech.ts";
 import type { DtmfMessage, InfoMessage, InterruptMessage, OutboundMessage, PromptMessage, SetupMessage } from "./protocol.ts";
 
@@ -63,6 +63,7 @@ export class RelaySession {
   readonly role: Role;
   readonly incidentId: string;
   private readonly runbook: boolean;
+  private reference?: Turn["reference"];
   readonly deadlineAt: Date;
   private readonly deps: RelayDeps;
   private socket: WebSocket | null = null;
@@ -358,6 +359,7 @@ export class RelaySession {
   private async brief(): Promise<void> {
     const briefing = await buildBriefing(this.deps.ledger, this.deps.keypad, this.incidentId);
     const epoch = this.epoch;
+    if (briefing.context) this.reference = { service: briefing.service, title: briefing.title, severity: briefing.severity, notes: briefing.context };
     await this.say(spokenBriefing(briefing));
     if (this.role !== APPROVER_ROLE && (this.runbook || (briefing.handoffPrepared && briefing.stage === "ingested"))) {
       if (!this.runbook) await this.playedOut();
@@ -401,8 +403,10 @@ export class RelaySession {
 
   private async handleAlert(text: string): Promise<void> {
     const intent = classifyAlert(text);
-    this.turnIntent = intent;
-    this.note("intent", { text, intent });
+    const reference = this.reference && asksAboutNotes(intent, text) ? this.reference : undefined;
+    this.turnIntent = reference ? "notes" : intent;
+    this.note("intent", { text, intent: this.turnIntent });
+    if (reference) return this.deps.planner.plan({ ...this.turn(text, { kind: "unknown" }), reference });
     switch (intent) {
       case "handoff":
         await this.handoff();

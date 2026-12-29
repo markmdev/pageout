@@ -12,7 +12,11 @@ const COPIED_FOR_MS = 2000;
 
 const REFUSED: Record<string, string> = {
   open_test_limit: "You have as many test alerts open as PageOut allows. Answer one, hand it off and take the handoff, then send another.",
-  invalid_service_name: "Use letters, numbers, dots, dashes or underscores in the service name, 63 characters at most.",
+  invalid_service_name: "Start with a letter or number. Use letters, numbers, spaces, dots, dashes or underscores, up to 63 characters.",
+  invalid_alert_json: "Paste one Alertmanager alert with labels and a name or summary. Use a v4 webhook payload or an API array.",
+  single_alert_required: "Paste one firing alert at a time, without truncated alerts.",
+  not_firing: "Choose an alert that is currently firing.",
+  invalid_context: "Use up to 8,000 characters of plain text or Alertmanager JSON.",
   invalid_summary: "Keep the summary to one line of 200 characters or fewer.",
 };
 
@@ -32,6 +36,36 @@ const webhookCommand = (origin: string): string =>
     `  -H "x-pageout-signature: t=$TS,v1=$SIG" \\`,
     `  -d "$BODY"`,
   ].join("\n");
+
+export function PasteAlert({ onCreated }: { onCreated(id: string): void }) {
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!draft.trim() || sending) return;
+    setSending(true);
+    try {
+      const { incidentId } = await sendTestAlert({ context: draft.trim() });
+      setDraft("");
+      onCreated(incidentId);
+    } catch (failure) {
+      setError(sendFailure(failure));
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <form className="paste" onSubmit={submit}>
+      <label htmlFor="alert-context">Discuss your alert on a call</label>
+      <textarea id="alert-context" rows={3} value={draft} onChange={(event) => { setDraft(event.target.value); setError(""); }}
+        placeholder="Paste Alertmanager JSON or runbook notes…" aria-describedby="context-help" spellCheck={false} />
+      <p id="context-help">Use sample data only. Questions can send these notes to the AI model.</p>
+      {error && <p className="callnote" role="alert">{error}</p>}
+      <button disabled={!draft.trim() || sending}>{sending ? "Opening…" : "Open incident"} <span aria-hidden="true">→</span></button>
+    </form>
+  );
+}
 
 function TestAlertForm({ onCreated, serviceRef }: { onCreated(incidentId: string): void; serviceRef: RefObject<HTMLInputElement | null> }) {
   const [sending, setSending] = useState(false);
@@ -60,7 +94,7 @@ function TestAlertForm({ onCreated, serviceRef }: { onCreated(incidentId: string
     <form className="connect-form" onSubmit={submit} data-testid="test-alert-form">
       <label>
         <span>Service name</span>
-        <input ref={serviceRef} name="serviceName" required maxLength={63} pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" placeholder="payments-api" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" />
+        <input ref={serviceRef} name="serviceName" required maxLength={63} placeholder="payments-api" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" />
       </label>
       <label>
         <span>Summary</span>

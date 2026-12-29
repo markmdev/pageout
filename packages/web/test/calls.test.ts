@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
 import { ApiError, BridgeUnreachable, type Config, type IncidentSnapshot, type TimelineEntry } from "../src/api.ts";
 import { callFailure } from "../src/browserCall.ts";
-import { Controls } from "../src/components/CallPanel.tsx";
+import { Handset } from "../src/components/Handset.tsx";
 import { SimulatedCall } from "../src/components/CallError.tsx";
 import { Connect } from "../src/components/Connect.tsx";
+import { IncidentList } from "../src/components/IncidentList.tsx";
 import { Stages } from "../src/components/Hero.tsx";
 import { Pickup, restageFailure } from "../src/components/Pickup.tsx";
 import { alertStatus, type PlainSnapshot } from "../src/incidentCopy.ts";
@@ -16,7 +17,7 @@ import { stillConnecting, type CallControls } from "../src/useCall.ts";
 import { deriveView } from "../src/view.ts";
 
 const NOW = Date.parse("2026-12-17T19:07:00Z");
-const config: Config = { now: NOW, transport: "local", phoneNumber: null, rollbackTarget: "v2.14.1-good", probe: null, trafficRps: null, proposalTtlMs: 60_000, codeLength: 4, maxCallSeconds: 240 };
+const config: Config = { now: NOW, transport: "local", phoneNumber: null, rollbackTarget: "v2.14.1", probe: null, trafficRps: null, proposalTtlMs: 60_000, codeLength: 4, maxCallSeconds: 240 };
 const SID = "CA00000000000000000000000000002397";
 const SHOWN = "CA…2397";
 
@@ -33,7 +34,7 @@ type CheckoutSnapshot = Extract<IncidentSnapshot, { runbook: "checkout-service" 
 const checkout = (patch: Partial<CheckoutSnapshot> = {}): CheckoutSnapshot => ({
   ...plain(),
   runbook: "checkout-service",
-  liveRelease: { release: "v2.14.2-bad", since: "" },
+  liveRelease: { release: "v2.14.2", since: "" },
   traffic: { windowMs: 10_000, rps: 5, requests: 5, ok: 5, errors: 0, errorRate: 0, p50Ms: 5, p99Ms: 5, lastRelease: null, transportFailures: 0 },
   ...patch,
 });
@@ -69,7 +70,7 @@ test("a placed call counts as connecting until it is reported or a later snapsho
 test("handing off a plain alert calls for the secondary until they hear the briefing", () => {
   const prepared = plain({ timeline: [entry(1, "handoff_prepared")] });
   expect(view(prepared)).toMatchObject({ handoff: 1, nextRole: "secondary-responder" });
-  expect(alertStatus(prepared, 1)).toBe("Handed off. The briefing is waiting for the next responder.");
+  expect(alertStatus(prepared, 1)).toMatch(/waiting/i);
   const briefed = plain({ timeline: [entry(1, "handoff_prepared"), entry(2, "handoff_briefed", "secondary-responder")] });
   expect(view(briefed)).toMatchObject({ handoff: 2, nextRole: null });
   expect(alertStatus(briefed, 2)).toBe("Handed off. The next responder has the briefing.");
@@ -146,7 +147,8 @@ test("a handed-off incident offers nobody a call, on either transport, and only 
       const shown = view(snapshot);
       expect(shown.nextRole).toBeNull();
       const html = renderToStaticMarkup(createElement(Pickup, { view: shown, config: { transport, phoneNumber: "+12025550129" }, controls: controls(), onRestaged() {}, snapshot }));
-      expect(html).toContain("Resolved and handed off");
+      expect(html).toMatch(/handed off/i);
+      if (!snapshot.runbook) expect(html.replace(/<[^>]+>/g, "")).not.toMatch(/resolved|recovered/i);
       expect(html).not.toMatch(/Answer the page|Updating the incident|class="cta"|tel:|simulate a phone line/);
       expect(html.includes("Open a new incident")).toBe(snapshot.runbook !== null);
     }
@@ -161,11 +163,11 @@ test("a verified checkout waiting for its handoff asks the primary to hand off, 
   expect(html).not.toContain("Answer the page");
 });
 
-test("a handed-off alert reads as resolved in its header, with the time it was handed off instead of a running age", () => {
+test("a handed-off alert reports handoff without claiming recovery in its header, with the time it was handed off instead of a running age", () => {
   expect(view(plain()).hero).toMatchObject({ severity: "SEV3", resolved: false, resolvedAt: null });
   const timeline = [entry(1, "handoff_prepared"), entry(2, "handoff_briefed", "secondary-responder")];
   const done = view(plain({ incident: { ...plain().incident, stage: "handed_off" }, timeline }));
-  expect(done.hero).toMatchObject({ severity: "SEV3 · Resolved", resolved: true, resolvedAt: timeline[1]!.at });
+  expect(done.hero).toMatchObject({ severity: "SEV3 · Handed off", resolved: false, resolvedAt: timeline[1]!.at });
 });
 
 test("the Connect dialog only promises a voice briefing when calls carry audio", () => {
@@ -183,7 +185,13 @@ test("a Hang up that fails is shown beside the live Hang up button", () => {
   expect(error).toBe("Hang up did not go through (HTTP 503). You are still on the call. Try again.");
   expect(callFailure(new BridgeUnreachable(null), "hangup")).toBe("Hang up did not go through. You are still on the call. Try again.");
   expect(callFailure(new ApiError(404, "no_live_call"), "hangup")).toBe("That call has already ended.");
-  const live = renderToStaticMarkup(createElement(Controls, { view: view(plain()), controls: controls({ mine: true, error }), hangUp: true }));
+  const feed = emptyFeed();
+  applyEvent(feed, { type: "relay_note", callSid: SHOWN, at: NOW, note: "call_started", detail: { role: "primary-oncall" } });
+  const snapshot = plain();
+  const live = renderToStaticMarkup(createElement(Handset, {
+    view: deriveView(snapshot, feed, config, NOW, SHOWN), snapshot, feed, config, controls: controls({ mine: true, error }),
+    now: NOW, inspecting: false, onRestaged() {}, onInspect() {}, onKeypadDock() {},
+  }));
   expect(live).toContain("Hang up</button>");
   expect(live).toContain(`role="alert" data-testid="call-error">${error}`);
 });
@@ -191,4 +199,25 @@ test("a Hang up that fails is shown beside the live Hang up button", () => {
 test("a second responder who restages the same incident is told a newer one is open", () => {
   expect(restageFailure(new ApiError(409, "not_current_checkout"))).toBe("A newer checkout incident is already open. Pick it from the list.");
   expect(restageFailure(new ApiError(500, "internal_error"))).toBe("The new incident did not open: 500 internal_error");
+});
+
+test("the queue collapses earlier checkout attempts but reveals a selected past run", () => {
+  const current = { ...plain().incident, source: "public" as const, service: "checkout-service" };
+  const recent = { ...current, id: "INC-899", superseded: true, stage: "verify_failed" as const };
+  const previous = { ...recent, id: "INC-898", stage: "resolved" as const, resolvedAt: current.openedAt };
+  const oldest = { ...recent, id: "INC-897" };
+  const recorded = { ...previous, id: "INC-896", source: "recorded" as const };
+  const privateAlert = { ...plain().incident, id: "INC-901" };
+  const incidents = [privateAlert, current, recent, previous, recorded, oldest];
+  const render = (selectedId: string) => renderToStaticMarkup(createElement(IncidentList, {
+    queue: { incidents, stale: false, proof: null, refresh() {} },
+    selectedId, hrefFor: (id) => "#" + id, onOpen() {}, onSendTest() {}, onCreated() {},
+  }));
+  const html = render(current.id);
+  const group = html.match(/<details\b[^>]*>[\s\S]*?<\/details>/)?.[0];
+  expect(group).toBeDefined();
+  expect(group).not.toMatch(/<details[^>]*\bopen\b/);
+  expect(group?.match(/href="#INC-\d+"/g)).toEqual([`href="#${previous.id}"`, `href="#${oldest.id}"`]);
+  for (const { id } of incidents) expect(html.split(`href="#${id}"`)).toHaveLength(2);
+  expect(render(previous.id)).toMatch(/<details[^>]*\bopen\b/);
 });

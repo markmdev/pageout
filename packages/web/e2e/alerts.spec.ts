@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 import type { IncidentSnapshot, IncidentSummary, TestAlert } from "../src/api.ts";
 import { openLiveReceipts, submitAlert } from "./incident.ts";
 
-const alert: TestAlert = { serviceName: "eu.storage-queue_2", summary: "Image uploads stalled in region 2", severity: "sev2" };
+const alert: TestAlert = { serviceName: "Media worker", summary: "Image uploads stalled in region 2", severity: "sev2" };
 
 test("a private alert can be answered, acknowledged and handed off without a checkout runbook", async ({ page, request }) => {
   const errors: string[] = [];
@@ -43,18 +43,25 @@ test("a private alert can be answered, acknowledged and handed off without a che
   await page.getByTestId("call-button").click();
   await expect(transcript).toContainText("Briefing delivered from the incident record.", { timeout: 30_000 });
   const back = page.getByTestId("back-to-incidents");
-  const row = page.getByRole("region", { name: /^Resolved/ }).getByTestId(`incident-row-${incidentId}`);
+  const row = page.getByTestId(`incident-row-${incidentId}`);
   if (!(await back.isVisible())) await expect(row, "the list moves the alert without waiting for its next poll").toBeVisible({ timeout: 2_000 });
-  await page.getByRole("button", { name: "Hang up" }).click();
+  const hangup = page.getByRole("button", { name: "Hang up" });
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect(hangup).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId("call-status").locator("b")).toBeInViewport({ ratio: 1 });
+  await hangup.click();
   const closed = page.getByTestId("pickup-closed");
-  await expect(closed).toContainText("Resolved and handed off", { timeout: 30_000 });
+  await expect(closed).toContainText(/handed off/i, { timeout: 30_000 });
   await expect(page.getByTestId("call-button")).toHaveCount(0);
-  await expect(page.locator(".hero .meta b")).toHaveText("SEV2 · Resolved");
+  await expect(page.locator(".hero .meta b")).toContainText(/handed off/i);
+  await expect(closed).not.toContainText(/resolved|recovered/i);
   expect(await snapshot()).toMatchObject({
     incident: { stage: "handed_off" }, actuations: { attempts: 0, completed: 0 }, proposals: [], receipts: [],
   });
   if (await back.isVisible()) await back.click();
   await expect(row).toContainText(alert.serviceName, { timeout: 10_000 });
+  await expect(row).toContainText(/handed off/i);
+  await expect(row).not.toContainText(/resolved|recovered/i);
   await row.click();
   await page.reload();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(alert.summary);
@@ -113,6 +120,7 @@ test("the Connect example accepts a signed Alertmanager payload once and lists i
   await page.keyboard.press("Escape");
   const row = page.getByTestId(`incident-row-${incidentId}`);
   await expect(row).toContainText(event.annotations.summary, { timeout: 12_000 });
+  await expect(row).not.toContainText(/handed off|resolved|recovered/i);
   await row.click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(event.annotations.summary);
   await expect(page.getByTestId("no-runbook")).toContainText(event.labels.service);
@@ -131,4 +139,20 @@ test("unknown routes serve a 404 HTML shell and unknown incident IDs offer a way
   await shell.getByRole("link", { name: "Back to incidents" }).click();
   await expect(shell).toHaveCount(0);
   await expect(page.getByTestId("incident-list")).toBeVisible();
+});
+
+test("pasting a firing alert on the first screen opens its private context without dialing", async ({ page, request }) => {
+  await page.goto("/");
+  const paste = page.locator("textarea");
+  await expect(paste).toBeInViewport({ ratio: 1 });
+  const region = "eu-" + Date.now();
+  const firing = { labels: { service: "Media worker", alertname: "QueueHigh", severity: "critical", region }, annotations: { summary: "Transcoding stalled" } };
+  await paste.fill(JSON.stringify({ version: "4", alerts: [firing] }));
+  await paste.locator("..").getByRole("button").click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(firing.annotations.summary);
+  await expect(page.locator(".hero")).toContainText(region);
+  const id = new URL(page.url()).searchParams.get("incident");
+  const url = "/api/incident?incidentId=" + id;
+  expect((await request.get(url)).status()).toBe(404);
+  expect(await (await page.request.get(url)).json()).toMatchObject({ calls: [], runbook: null, incident: { severity: "sev1", source: "test" } });
 });

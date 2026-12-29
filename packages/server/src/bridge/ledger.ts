@@ -1,4 +1,6 @@
 import type pg from "pg";
+import { releaseName } from "../checkout/releases.ts";
+import { standingOf } from "./standing.ts";
 import { sourcesFor, type Stage } from "./stages.ts";
 import { maskSpeech } from "./relay/speech.ts";
 import { HttpError } from "../shared/http.ts";
@@ -8,6 +10,8 @@ export const OPEN_TEST_LIMIT = 5;
 
 export type Incident = {
   id: string;
+  superseded?: boolean;
+  response?: "acknowledged" | "handoff_prepared";
   source: "public" | "test" | "recorded";
   service: string;
   title: string;
@@ -22,6 +26,27 @@ export type Incident = {
 
 export function hasRunbook(incident: Pick<Incident, "service" | "source">): boolean {
   return incident.source === "public" && incident.service === CHECKOUT_SERVICE;
+}
+
+export function incidentStanding(incident: Incident, timeline: TimelineEntry[], receipts: { id: string; kind: string; receipt: unknown }[]) {
+  const standing = standingOf(incident.stage, timeline, receipts, hasRunbook(incident));
+  return incident.superseded ? { ...standing, canProposeRollback: false, canReverify: false, canRestage: false } : standing;
+}
+
+export function alertNotes(incident: Incident, timeline: TimelineEntry[]): string | undefined {
+  if (incident.source !== "test") return undefined;
+  const alert = timeline.find((entry) => entry.kind === "alert_ingested")?.detail.alert as { annotations?: { description?: string } } | undefined;
+  return alert?.annotations?.description;
+}
+
+export function frozen(incident: Incident): boolean {
+  return Boolean(incident.superseded || incident.stage === "resolved" || incident.stage === "handed_off");
+}
+
+function storedEvidence<T>(value: T): T {
+  const serialized = JSON.stringify(value);
+  const display = releaseName(serialized);
+  return serialized === display ? value : JSON.parse(display);
 }
 
 export type TimelineEntry = {
@@ -63,6 +88,13 @@ export type TimelineKind =
   | "watchdog_completed";
 
 export class StageConflict extends Error {}
+
+const INCIDENTS = `SELECT i.*,
+  (i.owner_id IS NULL AND i.service = '${CHECKOUT_SERVICE}' AND i.id <> (
+    SELECT id FROM pageout.incidents WHERE owner_id IS NULL AND service = i.service ORDER BY opened_at DESC, id DESC LIMIT 1
+  )) AS superseded,
+  (SELECT kind FROM pageout.timeline WHERE incident_id = i.id AND kind IN ('acknowledged', 'handoff_prepared') ORDER BY id DESC LIMIT 1) AS response
+  FROM pageout.incidents i`;
 
 export class Ledger {
   readonly pool: pg.Pool;
@@ -137,20 +169,20 @@ export class Ledger {
   }
 
   async incident(id: string): Promise<Incident | null> {
-    const row = (await this.pool.query("SELECT * FROM pageout.incidents WHERE id = $1", [id])).rows[0];
+    const row = (await this.pool.query(INCIDENTS + " WHERE i.id = $1", [id])).rows[0];
     return row ? toIncident(row) : null;
   }
 
   async visibleIncidents(owner?: string, id?: string): Promise<Incident[]> {
     const rows = await this.pool.query(
-      "SELECT * FROM pageout.incidents WHERE (owner_id IS NULL OR owner_id = $1) AND ($2::text IS NULL OR id = $2) ORDER BY opened_at DESC, id DESC",
+      INCIDENTS + " WHERE (owner_id IS NULL OR owner_id = $1) AND ($2::text IS NULL OR id = $2) ORDER BY opened_at DESC, id DESC",
       [owner, id],
     );
     return rows.rows.map(toIncident);
   }
 
   async latestIncident(service = CHECKOUT_SERVICE): Promise<Incident | null> {
-    const row = (await this.pool.query("SELECT * FROM pageout.incidents WHERE owner_id IS NULL AND service = $1 ORDER BY opened_at DESC LIMIT 1", [service])).rows[0];
+    const row = (await this.pool.query("SELECT * FROM pageout.incidents WHERE owner_id IS NULL AND service = $1 ORDER BY opened_at DESC, id DESC LIMIT 1", [service])).rows[0];
     return row ? toIncident(row) : null;
   }
 
@@ -198,7 +230,10 @@ export class Ledger {
       }
       detail.briefing.refusedApprovals = counts;
     }
-    return rows.map((r) => ({ id: Number(r.id), at: r.at.toISOString(), kind: r.kind, actor: r.actor, callSid: r.call_sid, summary: r.summary, detail: r.detail }));
+    return rows.map((r) => {
+      const entry = { id: Number(r.id), at: r.at.toISOString(), kind: r.kind, actor: r.actor, callSid: r.call_sid, summary: r.summary, detail: r.detail };
+      return ["diagnostic", "rollback_applied", "verified", "verify_failed", "probe_window", "proposal_created", "fault_staged", "baseline_recorded"].includes(r.kind) ? storedEvidence(entry) : entry;
+    });
   }
 
   async addProbeReceipt(incidentId: string, id: string, kind: string, passed: boolean, receipt: unknown): Promise<void> {
@@ -211,22 +246,24 @@ export class Ledger {
 
   async probeReceipts(incidentId: string): Promise<{ id: string; kind: string; passed: boolean; receipt: unknown; recordedAt: string }[]> {
     const rows = (await this.pool.query("SELECT * FROM pageout.probe_receipts WHERE incident_id = $1 ORDER BY recorded_at", [incidentId])).rows;
-    return rows.map((r) => ({ id: r.id, kind: r.kind, passed: r.passed, receipt: r.receipt, recordedAt: r.recorded_at.toISOString() }));
+    return rows.map((r) => ({ id: r.id, kind: r.kind, passed: r.passed, receipt: storedEvidence(r.receipt), recordedAt: r.recorded_at.toISOString() }));
   }
 }
 
 function toIncident(row: Record<string, any>): Incident {
   return {
     id: row.id,
+    superseded: row.superseded || undefined,
+    response: row.response ?? undefined,
     source: row.owner_id ? "test" : "public",
     service: row.service,
     title: row.title,
     severity: row.severity,
     stage: row.stage,
-    suspectRelease: row.suspect_release,
-    targetRelease: row.target_release,
+    suspectRelease: row.suspect_release && releaseName(row.suspect_release),
+    targetRelease: row.target_release && releaseName(row.target_release),
     openedAt: row.opened_at.toISOString(),
     resolvedAt: row.resolved_at?.toISOString() ?? null,
-    openQuestions: row.open_questions,
+    openQuestions: row.open_questions.map(releaseName),
   };
 }

@@ -221,7 +221,7 @@ await test("other simulators, replay and bus history see bullets for the proposa
   for (const events of [observer.events, late.events, sandbox.bridge.bus.replay("INC-409")]) {
     const feed = tape(events);
     assert.ok(feed.lines.some((l) => l.text.includes("key •, •, •, •, then pound")));
-    assert.ok(feed.lines.some((l) => l.text.includes("version 2 point 14 point 1 good") && l.text.includes("key •, •, •, •")));
+    assert.ok(feed.lines.some((l) => l.text.includes("version 2 point 14 point 1") && l.text.includes("key •, •, •, •")));
     assert.ok(!feed.lines.some((l) => l.text.includes(localCode.split("").join(", ")) || l.text.includes(spokenWords(localCode))));
     assert.ok(feed.marks.filter((m) => m.kind === "dtmf").map((m) => m.label).join("") === "••••*");
   }

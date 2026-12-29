@@ -4,7 +4,8 @@ import { readFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import pg from "pg";
 import { prepareIncidentRouting } from "../db/incident-routing.ts";
-import { GOOD_RELEASE, RECONCILER_APP_NAME } from "../checkout/releases.ts";
+import { GOOD_RELEASE, RECONCILER_APP_NAME, releaseName } from "../checkout/releases.ts";
+import type { RunReceipt } from "../probe/runs.ts";
 import { MockCallDriver } from "./mock-driver.ts";
 import { SIM_REST_PREFIX, TwilioSim } from "../mock-relay/twilio-sim.ts";
 import { HttpError, readBody, readJson, sendJson, sendXml } from "../shared/http.ts";
@@ -15,7 +16,7 @@ import { buildBriefing, spokenBriefing } from "./briefing.ts";
 import { Bus, type BusEvent, type Listener } from "./bus.ts";
 import type { Transport } from "./config.ts";
 import { CODE_LENGTH, KeypadConfirmations } from "./keypad.ts";
-import { hasRunbook, Ledger, type Incident } from "./ledger.ts";
+import { frozen, hasRunbook, incidentStanding, Ledger, type Incident } from "./ledger.ts";
 import type { LlmConfig } from "./planner/anthropic.ts";
 import { LlmBudget } from "./planner/budget.ts";
 import { LlmPlanner } from "./planner/llm.ts";
@@ -244,12 +245,19 @@ export async function createBridge(config: BridgeConfig) {
 
   async function callable(owner: string | undefined, id: unknown): Promise<Incident> {
     const incident = await liveIncident(owner, id);
+    if (incident.superseded) throw new HttpError(409, "not_current_checkout");
     if (incident.stage === "handed_off") throw new HttpError(409, "incident_handed_off");
     return incident;
   }
 
   const timelineForViewers = async (incidentId: string) =>
     (await ledger.timeline(incidentId)).map((t) => ({ ...t, callSid: t.callSid ? redactSid(t.callSid) : null }));
+
+  async function savedProbe(incident: Incident) {
+    const run = (await ledger.probeReceipts(incident.id)).at(-1)?.receipt as RunReceipt | undefined;
+    const window = run?.windows[0];
+    return run && window ? { rps: window.targetRps, windowMs: window.durationMs, thresholds: run.thresholds } : null;
+  }
 
   async function snapshot(owner?: string, incidentId?: string) {
     const incident = await selected(owner, incidentId);
@@ -266,6 +274,7 @@ export async function createBridge(config: BridgeConfig) {
       };
     }
     const runbook = hasRunbook(incident);
+    const measuring = runbook && !frozen(incident);
     const [timeline, receipts, attempts, proposals, pools, actuations, release, briefing, traffic] = await Promise.all([
       timelineForViewers(incident.id),
       ledger.probeReceipts(incident.id),
@@ -273,18 +282,18 @@ export async function createBridge(config: BridgeConfig) {
       keypad.proposals(incident.id),
       admissions.pools(),
       actuator.tally(incident.id),
-      runbook ? liveRelease() : null,
+      measuring ? liveRelease() : null,
       buildBriefing(ledger, keypad, incident.id),
-      runbook ? trafficJson("/stats") : null,
+      measuring ? trafficJson("/stats") : null,
     ]);
     return {
       incident,
       runbook: runbook ? incident.service : null,
-      standing: standingOf(incident.stage, timeline, receipts, runbook),
+      standing: incidentStanding(incident, timeline, receipts),
       timeline,
       receipts,
       attempts: attempts.map((a) => ({ ...a, callSid: a.callSid ? redactSid(a.callSid) : null })),
-      proposals: proposals.map((p) => ({ id: p.id, status: p.status, action: p.action, targetRelease: p.targetRelease, authorizedRole: p.authorizedRole, callSid: redactSid(p.callSid), expiresAt: p.expiresAt.toISOString() })),
+      proposals: proposals.map((p) => ({ id: p.id, status: p.status, action: p.action, targetRelease: releaseName(p.targetRelease), authorizedRole: p.authorizedRole, callSid: redactSid(p.callSid), expiresAt: p.expiresAt.toISOString() })),
       pools: pools.map(displayPool),
       actuations,
       liveRelease: release,
@@ -299,7 +308,7 @@ export async function createBridge(config: BridgeConfig) {
 
   async function readReceiptFile(name: string): Promise<unknown> {
     try {
-      return JSON.parse(await readFile(join(config.receiptsDir, name), "utf8"));
+      return JSON.parse(releaseName(await readFile(join(config.receiptsDir, name), "utf8")));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
@@ -310,12 +319,12 @@ export async function createBridge(config: BridgeConfig) {
     const incident = await selected(owner, incidentId);
     const runbook = incident && hasRunbook(incident);
     const [probed, release, tests] = await Promise.all([
-      runbook ? probe.report() : { reachable: false, settings: null },
-      runbook ? liveRelease().then((served) => served.release, () => null) : null,
+      runbook && !frozen(incident) ? probe.report() : { reachable: null, settings: runbook ? await savedProbe(incident) : null },
+      runbook && !frozen(incident) ? liveRelease().then((served) => served.release, () => null) : null,
       readReceiptFile("tests.json"),
     ]);
     const read = incident && incident.source !== "recorded"
-      ? await readLedger({ ledger, keypad, actuator, admissions, transport: config.transport, probe: probed.settings, liveRelease: release, planner: runbook ? planner.info : { mode: "deterministic" }, llmBudget }, incident.id)
+      ? await readLedger({ ledger, keypad, actuator, admissions, transport: config.transport, probe: probed.settings, liveRelease: release, planner: planner.info, llmBudget }, incident.id)
       : null;
     return { live: read ? displayReceipt(read.receipt) : null, standing: read?.standing ?? null, actuations: read?.actuations ?? null, probeReachable: probed.reachable, recorded, tests };
   }
@@ -458,6 +467,7 @@ export async function createBridge(config: BridgeConfig) {
     if (method === "GET" && path === "/api/config") {
       const callSettings = {
         now: Date.now(),
+        modelEnabled: planner.info.mode === "llm",
         transport: config.transport.kind,
         phoneNumber: config.transport.kind === "twilio" ? config.transport.phoneNumber : null,
         rollbackTarget: GOOD_RELEASE,
@@ -465,8 +475,13 @@ export async function createBridge(config: BridgeConfig) {
         codeLength: CODE_LENGTH,
         maxCallSeconds: config.maxCallSeconds,
       };
-      if (incidentId !== undefined && !hasRunbook(await liveIncident(callerCookie(req), incidentId))) {
-        return sendJson(res, 200, { ...callSettings, probe: null, trafficRps: null });
+      if (incidentId !== undefined) {
+        const incident = await liveIncident(callerCookie(req), incidentId);
+        if (!hasRunbook(incident)) return sendJson(res, 200, { ...callSettings, probe: null, trafficRps: null });
+        if (frozen(incident)) {
+          const settings = await savedProbe(incident);
+          return sendJson(res, 200, { ...callSettings, probe: settings, trafficRps: settings ? 0 : null });
+        }
       }
       const [probed, traffic] = await Promise.all([probe.report(), trafficJson("/stats") as Promise<{ rps: number }>]);
       if (!probed.settings) throw new HttpError(503, "probe_unreachable");
@@ -474,7 +489,9 @@ export async function createBridge(config: BridgeConfig) {
     }
     if (method === "GET" && path === "/api/incident") return sendJson(res, 200, await snapshot(callerCookie(req), incidentId));
     if (method === "GET" && path === "/api/traffic") {
-      if (incidentId !== undefined && !hasRunbook(await liveIncident(callerCookie(req), incidentId))) throw new HttpError(404, "no_traffic");
+      const selectedIncident = await selected(callerCookie(req), incidentId);
+      if (selectedIncident && !hasRunbook(selectedIncident)) throw new HttpError(404, "no_traffic");
+      if (selectedIncident && frozen(selectedIncident)) return sendJson(res, 200, { stats: null, samples: [] });
       const after = Number(url.searchParams.get("after") ?? 0);
       return sendJson(res, 200, await trafficJson(`/samples?after=${Number.isFinite(after) ? Math.max(0, Math.floor(after)) : 0}`));
     }

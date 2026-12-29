@@ -103,6 +103,7 @@ export class RelayServer {
       if (session && session.callSid !== setup.callSid) return reject("session_call_mismatch");
       if (session && setup.connectionType !== "reconnect") return reject("duplicate_initial_setup");
       if (!session) {
+        if (incident.superseded) return reject("not_current_checkout");
         if (incident.stage === "handed_off") return reject("incident_handed_off");
         if (this.bySid(setup.callSid)) return reject("duplicate_initial_setup");
         session = new RelaySession(this.deps, setup, admission.role, incident, admission.deadlineAt);

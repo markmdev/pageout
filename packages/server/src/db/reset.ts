@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
+import { GOOD_RELEASE } from "../checkout/releases.ts";
 import { requireEnv } from "../shared/env.ts";
 
 export const SEED_ORDERS = 2_000_000;
@@ -39,7 +40,7 @@ export async function resetDatabase(adminUrl: string, passwords: { checkout: str
       SELECT 'SKU-' || (g % 400), 1 + (g % 3), 500 + (g % 9000), ((g::bigint * 7919) % 250000)::int
       FROM generate_series(1, ${SEED_ORDERS}) g`);
     await client.query(`ANALYZE shop.orders`);
-    await client.query(`INSERT INTO shop.release_state (service, release) VALUES ('checkout-service', 'v2.14.1-good')`);
+    await client.query(`INSERT INTO shop.release_state (service, release) VALUES ('checkout-service', $1)`, [GOOD_RELEASE]);
     await client.query(`RESET ROLE`);
   } finally {
     await client.end();

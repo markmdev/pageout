@@ -62,7 +62,7 @@ await test("a freeform question streams through the model, which reads the real 
   assert.deepEqual(first!.body.tools.map((t) => t.name), LLM_TOOLS.map((t) => t.name));
   assert.equal(lastUserText(first!.body), "wait, why did checkout break?");
   const locks = JSON.parse(toolResults(second!.body)[0]!) as { summary: string; blockers: { pid: number; application: string; release: string; locks: { relation: string; mode: string }[] }[] };
-  assert.equal(locks.blockers[0]!.release, "v2.14.2-bad");
+  assert.equal(locks.blockers[0]!.release, "v2.14.2");
   assert.deepEqual(locks.blockers[0]!.locks, [{ relation: "shop.products", mode: "ShareRowExclusiveLock" }]);
   assert.match(primary.texts(mark), /^Checking the locks\.The reconciler from the bad release holds a table lock, so checkouts queue behind it\.$/);
   const timeline = await stack.bridge.ledger.timeline("INC-409");
@@ -164,7 +164,7 @@ await test("a rollback proposed by the model: the server alone speaks the code, 
   await primary.waitForText("Saying it won't count.", 10_000, mark);
   await session().idle();
   const code = codeFrom(primary.texts(mark));
-  assert.match(primary.texts(mark), /^Setting that up\.Rollback ready: checkout to version 2 point 14 point 1 good/);
+  assert.match(primary.texts(mark), /^Setting that up\.Rollback ready: checkout to version 2 point 14 point 1/);
   assert.equal(stub.requests.length - before, 1, "the turn ends once the server has spoken the code");
 
   mark = primary.received.length;
@@ -185,7 +185,7 @@ await test("a rollback proposed by the model: the server alone speaks the code, 
     assert.ok(!request.raw.includes(spokenCode), "the spoken code is never sent to the model");
     assert.ok(!request.raw.includes("To confirm, key"), "the server's code prompt is never sent to the model");
   }
-  assert.deepEqual(await incidentState(stack), { stage: "proposed", proposals: ["pending"], actuations: 0, release: "v2.14.2-bad" });
+  assert.deepEqual(await incidentState(stack), { stage: "proposed", proposals: ["pending"], actuations: 0, release: "v2.14.2" });
 
   mark = primary.received.length;
   primary.dtmf(code + "#");
@@ -224,7 +224,7 @@ await test("the receipt names the planner, the model, measured time to first tok
 await test("with a model configured, release and rotation answers and explicit escalation still use the incident record", async () => {
   const before = stub.requests.length;
   for (const [question, answer] of [
-    ["Which release is failing?", /version 2 point 14 point 2 bad.*Checkout reports version 2 point 14 point 1 good/],
+    ["Which release is failing?", /version 2 point 14 point 2.*Checkout reports version 2 point 14 point 1/],
     ["Who is on call after me?", /secondary responder is next/],
     ["Which region is affected?", /doesn't include a region/],
   ] as const) {

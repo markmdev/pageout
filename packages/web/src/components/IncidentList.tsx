@@ -2,7 +2,9 @@ import { useSyncExternalStore, type MouseEvent } from "react";
 import { api, listIncidents, type IncidentSummary } from "../api.ts";
 import { liveStore } from "../liveStore.ts";
 import { orderedReads } from "../reads.ts";
-import { isResolved } from "../queue.ts";
+import { isClosed, stageLabel } from "../queue.ts";
+import { PasteAlert } from "./Connect.tsx";
+import { stamp } from "../format.ts";
 
 const QUEUE_EVERY_MS = 4000;
 
@@ -60,31 +62,45 @@ export function useQueue(): Queue {
 }
 
 function outcome(incident: IncidentSummary, proof: Proof | null): string {
-  if (!incident.targetRelease) return "Handed off";
-  return proof?.incidentId === incident.id ? `Rolled back · verified in ${Math.round(proof.verifiedMs / 1000)} s` : `Rolled back to ${incident.targetRelease}`;
+  if (incident.stage === "verify_failed") return "Rolled back · unverified";
+  if (incident.stage === "apply_failed") return "Rollback incomplete";
+  if (incident.stage === "handed_off") {
+    if (proof?.incidentId === incident.id) return `Handed off · verified in ${Math.round(proof.verifiedMs / 1000)} s`;
+    return incident.resolvedAt ? "Handed off · verified" : "Handed off";
+  }
+  if (incident.stage !== "resolved") {
+    if (incident.response === "handoff_prepared") return "Awaiting handoff";
+    if (incident.response === "acknowledged") return "Acknowledged";
+    return stageLabel(incident.stage);
+  }
+  return incident.targetRelease ? `Verified on ${incident.targetRelease}` : "Recovered";
 }
 
 type RowProps = { incident: IncidentSummary; proof: Proof | null; current: boolean; href: string; onOpen(event: MouseEvent<HTMLAnchorElement>): void };
 
 function Row({ incident, proof, current, href, onOpen }: RowProps) {
-  const resolved = isResolved(incident);
-  const line = resolved ? outcome(incident, proof) : incident.title;
+  const closed = isClosed(incident);
+  const recovered = Boolean(incident.resolvedAt);
+  const missed = incident.stage === "verify_failed" || incident.stage === "apply_failed";
+  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(incident.openedAt)) / 60000));
+  const age = minutes < 1 ? "now" : minutes < 60 ? `${minutes} min` : minutes < 1440 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d`;
   return (
     <li>
-      <a className={`incidents-row${resolved ? " done" : ""}`} href={href} onClick={onOpen} aria-current={current ? "true" : undefined} data-testid={`incident-row-${incident.id}`}>
+      <a className={`incidents-row${closed ? " done" : ""}${recovered ? " recovered" : missed ? " missed" : ""}`} href={href} onClick={onOpen} aria-current={current ? "true" : undefined} data-testid={`incident-row-${incident.id}`}>
         <svg className="incidents-state" viewBox="0 0 14 14" aria-hidden="true">
-          {resolved ? <path d="M2.8 7.4l2.8 2.8 5.6-6.2" /> : <circle cx="7" cy="7" r="3.4" />}
+          {recovered ? <path d="M2.8 7.4l2.8 2.8 5.6-6.2" /> : <circle cx="7" cy="7" r="3.4" />}
         </svg>
         <span className="incidents-id">{incident.id}</span>
-        <span className="incidents-service" title={incident.service} data-truncate>
+        <span className="incidents-service" title={incident.service}>
           {incident.service}
         </span>
         <span className="incidents-sev">
-          {incident.source === "test" && <i>Test</i>}
           {incident.severity.toUpperCase()}
         </span>
-        <span className="incidents-line" title={line} data-truncate>
-          {line}
+        {!closed && <span className="incidents-line">{incident.title}</span>}
+        <span className="incidents-outcome">
+          <span>{outcome(incident, proof)}{!closed && incident.source === "public" && incident.service === "checkout-service" && incident.stage === "ingested" && " · Example"}</span>
+          <time dateTime={incident.openedAt} title={`Opened ${stamp(incident.openedAt)}`}>{age}</time>
         </span>
       </a>
     </li>
@@ -97,12 +113,17 @@ type IncidentListProps = {
   hrefFor(incidentId: string): string;
   onOpen(event: MouseEvent<HTMLAnchorElement>): void;
   onSendTest(): void;
+  onCreated(id: string): void;
 };
 
-export function IncidentList({ queue, selectedId, hrefFor, onOpen, onSendTest }: IncidentListProps) {
+export function IncidentList({ queue, selectedId, hrefFor, onOpen, onSendTest, onCreated }: IncidentListProps) {
   const { incidents, stale, proof } = queue;
-  const open = incidents?.filter((incident) => !isResolved(incident)) ?? [];
-  const resolved = incidents?.filter(isResolved) ?? [];
+  const open = incidents?.filter((incident) => !isClosed(incident)) ?? [];
+  const history = incidents?.filter(isClosed) ?? [];
+  const previous = history.filter((incident) => incident.superseded && incident.source === "public");
+  const earlier = previous.slice(1);
+  const missed = earlier.filter((incident) => !incident.resolvedAt).length;
+  const visible = history.filter((incident) => !incident.superseded || incident.source === "recorded" || incident === previous[0]);
   const group = (name: string, rows: IncidentSummary[], none: string) => (
     <section className="incidents-group" aria-labelledby={`incidents-${name}`}>
       <h2 id={`incidents-${name}`}>
@@ -124,6 +145,7 @@ export function IncidentList({ queue, selectedId, hrefFor, onOpen, onSendTest }:
   return (
     <nav className="incidents" aria-label="Incidents" aria-busy={incidents === null && !stale} data-testid="incident-list">
       <div className="incidents-scroll">
+        <PasteAlert onCreated={onCreated} />
         {stale && (
           <p className="incidents-stale" role="status">
             {incidents ? "This list is not refreshing. Retrying." : "The incident list did not load. Retrying."}
@@ -132,7 +154,17 @@ export function IncidentList({ queue, selectedId, hrefFor, onOpen, onSendTest }:
         {incidents && (
           <>
             {group("Open", open, "Nothing is open.")}
-            {resolved.length > 0 && group("Resolved", resolved, "")}
+            {visible.length > 0 && group("History", visible, "")}
+            {earlier.length > 0 && (
+              <details className="earlier" open={earlier.some((row) => row.id === selectedId) || undefined}>
+                <summary>Earlier checkout runs · {earlier.length}{missed > 0 && <span>{missed} unverified</span>}</summary>
+                <ul>
+                  {earlier.map((incident) => (
+                    <Row key={incident.id} incident={incident} proof={proof} current={incident.id === selectedId} href={hrefFor(incident.id)} onOpen={onOpen} />
+                  ))}
+                </ul>
+              </details>
+            )}
           </>
         )}
       </div>

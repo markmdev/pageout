@@ -1,15 +1,16 @@
 import type { Miss, RunReceipt } from "../probe/runs.ts";
 import type { KeypadConfirmations } from "./keypad.ts";
-import { CHECKOUT_SERVICE, hasRunbook, type Ledger } from "./ledger.ts";
+import { CHECKOUT_SERVICE, alertNotes, incidentStanding, type Ledger } from "./ledger.ts";
 import type { LockSnapshot } from "./diagnostics.ts";
 import type { Stage } from "./stages.ts";
-import { standingOf, type MissedWindow, type Standing, type StandingState } from "./standing.ts";
+import { type MissedWindow, type Standing, type StandingState } from "./standing.ts";
 
 export type Briefing = {
   incidentId: string;
   service: string;
   source?: string;
   severity?: string;
+  context?: string;
   acknowledgedBy?: string;
   handoffPrepared?: boolean;
   title: string;
@@ -47,6 +48,7 @@ export async function buildBriefing(ledger: Ledger, keypad: KeypadConfirmations,
     service: incident.service,
     source: incident.source,
     severity: incident.severity,
+    context: alertNotes(incident, timeline),
     acknowledgedBy: timeline.findLast((t) => t.kind === "acknowledged")?.actor,
     handoffPrepared: timeline.some((t) => t.kind === "handoff_prepared"),
     title: incident.title,
@@ -69,7 +71,7 @@ export async function buildBriefing(ledger: Ledger, keypad: KeypadConfirmations,
           }
         : null,
     baseline: b ? { release: b.releaseBefore, requests: b.requests, errors: b.errors, errorRatePct: round1(b.errorRate * 100), p50Ms: b.p50Ms, p99Ms: b.p99Ms } : null,
-    standing: standingOf(incident.stage, timeline, receipts, hasRunbook(incident)),
+    standing: incidentStanding(incident, timeline, receipts),
     refusedApprovals: refused,
     openQuestions: incident.openQuestions,
   };
@@ -193,7 +195,7 @@ export function spokenBriefing(b: Briefing): string {
     if (b.acknowledgedBy) parts.push(`Acknowledged by the ${roleName(b.acknowledgedBy).toLowerCase()}.`);
     if (b.stage === "handed_off") return [...parts, spokenAlertStatus(b)].join(" ");
     if (b.handoffPrepared) parts.push("The previous responder left this alert for handoff.");
-    parts.push("Automated checks and rollback are available only on the shared checkout-service incident.");
+    if (b.context) parts.push("Ask me about the attached notes.");
     parts.push(b.handoffPrepared ? "Say repeat to hear the briefing again." : b.acknowledgedBy ? "Say repeat or hand off." : "Say acknowledge, repeat, or hand off.");
     return parts.join(" ");
   }
@@ -221,7 +223,7 @@ export function spokenId(id: string, sentenceStart = false): string {
 }
 
 export function spokenRelease(release: string): string {
-  return release.replace(/^v/, "version ").replace(/\./g, " point ").replace("-good", " good").replace("-bad", " bad");
+  return release.replace(/^v/, "version ").replace(/\./g, " point ");
 }
 
 export function lockSummary(snapshot: LockSnapshot): string {

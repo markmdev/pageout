@@ -3,7 +3,6 @@ import { isProtocolDetail, type Feed } from "../model.ts";
 import { prefersReducedMotion } from "../motion.ts";
 import { BARGE_IN_LINE, type CallControls } from "../useCall.ts";
 import type { View } from "../view.ts";
-import { CallError } from "./CallError.tsx";
 
 type Suggestion = { text: string; label?: string; kind?: "try" };
 
@@ -23,7 +22,7 @@ function suggestions(view: View): Suggestion[] {
   return [{ text: "OK, roll back." }, { text: "What's the status?" }];
 }
 
-export function Controls({ view, controls, hangUp }: { view: View; controls: CallControls; hangUp: boolean }) {
+export function Controls({ view, controls }: { view: View; controls: CallControls }) {
   const [draft, setDraft] = useState("");
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -31,36 +30,24 @@ export function Controls({ view, controls, hangUp }: { view: View; controls: Cal
     setDraft("");
   };
   return (
-    <div className="sim" data-testid={controls.simulated ? "simulator" : "call-controls"}>
-      <div className="simhead">
-        <span>{controls.simulated ? "Type your side of the call" : "You are on the call"}</span>
-        {hangUp && (
-          <button className="chip end" onClick={controls.hangup}>
-            Hang up
+    <div className="sim" data-testid="simulator">
+      <div className="simhead">Type your side of the call</div>
+      <div className="simrow">
+        {view.call === "primary" && view.runbook && (
+          <button className="chip barge" onClick={controls.bargeIn} title={`Interrupts PageOut, then says: “${BARGE_IN_LINE}”`}>
+            Barge in
           </button>
         )}
+        {suggestions(view).map((s) => (
+          <button key={s.text} className={`chip${s.kind ? ` ${s.kind}` : ""}`} onClick={() => controls.say(s.text)}>
+            {s.label ?? `“${s.text}”`}
+          </button>
+        ))}
       </div>
-      {hangUp && <CallError controls={controls} />}
-      {controls.simulated && (
-        <>
-          <div className="simrow">
-            {view.call === "primary" && view.runbook && (
-              <button className="chip barge" onClick={controls.bargeIn} title={`Interrupts PageOut, then says: “${BARGE_IN_LINE}”`}>
-                Barge in
-              </button>
-            )}
-            {suggestions(view).map((s) => (
-              <button key={s.text} className={`chip${s.kind ? ` ${s.kind}` : ""}`} onClick={() => controls.say(s.text)}>
-                {s.label ?? `“${s.text}”`}
-              </button>
-            ))}
-          </div>
-          <form className="simsay" onSubmit={submit}>
-            <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Say anything to the bridge" aria-label="Say anything to the bridge" maxLength={400} />
-            <button type="submit">Say</button>
-          </form>
-        </>
-      )}
+      <form className="simsay" onSubmit={submit}>
+        <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Say something to PageOut" aria-label="Say something to PageOut" maxLength={400} />
+        <button type="submit">Say</button>
+      </form>
     </div>
   );
 }
@@ -74,7 +61,7 @@ export function CallPanel({ feed, view, controls, keypadDocked }: { feed: Feed; 
   const lines = feed.lines.filter((line) => !isProtocolDetail(line));
   const last = lines.at(-1);
   // WHY: a narrower call layout re-wraps older lines without user input, so re-pin on new calls and armed proposals.
-  const controlsHere = view.runbook && controls.mine && view.activeCall !== null;
+  const controlsHere = view.runbook && controls.mine && controls.simulated && view.activeCall !== null;
   const activeCallSid = view.activeCall?.callSid ?? null;
   if (activeCallSid !== lastCallId.current) {
     lastCallId.current = activeCallSid;
@@ -138,7 +125,7 @@ export function CallPanel({ feed, view, controls, keypadDocked }: { feed: Feed; 
           ),
         )}
       </div>
-      {controlsHere && <Controls view={view} controls={controls} hangUp={!keypadDocked} />}
+      {controlsHere && <Controls view={view} controls={controls} />}
     </section>
   );
 }

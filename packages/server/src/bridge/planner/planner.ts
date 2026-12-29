@@ -16,6 +16,7 @@ export type ChatMessage = { role: "user" | "assistant"; content: string | Conten
 export type Turn = {
   text: string;
   request: Request;
+  reference?: { service: string; title: string; severity?: string; notes: string };
   incidentId: string;
   role: Role;
   callSid: string;
@@ -40,6 +41,10 @@ export class DeterministicPlanner implements Planner {
   readonly info: PlannerInfo = { mode: "deterministic" };
 
   async plan(turn: Turn): Promise<void> {
+    if (turn.reference) {
+      const excerpt = turn.reference.notes.slice(0, 360);
+      return turn.say("I can only read the notes right now. " + excerpt + (turn.reference.notes.length > excerpt.length ? "… The rest is on the incident." : ""));
+    }
     switch (turn.request.kind) {
       case "check_locks":
         return turn.scripted.checkLocks();

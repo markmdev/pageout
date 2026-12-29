@@ -3,6 +3,7 @@ import { api, type Config, type IncidentSnapshot } from "./api.ts";
 import { CallError, SimulatedCall } from "./components/CallError.tsx";
 import { CallPanel } from "./components/CallPanel.tsx";
 import { Connect, type ConnectIntent } from "./components/Connect.tsx";
+import { Activity, FinalChart } from "./components/Evidence.tsx";
 import { Foot } from "./components/Foot.tsx";
 import { Handset } from "./components/Handset.tsx";
 import { Hero, Stages } from "./components/Hero.tsx";
@@ -117,8 +118,8 @@ type BridgeScreenProps = { feed: Feed; skewMs: number; config: Config; snapshot:
 
 function BridgeScreen({ feed, skewMs, config, snapshot, view, controls, now, inspecting, receiptsHref, onRestaged }: BridgeScreenProps) {
   const measured = snapshot.runbook !== null;
-  const ticks = useTraffic(measured ? snapshot.incident.id : null);
-  const callerLabel = view.call === "secondary" ? "Secondary" : "Caller";
+  const ticks = useTraffic(snapshot.traffic ? snapshot.incident.id : null);
+  const callerLabel = controls.mine ? "You" : "Responder";
   const [dockPx, setDockPx] = useState(0);
   const dock: CSSProperties & { "--dock": string } = { "--dock": `${dockPx}px` };
   return (
@@ -126,7 +127,8 @@ function BridgeScreen({ feed, skewMs, config, snapshot, view, controls, now, ins
       <div className="left">
         <Hero view={view} snapshot={snapshot} rollbackTarget={config.rollbackTarget} receiptsHref={receiptsHref} onNavigate={follow} />
         <Stages view={view} snapshot={snapshot} />
-        <LiveScope feed={feed} ticks={ticks} skewMs={skewMs} trafficRps={config.trafficRps ?? 0} callerLabel={callerLabel} live={view.activeCall !== null} simulated={controls.simulated} runbook={snapshot.runbook} />
+        {snapshot.traffic || view.activeCall ? <LiveScope feed={feed} ticks={ticks} skewMs={skewMs} trafficRps={config.trafficRps ?? 0} callerLabel={callerLabel} live={view.activeCall !== null} simulated={controls.simulated} runbook={snapshot.traffic ? snapshot.runbook : null} /> : measured && <FinalChart view={view} />}
+        {!view.activeCall && <Activity snapshot={snapshot} />}
         {(feed.lines.length > 0 || view.activeCall) && <CallPanel feed={feed} view={view} controls={controls} keypadDocked={dockPx > 0} />}
         <Foot />
       </div>
@@ -344,7 +346,7 @@ export function App() {
         </>
       ) : (
         <main className="desk">
-          {(desktop || listing) && <IncidentList queue={queue} selectedId={incidentId} hrefFor={(id) => hrefTo(PAGE_PATH.incidents, id)} onOpen={open} onSendTest={() => setConnecting("test")} />}
+          {(desktop || listing) && <IncidentList queue={queue} onCreated={created} selectedId={incidentId} hrefFor={(id) => hrefTo(PAGE_PATH.incidents, id)} onOpen={open} onSendTest={() => setConnecting("test")} />}
           {!listing && (
             <section className="pane" aria-label="Incident" aria-busy={incidentId !== null && !bridge.notFound && !recorded && !view && !(snapshot && configError)}>
               {!desktop && !empty && (

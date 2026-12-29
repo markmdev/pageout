@@ -1,5 +1,5 @@
 :root{color-scheme:dark;--bg:#0e0c0a;--face:#171411;--well:#110f0d;--raise:#1e1a16;--line:#2a2520;--line2:#3d352d;--ink:#f0e9dd;--mut:#a89f91;--dim:#8f8679;--amber:#f5a623;--fault:#ff5632;--ok:#46e08e;--caller:#7db8ff;--on-ink:#14110e;--sig:var(--fault);
---cond:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;--sans:"Barlow",system-ui,-apple-system,sans-serif;--mono:"Martian Mono Variable",ui-monospace,"SF Mono",Menlo,monospace;--label:500 12.5px/1.3 var(--sans);--out:cubic-bezier(.23,1,.32,1);--spring:cubic-bezier(.3,1.55,.5,1)}
+--cond:"Barlow Condensed","Arial Narrow",system-ui,sans-serif;--sans:"Barlow",system-ui,-apple-system,sans-serif;--mono:"Martian Mono Variable",ui-monospace,"SF Mono",Menlo,monospace;--label:500 13px/1.3 var(--sans);--out:cubic-bezier(.23,1,.32,1);--spring:cubic-bezier(.3,1.55,.5,1)}
 .app[data-applied="1"]{--sig:var(--amber)}
 .app[data-verified="1"]{--sig:var(--ok)}
 *{box-sizing:border-box;margin:0}

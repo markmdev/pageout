@@ -36,7 +36,7 @@ function plannerRows(receipt: Receipt, evidence: boolean): { label: string; valu
   }
   const settled = planner.requests - planner.interrupted - planner.failed;
   return [
-    { label: "Planner", value: "LLM tool calling · refusals decided in code first" },
+    { label: "Planner", value: evidence ? "LLM tool calling · refusals decided in code first" : "Questions about attached notes" },
     { label: "Language model", value: planner.model },
     { label: "Model endpoint", value: planner.endpoint },
     { label: "Time to first token", value: planner.ttftMs.length ? `median ${ms(median(planner.ttftMs))} · worst ${ms(Math.max(...planner.ttftMs))} · ${plural(planner.ttftMs.length, "request")}` : "no request yet" },
@@ -44,7 +44,7 @@ function plannerRows(receipt: Receipt, evidence: boolean): { label: string; valu
     { label: "Model spend", value: `${usd(planner.costMicros)} this incident · ${usd(planner.committedMicros)} of the ${usd(planner.capMicros)} cap used` },
     { label: "Requests", value: `${settled} completed · ${planner.interrupted} cut by an interrupt · ${planner.failed} failed` },
     { label: "Fell back to the router", value: `${plural(planner.turnsOverCap, "turn")} at the cap · ${plural(planner.failed, "turn")} on a failed request` },
-    { label: "Model tools", value: PLANNER_BOUNDARY },
+    { label: "Model tools", value: evidence ? PLANNER_BOUNDARY : "None" },
   ];
 }
 
@@ -91,7 +91,7 @@ function Measured({ receipt, calibration, source, standing, actuated }: { receip
       <section className="rs">
         <h2 className="rh">Checkout before and after the keypad-confirmed rollback</h2>
         <p className="rd">
-          Measured by the independent probe from outside the bridge: real <code>POST /checkout</code> at a fixed {probe ? `${probe.rps} per second` : "rate"}, no caching, release read from <code>GET /version</code> before and after every window.
+          The probe sends uncached checkout requests {probe ? `at ${probe.rps} per second` : "at a fixed rate"} and checks the release before and after each window.
         </p>
         <div className="ba">
           <div className="b">
@@ -182,7 +182,7 @@ function Measured({ receipt, calibration, source, standing, actuated }: { receip
               rows={[
                 { label: "Confirmation", value: "accepted once · rollback did not complete" },
                 ...(actuated ? [{ label: "Actuations", value: actuated }] : []),
-                { label: "Live release now", value: receipt.liveRelease ?? "checkout is not answering" },
+                releaseRow(source, receipt),
                 { label: "Verification", value: "not run · nothing is verified" },
               ]}
             />
@@ -300,7 +300,7 @@ function Report({ receipt, calibration, receipts, source }: { receipt: Receipt; 
         <h3 className="rh">Conversation planner</h3>
         <p className="rd">
           {receipt.planner.mode === "llm"
-            ? "A language model words the answers and picks which read to run. Spoken digits, a spoken approval, caller ID and prompt injection are refused in code before it is called, and it never receives the keypad code."
+            ? !evidence ? "The model answers questions from the alert notes. It has no tools to inspect or change services." : "A language model words the answers and picks which read to run. Spoken digits, a spoken approval, caller ID and prompt injection are refused in code before it is called, and it never receives the keypad code."
             : evidence
               ? "Every turn is routed by fixed rules in code. Setting ANTHROPIC_API_KEY adds a language model for freeform questions, under a hard spend cap, with the same keypad-only approval."
               : "Every turn is routed by fixed rules in code."}
@@ -370,20 +370,20 @@ export function Results({ incidentId, incidents, onShow }: ResultsProps) {
             {ledger.label}
           </button>
           <button role="tab" aria-selected={source === "recorded"} className={source === "recorded" ? "cur" : ""} disabled={!proven} onClick={() => setChoice("recorded")} data-testid="recorded-tab">
-            {proven ? `${proven.incident.id} · ${proven.incident.resolvedAt ? "resolved" : "past run"}` : "No past run"}
+            {proven ? `${proven.incident.id} · ${stageLabel(proven.incident.stage)}` : "No past run"}
           </button>
         </div>
         <p className="rd" data-testid="receipt-source">
           {!receipt ? (
             "No incident yet."
           ) : source === "live" ? (
-            `${receipt.incident.id} · ${receipt.incident.service} · ${stageLabel(receipt.incident.stage)} · read from the incident ledger at ${clock(receipt.generatedAt)}. ${receipt.transport === "local" ? "Local Sandbox Bridge · Simulated Voice Transport." : "Twilio Conversation Relay."}`
+            `${receipt.incident.id} · ${receipt.incident.service} · ${stageLabel(receipt.incident.stage)} · read from the incident ledger at ${clock(receipt.generatedAt)}. ${receipt.transport === "local" ? "Simulated call." : ""}`
           ) : (
             <>
               <b>
                 Recorded run · {receipt.incident.id} · {receipt.incident.service} · ended {day(receipt.incident.resolvedAt ?? receipts.recorded!.generatedAt)}.
               </b>{" "}
-              {pastRunKind(receipt.transport)}, not the incident on the bridge now. {receipts.recorded!.scope}
+              {pastRunKind(receipt.transport)}.
             </>
           )}
         </p>
@@ -394,7 +394,7 @@ export function Results({ incidentId, incidents, onShow }: ResultsProps) {
         ) : (
           receipts.live &&
           hasRunbookEvidence(receipts.live) &&
-          !receipts.probeReachable && (
+          receipts.probeReachable === false && (
             <p className="rd" role="status" data-testid="probe-status">
               The independent probe is not answering right now. Everything here is read from the saved incident ledger.
             </p>
@@ -402,6 +402,10 @@ export function Results({ incidentId, incidents, onShow }: ResultsProps) {
         )}
       </section>
       {receipt && <Report receipt={receipt} calibration={source === "recorded" ? (receipts.recorded?.calibration ?? null) : null} receipts={receipts} source={source} />}
+      {receipt && <section className="rs" data-testid="transport">
+        <h3 className="rh">Call connection</h3>
+        <p className="rd">{source === "recorded" ? receipts.recorded?.scope : receipt.transport === "local" ? "Local call simulator · typed Conversation Relay messages" : "Twilio Conversation Relay"}</p>
+      </section>}
       <Foot />
     </main>
   );

@@ -1,6 +1,6 @@
 import type { IncidentSummary, Receipt, Stage, TransportKind } from "./api.ts";
 import { median, ms, plural } from "./format.ts";
-import { frontIncident, isResolved, stageLabel } from "./queue.ts";
+import { frontIncident, isClosed, stageLabel } from "./queue.ts";
 
 export type Source = "live" | "recorded";
 export type RefusalRow = { attempt: string; channel: string; result: string; seen: number };
@@ -8,13 +8,13 @@ type Refusal = Receipt["refusals"][number];
 
 export type LedgerTab = { label: string; incidentId: string | null };
 
-export function ledgerTab(shown: { id: string; stage: Stage } | null, incidents: Pick<IncidentSummary, "id" | "stage" | "source">[] | null, failed: boolean): LedgerTab {
+export function ledgerTab(shown: { id: string; stage: Stage; superseded?: boolean } | null, incidents: Pick<IncidentSummary, "id" | "stage" | "source">[] | null, failed: boolean): LedgerTab {
   if (shown) {
-    const state = failed ? "not refreshing" : isResolved(shown) ? stageLabel(shown.stage) : "live";
+    const state = failed ? "not refreshing" : isClosed(shown) ? stageLabel(shown.stage) : "live";
     return { label: `${shown.id} · ${state}`, incidentId: shown.id };
   }
   if (!incidents) return { label: "Loading incidents", incidentId: null };
-  const open = frontIncident(incidents.filter((incident) => !isResolved(incident)));
+  const open = frontIncident(incidents.filter((incident) => !isClosed(incident)));
   return open ? { label: `${open.id} · live`, incidentId: open.id } : { label: "No open incident", incidentId: null };
 }
 
@@ -47,7 +47,10 @@ export function refusalRows(refusals: Refusal[]): RefusalRow[] {
   return unlisted > 0 ? [...listed, { attempt: "Another refused attempt", channel: "relay", result: "refused", seen: unlisted }] : listed;
 }
 
-export function releaseRow(source: Source, receipt: { incident: { id: string }; liveRelease: string | null }): { label: string; value: string } {
+export function releaseRow(source: Source, receipt: Pick<Receipt, "incident" | "liveRelease" | "verify" | "rollback">): { label: string; value: string } {
+  if (source === "live" && isClosed(receipt.incident)) {
+    return { label: "Final release", value: receipt.verify?.windows.at(-1)?.releaseAfter ?? receipt.rollback?.targetRelease ?? "Unknown" };
+  }
   const release = receipt.liveRelease ?? "—";
   return source === "live" ? { label: "Live release now", value: release } : { label: "Recorded run · ended", value: `${receipt.incident.id} · ${release}` };
 }

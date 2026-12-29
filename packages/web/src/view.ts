@@ -76,11 +76,15 @@ function proposalState(proposal: ProposalView | null, now: number): ProposalStat
   return "none";
 }
 
-function verifyRows(feed: Feed, snapshot: IncidentSnapshot, applied: boolean): WindowRow[] {
+function verificationWindows(snapshot: IncidentSnapshot): ProbeWindow[] {
   const judged = snapshot.standing.verification;
-  const recorded = judged && judged.outcome !== "interrupted" ? (snapshot.receipts.find((r) => r.receipt.id === judged.receiptId)?.receipt.windows ?? []) : [];
-  const done = feed.verify.windows.length || feed.verify.progress ? feed.verify.windows : recorded;
-  const progress = feed.verify.progress;
+  return judged && judged.outcome !== "interrupted" ? (snapshot.receipts.find((r) => r.receipt.id === judged.receiptId)?.receipt.windows ?? []) : [];
+}
+
+function verifyRows(feed: Feed, snapshot: IncidentSnapshot, applied: boolean, recorded: ProbeWindow[]): WindowRow[] {
+  const judged = snapshot.standing.verification;
+  const done = recorded.length ? recorded : feed.verify.windows;
+  const progress = judged ? null : feed.verify.progress;
   const stopped = judged?.outcome === "interrupted";
   return Array.from({ length: VERIFY_WINDOWS }, (_, i) => {
     const index = i + 1;
@@ -136,7 +140,8 @@ export function deriveView(snapshot: IncidentSnapshot, feed: Feed, config: Confi
 
   const baseline = snapshot.receipts.findLast((r) => r.kind === "baseline")?.receipt.windows[0] ?? null;
   const baselineProgress = !runbook || baseline || applied ? null : feed.baseline.progress;
-  const windows = runbook ? verifyRows(feed, snapshot, applied) : [];
+  const recorded = verificationWindows(snapshot);
+  const windows = runbook ? verifyRows(feed, snapshot, applied, recorded) : [];
   const measured = windows.filter((w) => w.state !== "waiting" && w.state !== "unmeasured");
   const finished = windows.filter((w) => w.p99Ms !== null);
   const verifyTotals = {
@@ -158,7 +163,7 @@ export function deriveView(snapshot: IncidentSnapshot, feed: Feed, config: Confi
     windowMs: config.probe?.windowMs ?? 0,
     appliedMs,
     traffic: snapshot.traffic,
-    liveRelease: snapshot.liveRelease?.release ?? null,
+    liveRelease: snapshot.liveRelease?.release ?? recorded.at(-1)?.releaseAfter ?? (applied ? incident.targetRelease : null),
     briefedAt: briefedAt(snapshot),
   });
 
@@ -177,7 +182,7 @@ export function deriveView(snapshot: IncidentSnapshot, feed: Feed, config: Confi
   const approval = applied
     ? `Approved once on the keypad. Rolled back ${appliedMs ?? "—"} ms after #.${unfinished > 0 ? ` ${plural(unfinished, "attempt")} did not complete.` : ""}`
     : applyFailed
-      ? `The code was accepted, but the rollback did not complete. The live release is ${hero.release}.`
+      ? incident.superseded ? "The rollback did not complete." : `The code was accepted, but the rollback did not complete. The live release is ${hero.release}.`
       : proposal === "accepted"
         ? "Code accepted. Rolling back now."
         : proposal === "pending"
