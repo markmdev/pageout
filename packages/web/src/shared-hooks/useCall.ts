@@ -165,7 +165,7 @@ export function useCall({ data, initial, auto, reload }: PageProps & { initial?:
   useEffect(() => {
     if (auto && id && record && connected && !started.current) {
       started.current = true;
-      void start();
+      if (!record.onPhone) void start();
     }
   }, [id, record, connected]);
   const act = async (action: string, body: Record<string, string> = {}) => {

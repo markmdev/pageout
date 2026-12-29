@@ -40,6 +40,7 @@ export type RecordView = {
   transcript: { actor: string; text: string; at: string }[];
   timeline: { at: string; text: string }[];
   current?: string;
+  onPhone: boolean;
   status: string;
   stage: string;
   recovered: boolean;
@@ -71,7 +72,7 @@ const errors: Record<string, string> = {
   phone_unavailable: "Phone calls are unavailable right now. Try the browser instead.",
   call_limit: "You’ve reached the call limit. Try tomorrow or talk in the browser.",
   spend_limit: "Phone calls are done for today. You can still talk in the browser.",
-  blocked_number: "This number has opted out of calls.",
+  blocked_number: "This number has opted out of sample calls.",
   incident_in_progress: "Another sample call is running. Please try again in a few minutes.",
   call_in_progress: "Someone is on a call. Try again when they finish.",
   invite_expired: "This invite has expired. Ask for a new one.",

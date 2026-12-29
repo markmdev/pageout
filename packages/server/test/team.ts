@@ -105,14 +105,14 @@ export async function setupTeam(t: TestContext, model = true) {
     });
     const twiml = await hook(-1, "", { AnsweredBy: "human" });
     assert.match(twiml, /<Gather/);
-    assert.doesNotMatch(twiml, /ConversationRelay|North|Sam/);
+    assert.doesNotMatch(twiml, /ConversationRelay|North|Sam|press nine/i);
     await hook(-1, "/answer", { Digits: data.code });
     return api("workspace");
   }
   async function answer() {
     const c = calls.at(-1)!;
     const initial = await hook(-1, "", { AnsweredBy: "human" });
-    assert.doesNotMatch(initial, /ConversationRelay|Dispatch/);
+    assert.doesNotMatch(initial, /ConversationRelay|press nine/i);
     const twiml = await hook(-1, "/answer", { SpeechResult: "hello" });
     const line = await sim.openRelay({
       callSid: c.sid,

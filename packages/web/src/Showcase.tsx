@@ -8,13 +8,13 @@ import { Voice } from "./Voice";
 const turns = [
   {
     time: "3:01 AM",
-    text: "Hi Sam, it’s PageOut. Checkout is failing after release 2.14.2. I’m checking how many orders failed.",
-    action: "What changed?",
+    text: "Hi Sam, it’s PageOut. Checkout is failing after version 2.14.2 went out. I’m checking how many orders failed.",
+    action: "Is it the database?",
     state: "Open",
   },
   {
     time: "3:02 AM",
-    text: "81 of 110 orders failed. A job in 2.14.2 locked the products table. Want to roll it back?",
+    text: "81 of the last 110 orders failed. A background job from version 2.14.2 locked the products table.",
     action: "Roll it back",
     state: "Investigating",
   },
@@ -24,7 +24,7 @@ const turns = [
     action: "Press # to confirm",
     state: "Approval needed",
   },
-  { time: "3:04 AM", text: "Checkout’s back. All 330 orders went through across three checks.", action: "Replay call", state: "Recovered" },
+  { time: "3:04 AM", text: "Recovered. Checkout is back. All three checks passed.", action: "Replay call", state: "Recovered" },
 ];
 export function Showcase() {
   const [step, go] = useState(0);

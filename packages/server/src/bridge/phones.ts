@@ -5,7 +5,7 @@ import { HttpError } from "../shared/http.ts";
 import type { BridgeConfig } from "./app.ts";
 import type { Ledger } from "./ledger.ts";
 import { field, type Vault } from "./services.ts";
-import { hangupTwiml, type CallControl } from "./twilio.ts";
+import { hangupTwiml, sayTwiml, type CallControl } from "./twilio.ts";
 
 type Signup = { purpose: "create" | "join" | "signin"; name: string; workspace: string; invite: string; phone: string };
 type Member = { id: string; name: string; phone: string; contact: string; position: number };
@@ -38,7 +38,6 @@ export function normalizePhone(value: unknown) {
   if (!["FIXED_LINE", "MOBILE", "FIXED_LINE_OR_MOBILE", "VOIP"].includes(number.getType() ?? "")) throw new HttpError(400, "unsupported_number");
   return number.number;
 }
-const end = (message: string) => "<Response><Say>" + message + "</Say><Hangup/></Response>";
 const missed = ["completed", "busy", "no-answer", "failed", "canceled"];
 
 const openGroup = `SELECT i.id FROM pageout.incidents i JOIN pageout.incidents source
@@ -131,7 +130,8 @@ export class Phones {
     try {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('pageout phone budget'))");
-      if ((await client.query("SELECT FROM pageout.blocked WHERE contact=$1", [contact])).rowCount) throw new HttpError(403, "blocked_number");
+      if (input.purpose === "sample" && (await client.query("SELECT FROM pageout.blocked WHERE contact=$1", [contact])).rowCount)
+        throw new HttpError(403, "blocked_number");
       const counts = (
         await client.query(
           `SELECT count(*) FILTER(WHERE contact=$1) calls, count(*) FILTER(WHERE visitor=$2) visits,
@@ -201,6 +201,7 @@ export class Phones {
         Timeout: String(input.ring),
         TimeLimit: String(seconds),
         MachineDetection: "Enable",
+        MachineDetectionSilenceTimeout: "2500",
         Url: url,
         StatusCallback: url + "/status",
         StatusCallbackEvent: "completed",
@@ -499,27 +500,25 @@ export class Phones {
       }
       const waiting = await this.db.query("UPDATE pageout.dials SET state='waiting' WHERE id=$1 AND state='ringing'", [id]);
       if (!waiting.rowCount) return hangupTwiml();
-      const sentence = row.member ? "Say hello or press one to take the page." : "Key in the four digits on your screen.";
       const input = row.member ? 'input="speech dtmf" speechTimeout="auto" numDigits="1"' : 'input="dtmf" numDigits="4"';
-      return (
-        "<Response><Gather " +
-        input +
-        ' timeout="7" actionOnEmptyResult="true" action="/twilio/dials/' +
-        id +
-        '/answer"><Say>Hi, it’s PageOut. ' +
-        sentence +
-        " If you didn’t ask for this call, press nine and we won’t call again.</Say></Gather><Hangup/></Response>"
-      );
+      let prompt = "Hi, it’s PageOut. Key in the four digits on your screen.";
+      if (row.member && row.incident) {
+        const incident = params.AnsweredBy === "human" ? await this.ledger.incident(row.incident) : null;
+        prompt = `${incident?.title ?? "You have a page"}. Say hello or press one to take the page from PageOut.`;
+      } else if (row.purpose === "sample") {
+        prompt += " If you didn’t ask for this call, press nine to stop sample calls.";
+      }
+      return `<Response><Gather ${input} timeout="7" actionOnEmptyResult="true" action="/twilio/dials/${id}/answer">${sayTwiml(prompt)}</Gather><Hangup/></Response>`;
     }
     if (action !== "answer" || row.state !== "waiting") return hangupTwiml();
-    if (params.Digits === "9") {
+    if (row.purpose === "sample" && params.Digits === "9") {
       await this.db.query("INSERT INTO pageout.blocked VALUES($1) ON CONFLICT DO NOTHING", [row.contact]);
       await this.finish(id, "blocked");
-      return end("We won’t call again.");
+      return hangupTwiml("We won’t make any more sample calls to this number.");
     }
-    if (row.member ? !(params.SpeechResult?.trim() || params.Digits) : row.challenge !== this.vault.digest(id + (params.Digits ?? ""))) {
+    if (row.member ? !(params.SpeechResult?.trim() || params.Digits === "1") : row.challenge !== this.vault.digest(id + (params.Digits ?? ""))) {
       await this.finish(id, "no-answer");
-      return end("I couldn’t confirm that. Goodbye.");
+      return hangupTwiml("I couldn’t confirm that. Goodbye.");
     }
     if (row.signup) return this.authenticate(row);
     if (!row.incident) return hangupTwiml();
@@ -534,7 +533,7 @@ export class Phones {
     if (!xml.includes("<ConversationRelay")) {
       await this.db.query("UPDATE pageout.dials SET state='waiting' WHERE id=$1", [id]);
       await this.finish(id, "failed");
-      return end("We couldn't start the call. Try the browser instead.");
+      return hangupTwiml("We couldn't start the call. Try the browser instead.");
     }
     const name = await this.name(sid);
     await this.ledger.record(incident, "answered", name, name + " answered.", {}, sid);
@@ -575,12 +574,12 @@ export class Phones {
         [row.owner, member.id],
       );
       await client.query("COMMIT");
-      return end("You’re signed in. You can hang up.");
+      return hangupTwiml("You’re signed in. You can hang up.");
     } catch (error) {
       await client.query("ROLLBACK");
       if (!(error instanceof HttpError)) throw error;
       await this.finish(row.id, error.message);
-      return end("I couldn’t sign you in. Please check the link or create a workspace.");
+      return hangupTwiml("I couldn’t sign you in. Please check the link or create a workspace.");
     } finally {
       client.release();
     }

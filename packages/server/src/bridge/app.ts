@@ -38,6 +38,7 @@ import {
   redactSid,
   rejectTwiml,
   relayTwiml,
+  sayTwiml,
   validateTwilioSignature,
   type TwilioConfig,
 } from "./twilio.ts";
@@ -500,6 +501,9 @@ export async function createBridge(config: BridgeConfig) {
             )
             .then(async (receipt) => {
               await ledger.addProbeReceipt(incident.id, receipt.id, "baseline", receipt.passed, receipt);
+              for (const session of relay.sessions.values()) {
+                if (session.incidentId === incident.id) session.baselineReady(receipt.windows[0]!);
+              }
               await ledger.record(incident.id, "baseline_recorded", "probe", receipt.summary, { receiptId: receipt.id });
             })
             .catch(async (error: Error) => {
@@ -677,7 +681,9 @@ export async function createBridge(config: BridgeConfig) {
           return sendXml(
             res,
             200,
-            '<Response><Gather action="/twilio/voice" numDigits="1"><Say>Welcome to PageOut. Press one for a sample checkout call. We save a written transcript.</Say></Gather><Hangup/></Response>',
+            `<Response><Gather action="/twilio/voice" numDigits="1">${sayTwiml(
+              "Welcome to PageOut. Press one for a sample checkout call. We save a written transcript.",
+            )}</Gather><Hangup/></Response>`,
           );
         try {
           const staged = await sample(randomUUID());
@@ -690,8 +696,8 @@ export async function createBridge(config: BridgeConfig) {
           });
           return sendXml(res, 200, entry.admitted ? connectTwiml(entry.admission.role, entry.admission.pool) : hangupTwiml());
         } catch (error) {
-          if(!(error instanceof HttpError) || error.status!==409)throw error;
-          return sendXml(res, 200, "<Response><Say>Another call is running. Please try again shortly.</Say><Hangup/></Response>");
+          if (!(error instanceof HttpError) || error.status !== 409) throw error;
+          return sendXml(res, 200, hangupTwiml("Another call is running. Please try again shortly."));
         }
       }
       const pool: Pool = config.reservedNumbers.includes(params.To ?? "") ? "reserved" : "public";

@@ -46,7 +46,8 @@ export async function incidentRecord(incident: Incident, ledger: Ledger, keypad:
     : cause?.kind === "check"
       ? cause.summary
       : null;
-  const active = calls.at(-1);
+  const phone = calls.find((call) => call.route === "pstn");
+  const active = phone ?? calls.at(-1);
   const current = active ? (active.role === "secondary-responder" ? "Priya" : await phones.name(active.callSid)) : null;
   const handoff = incident.response === "handoff_prepared";
   const stage = incident.stage;
@@ -166,6 +167,7 @@ export async function incidentRecord(incident: Incident, ledger: Ledger, keypad:
     transcript,
     timeline,
     current,
+    onPhone: Boolean(phone),
     status,
     stage,
     recovered,

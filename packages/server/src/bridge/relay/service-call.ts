@@ -1,4 +1,4 @@
-import type { RelayDeps } from "./session.ts";
+import type { RelayDeps } from "./types.ts";
 import type { classify } from "./intents.ts";
 import type { Saved, Service } from "../services.ts";
 import type { Turn, ToolOutcome } from "../planner/planner.ts";
