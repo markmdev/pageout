@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from "react";
-import {ArrowLeft,ArrowRight,Check,Copy as CopyIcon} from "lucide-react";
-import type {Member,Workspace} from "./api.ts";
-export function Copy({ value, children }: { value: string; children: ReactNode }) {
+import { ArrowLeft, ArrowRight, Check, Copy as CopyIcon } from "lucide-react";
+import type { Member, Workspace } from "./api.ts";
+export function Copy({ value, children, testId }: { value: string; children: ReactNode; testId?: string }) {
   const [done, set] = useState(false);
   return (
     <button
+      data-testid={testId}
       className="subtle"
       type="button"
       onClick={async () => {

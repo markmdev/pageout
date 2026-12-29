@@ -3,39 +3,14 @@ import { ArrowDown, ArrowUp, BellRing, ChevronRight, Clock, Contact, Layers3, Pl
 import { Back, Copy, Jump, type PageProps, type Roster } from "./Controls.tsx";
 import { api, problem, type Service } from "./api.ts";
 
-export function Services({ data, reload, services, id }: PageProps & { services: Service[]; id?: string }) {
-  const [token, saveToken] = useState(""),
-    [issued, which] = useState("");
-  const service = services.find((s) => s.id === id);
+type ServiceProps = PageProps & { services: Service[]; id?: string };
+type IssuedToken = { id: string; value: string };
+
+export function Services(props: ServiceProps) {
+  const { data, services, id } = props;
   const team = data.team;
-  const [error, setError] = useState(""),
-    [busy, setBusy] = useState(false),
-    [edit, setEdit] = useState(false);
-  const [request, open] = useState<{ kind: string; id?: string }>();
-  const saved = service?.requests.find((r) => r.id === request?.id);
-  const base = location.origin + "/api/hooks/" + id;
-  const action = async (path: string, body: object, done?: (r: { id?: string; incidentId?: string; token?: string }) => void) => {
-    setError("");
-    setBusy(true);
-    try {
-      const r = await api<{ id?: string; incidentId?: string; token?: string }>("workspace/" + path, { ...body, service: id });
-      if (r.token) {
-        saveToken(r.token);
-        which(r.id ?? id!);
-      }
-      done?.(r);
-      reload();
-    } catch (e) {
-      setError(problem(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const post = (path: string, done?: Parameters<typeof action>[2]) => (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    void action(path, Object.fromEntries(new FormData(e.currentTarget)), done);
-  };
-  const errorLine = error && <p role="alert">{error}</p>;
+  const [issued, setIssued] = useState<IssuedToken>();
+  if (issued && id !== issued.id && id !== "new") setIssued(undefined);
   if (!id)
     return (
       <>
@@ -65,6 +40,44 @@ export function Services({ data, reload, services, id }: PageProps & { services:
         })}
       </>
     );
+  return <ServicePage key={id} {...props} id={id} token={issued?.id === id ? issued.value : undefined} onIssue={setIssued} />;
+}
+
+function ServicePage({
+  data,
+  reload,
+  services,
+  id,
+  token,
+  onIssue,
+}: ServiceProps & { id: string; token?: string; onIssue: (issued: IssuedToken) => void }) {
+  const service = services.find((s) => s.id === id);
+  const team = data.team;
+  const [error, setError] = useState(""),
+    [busy, setBusy] = useState(false),
+    [edit, setEdit] = useState(false);
+  const [request, open] = useState<{ kind: string; id?: string }>();
+  const saved = service?.requests.find((r) => r.id === request?.id);
+  const base = location.origin + "/api/hooks/" + id;
+  const action = async (path: string, body: object, done?: (r: { id?: string; incidentId?: string; token?: string }) => void) => {
+    setError("");
+    setBusy(true);
+    try {
+      const r = await api<{ id?: string; incidentId?: string; token?: string }>("workspace/" + path, { ...body, service: id });
+      if (r.token) onIssue({ id: r.id ?? id, value: r.token });
+      done?.(r);
+      reload();
+    } catch (e) {
+      setError(problem(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const post = (path: string, done?: Parameters<typeof action>[2]) => (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    void action(path, Object.fromEntries(new FormData(e.currentTarget)), done);
+  };
+  const errorLine = error && <p role="alert">{error}</p>;
   if (!team && !service) return <Jump href="#create">Create a workspace</Jump>;
   if (id === "new" || edit)
     return (
@@ -78,7 +91,7 @@ export function Services({ data, reload, services, id }: PageProps & { services:
           })}
         >
           <h1>{edit ? "Edit service" : "Add a service"}</h1>
-          {edit && <input type="hidden" name="id" value={id} />}
+          {service && <input type="hidden" name="id" value={service.id} />}
           <label>
             What’s it called?
             <input name="name" required maxLength={64} placeholder="Dispatch" defaultValue={service?.name} />
@@ -175,7 +188,9 @@ export function Services({ data, reload, services, id }: PageProps & { services:
       <Back href="#services">Services</Back>
       <div className="pagehead">
         <h1>{service.name}</h1>
-        <button onClick={() => setEdit(true)}>Edit service</button>
+        <button data-testid="edit-service" onClick={() => setEdit(true)}>
+          Edit service
+        </button>
         <button className="dark" disabled={busy} onClick={() => action("test", {}, (r) => (location.hash = "incident/" + r.incidentId))}>
           <BellRing />
           Send a test page
@@ -187,8 +202,10 @@ export function Services({ data, reload, services, id }: PageProps & { services:
       <code>{base}/alerts</code>
       <div className="row">
         <Copy value={base + "/alerts"}>Copy address</Copy>
-        {token && issued === id ? (
-          <Copy value={token}>Copy token</Copy>
+        {token ? (
+          <Copy value={token} testId="copy-token">
+            Copy token
+          </Copy>
         ) : (
           <button onClick={() => action("token", {})} disabled={busy}>
             Replace token
@@ -196,9 +213,7 @@ export function Services({ data, reload, services, id }: PageProps & { services:
         )}
         <small>{service.received ? "Alerts connected" : "Waiting for the first alert…"}</small>
       </div>
-      <small>
-        {token && issued === id ? "Copy the token before leaving this page." : "Replacing the token disconnects the previous one."}
-      </small>
+      <small>{token ? "Copy the token before leaving this page." : "Replacing the token disconnects the previous one."}</small>
       <div className="group">Runbook</div>
       <p className="notes">{service.runbook || "No runbook yet."}</p>
       <small>Health check · {service.health}</small>
@@ -224,7 +239,7 @@ export function Services({ data, reload, services, id }: PageProps & { services:
         <div key={kind}>
           <div className="group">
             {kind === "fix" ? "Fixes" : "Checks"}
-            <button onClick={() => open({ kind })}>
+            <button data-testid={"add-" + kind} onClick={() => open({ kind })}>
               <Plus />
               Add a {kind}
             </button>

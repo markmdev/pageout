@@ -82,7 +82,7 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     expect(await card.text()).toContain("TEL;TYPE=VOICE:" + from);
     await page.locator('a[href="#services"]').click();
     await page.locator('a[href="#services/new"]').click();
-    bridge.services.resolve = (async () => [{ address: "1.1.1.1", family: 4 }]);
+    bridge.services.resolve = async () => [{ address: "1.1.1.1", family: 4 }];
     await page.locator("[name=name]").fill("Freight");
     await page.locator("[name=runbook]").fill("Check the queue first.");
     await page.locator("[name=health]").fill("https://dispatch.example/health");
@@ -91,6 +91,34 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     const data = await (await page.request.get(bridgeUrl + "/api/workspace")).json();
     expect(data.services[0].name).toBe("Freight");
     expect(data.incidents).toHaveLength(0);
+    await page.getByTestId("edit-service").click();
+    await page.locator("[name=runbook]").fill("discard me");
+    await page.locator('main a[href="#services"]').click();
+    await page.locator('a[href="#services/new"]').click();
+    await page.locator("[name=name]").fill("Search");
+    await page.locator("[name=health]").fill("https://search.example/health");
+    const saved = page.waitForResponse((response) => response.url().endsWith("/api/workspace/services"));
+    await page.locator("form button").click();
+    expect((await saved).status()).toBe(200);
+    const updated = await (await page.request.get(bridgeUrl + "/api/workspace")).json();
+    expect(updated.services.map((s: { name: string }) => s.name)).toEqual(["Freight", "Search"]);
+    expect(updated.services[0].runbook).toBe("Check the queue first.");
+    expect(updated.services[1].runbook).toBe("");
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.getByTestId("copy-token").click();
+    const token = await page.evaluate(() => navigator.clipboard.readText());
+    const release = await page.request.post(bridgeUrl + "/api/hooks/" + updated.services[1].id + "/releases", {
+      headers: { authorization: "Bearer " + token },
+      data: { version: "2.0" },
+    });
+    expect(release.ok()).toBe(true);
+    await page.getByTestId("add-fix").click();
+    await page.locator("input[name=description]").fill("unfinished operation");
+    await page.locator('nav a[href="#services"]').click();
+    await page.locator('a[href="#services/' + updated.services[0].id + '"]').click();
+    await expect(page.getByTestId("edit-service")).toBeVisible();
+    await expect(page.locator("input[name=description]")).toHaveCount(0);
+    await expect(page.getByTestId("copy-token")).toHaveCount(0);
   } finally {
     await server.stop();
     await close(rest);
