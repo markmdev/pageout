@@ -9,6 +9,7 @@ export type CheckoutOptions = {
   databaseUrl: string;
   adminSecret: string;
   lockTimeoutMs?: number;
+  idleTimeoutMillis?: number;
   reconcilerGapMs?: number;
   log?: (line: string) => void;
 };
@@ -30,19 +31,28 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
   const pool = new pg.Pool({
     connectionString: options.databaseUrl,
     max: 20,
-    idleTimeoutMillis: 300_000,
+    idleTimeoutMillis: options.idleTimeoutMillis ?? 300_000,
     keepAlive: true,
     application_name: "checkout-service",
+    async onConnect(client) {
+      await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'; SET statement_timeout = '3000ms'`);
+    },
   });
   pool.on("error", (error) => log(`checkout pool error: ${error.message}`));
   // WHY: the release switch is the rollback. On the checkout pool it queues behind every checkout stuck on the table lock and outlasts the actuator's timeout.
   const releaseDb = new pg.Pool({ connectionString: options.databaseUrl, max: 1, idleTimeoutMillis: 300_000, keepAlive: true, application_name: "checkout-release" });
   releaseDb.on("error", (error) => log(`release connection error: ${error.message}`));
-  const configured = new WeakSet<pg.PoolClient>();
   const reconciler = new LedgerReconciler(options.databaseUrl, options.reconcilerGapMs ?? 1500, (event: ReconcilerEvent) =>
     log(`reconciler ${JSON.stringify(event)}`),
   );
   let state: ReleaseState = { release: GOOD_RELEASE, changedAt: new Date().toISOString(), idempotencyKey: null };
+
+  async function warmCheckoutPool() {
+    if (pool.waitingCount) return;
+    const room = pool.idleCount + pool.options.max - pool.totalCount;
+    const count = Math.max(0, Math.min(8, room));
+    await Promise.all(Array.from({ length: count }, async () => (await pool.connect()).release()));
+  }
 
   const ready = (async () => {
     const row = (
@@ -53,17 +63,7 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
     if (row) row.release = releaseName(row.release);
     if (!row || !isRelease(row.release)) throw new Error("shop.release_state has no valid checkout-service release");
     state = { release: row.release, changedAt: row.changed_at.toISOString(), idempotencyKey: row.idempotency_key };
-    const warmClients: pg.PoolClient[] = [];
-    try {
-      for (let i = 0; i < 8; i++) {
-        const client = await pool.connect();
-        await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'; SET statement_timeout = '3000ms'`);
-        configured.add(client);
-        warmClients.push(client);
-      }
-    } finally {
-      for (const client of warmClients) client.release();
-    }
+    await warmCheckoutPool();
     if (state.release === BAD_RELEASE) reconciler.start();
   })();
 
@@ -76,10 +76,6 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
     const started = performance.now();
     const client = await pool.connect();
     try {
-      if (!configured.has(client)) {
-        await client.query(`SET lock_timeout = '${lockTimeoutMs}ms'; SET statement_timeout = '3000ms'`);
-        configured.add(client);
-      }
       const order = await client.query<{ id: string }>(
         `WITH updated AS (
            UPDATE shop.products SET stock = stock - $2 WHERE sku = $1 AND stock >= $2 RETURNING price_cents
@@ -106,10 +102,13 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
     }
   }
 
-  async function setRelease(req: IncomingMessage, res: ServerResponse) {
+  function requireAdmin(req: IncomingMessage) {
     const provided = Buffer.from(req.headers["x-admin-secret"]?.toString() ?? "");
     const expected = Buffer.from(options.adminSecret);
     if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) throw new HttpError(401, "admin_secret_mismatch");
+  }
+
+  async function setRelease(req: IncomingMessage, res: ServerResponse) {
     const body = await readJson<{ release?: unknown; idempotencyKey?: unknown }>(req);
     if (!isRelease(body.release)) throw new HttpError(400, "unknown_release");
     if (typeof body.idempotencyKey !== "string" || body.idempotencyKey.length < 8) throw new HttpError(400, "idempotency_key_required");
@@ -140,7 +139,12 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
       } else if (req.method === "POST" && path === "/checkout") {
         await checkout(req, res);
       } else if (req.method === "POST" && path === "/admin/release") {
+        requireAdmin(req);
         await setRelease(req, res);
+      } else if (req.method === "POST" && path === "/admin/warm") {
+        requireAdmin(req);
+        await warmCheckoutPool();
+        res.writeHead(204).end();
       } else {
         sendJson(res, 404, { error: "not_found" });
       }

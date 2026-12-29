@@ -47,12 +47,13 @@ await test("a release switch does not wait behind checkouts that are stuck on th
     headers: { "content-type": "application/json", "x-admin-secret": requireEnv("CHECKOUT_ADMIN_SECRET") },
     body: JSON.stringify({ release: BAD_RELEASE, idempotencyKey: `under-load-${Date.now()}` }),
   });
+  await stack.bridge.actuator.warmCheckoutPool();
   const answeredFirst = answered;
   await locker.query("ROLLBACK");
   await locker.end();
 
   assert.equal(release.status, 200);
-  assert.ok(answeredFirst < CHECKOUT_CONNECTIONS, `${answeredFirst} of ${STUCK_CHECKOUTS} stuck checkouts were answered before the release switch`);
+  assert.ok(answeredFirst < CHECKOUT_CONNECTIONS, `${answeredFirst} of ${STUCK_CHECKOUTS} stuck checkouts were answered before release and warm-up`);
   assert.equal(((await (await fetch(`${stack.checkoutUrl}/version`)).json()) as { release: string }).release, BAD_RELEASE);
   assert.equal((await Promise.all(checkouts)).length, STUCK_CHECKOUTS);
 });
