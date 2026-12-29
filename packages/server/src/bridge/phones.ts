@@ -256,6 +256,15 @@ export class Phones {
     return true;
   }
 
+  async canRespond(sid: string, incident: string) {
+    const active = await this.db.query(
+      `SELECT FROM pageout.dials d JOIN pageout.admissions a ON a.call_sid=d.sid
+       WHERE d.sid=$1 AND d.incident=$2 AND d.member IS NOT NULL AND d.state='answered' AND a.status='active'`,
+      [sid, incident],
+    );
+    return active.rowCount === 1;
+  }
+
   revoke?: (owners: string[], sids: string[]) => Promise<void>;
   async removeMember(team: string, id: string) {
     const client = await this.db.connect();

@@ -417,9 +417,9 @@ export async function createBridge(config: BridgeConfig) {
   const viewers = new Map<ServerResponse, string>();
   phones.revoke = async (owners, sids) => {
     for (const [response, owner] of viewers) if (owners.includes(owner)) response.end();
+    for (const sid of sids) relay.endCall(sid);
     for (const sid of sids) {
       const ended = await admissions.end(sid, "access_revoked");
-      relay.endCall(sid);
       if (ended?.incidentId) await keypad.clearForCallEnded(ended.incidentId, sid);
     }
     await admissions.expireUnusedTokens();

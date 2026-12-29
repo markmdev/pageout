@@ -39,6 +39,7 @@ export async function serviceTurn(
   const { text, incidentId } = turn;
   const service = await deps.services.get(serviceId);
   const incident = (await deps.ledger.incident(incidentId))!;
+  if (turn.interrupted()) return;
   const normalize = (value: string) =>
     value
       .toLowerCase()

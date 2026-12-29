@@ -125,6 +125,7 @@ export class RelaySession {
   }
 
   attach(socket: WebSocket): void {
+    if (this.socket !== socket) this.socket?.close(1000);
     this.socket = socket;
   }
 
@@ -141,6 +142,10 @@ export class RelaySession {
   }
 
   dispose(): void {
+    this.ended = true;
+    const socket = this.socket;
+    this.socket = null;
+    socket?.close(1000);
     if (this.cutoffTimer) clearTimeout(this.cutoffTimer);
     this.cancelSpeech();
   }
@@ -274,7 +279,7 @@ export class RelaySession {
   }
 
   private enqueue(work: () => Promise<void>): void {
-    this.turns = this.turns.then(work).catch((error: Error) => {
+    this.turns = this.turns.then(() => this.ended ? undefined : work()).catch((error: Error) => {
       this.deps.log(`relay ${this.callSid} turn failed: ${error.stack}`);
       this.note("turn_failed", { message: error.message });
       return this.say("I couldn’t finish that. Please check the incident and try again.");
@@ -321,6 +326,7 @@ export class RelaySession {
       const masked = this.runbook || this.serviceId ? maskSpeech(message.voicePrompt) : message.voicePrompt;
       const checkProposal = (this.runbook || this.serviceId) && (message.last || masked !== message.voicePrompt);
       const proposal = checkProposal ? await this.deps.keypad.pending(this.incidentId) : null;
+      if (this.ended) return;
       const measured = message.last && /\b(?:port|worker|depth)\s+\d{4}\b|\b\d{4}\s*(?:ms|workers?|requests?)\b/i.test(message.voicePrompt);
       const text = proposal && !measured ? masked : privateText(message.voicePrompt, this.codes);
       publish({ ...message, voicePrompt: text });

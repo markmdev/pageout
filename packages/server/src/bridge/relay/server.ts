@@ -102,6 +102,7 @@ export class RelayServer {
       let session = this.sessions.get(setup.sessionId);
       if (session && session.callSid !== setup.callSid) return reject("session_call_mismatch");
       if (session && setup.connectionType !== "reconnect") return reject("duplicate_initial_setup");
+      if (session?.ended) return reject("call_ended");
       if (!session) {
         if (incident.superseded) return reject("not_current_checkout");
         if (incident.stage === "handed_off") return reject("incident_handed_off");
@@ -110,6 +111,7 @@ export class RelayServer {
           await this.deps.admissions.end(setup.callSid,"page_already_answered");
           return reject("page_already_answered");
         }
+        if (incident.serviceId && !(await this.deps.phones.canRespond(setup.callSid, incident.id))) return reject("call_not_admitted");
         session = new RelaySession(this.deps, setup, admission.role, incident, admission.deadlineAt);
         this.sessions.set(setup.sessionId, session);
         session.armCutoff();
@@ -126,6 +128,7 @@ export class RelayServer {
   }
 
   private dispatch(session: RelaySession, message: InboundMessage): void {
+    if (session.ended) return;
     const inbound = { type: "frame", incidentId: session.incidentId, direction: "in", callSid: session.callSid, role: session.role, at: Date.now() } as const;
     switch (message.type) {
       case "prompt":
