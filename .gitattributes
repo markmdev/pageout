@@ -3,3 +3,5 @@ package-lock.json linguist-generated=true
 packages/server/receipts/** linguist-generated=true
 *.png binary
 *.woff2 binary
+
+*.webp binary

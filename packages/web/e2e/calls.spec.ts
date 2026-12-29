@@ -60,7 +60,7 @@ test("a failed start can be retried, a second browser cannot read the call, and 
   await expect(page.getByTestId("hangup")).toHaveCount(0);
   await page.reload();
   await expect(state(page)).toHaveAttribute("data-recovered", "true");
-  await page.locator(".callbox button").click();
+  await page.getByTestId("copy-summary").click();
   const saved = await (await page.request.get(stack.bridgeUrl + "/api/record?incidentId=" + id)).json();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   expect(copied).toBe(saved.summary);
@@ -142,4 +142,58 @@ test("without a phone line visitors can enter the browser sample directly from p
   } finally {
     await next.close();
   }
+});
+
+test("the call preview stays local and a mobile visitor can filter incidents and navigate", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST") posts.push(r.url());
+  });
+  await page.goto(stack.bridgeUrl + "/");
+  const next = page.getByTestId("preview-next");
+  const preview = page.getByTestId("preview");
+  const initial = await preview.textContent();
+  await next.click();
+  await expect.poll(() => preview.textContent()).not.toBe(initial);
+  await page.goto(stack.bridgeUrl + "/app");
+  const row = page.locator('a[href="#archive/0"]');
+  await expect(row).toBeVisible();
+  await page.getByTestId("filter-open").click();
+  await expect(row).toHaveCount(0);
+  await page.getByTestId("filter-closed").click();
+  await expect(row).toBeVisible();
+  const search = page.getByRole("searchbox");
+  await search.fill("missing-" + Date.now());
+  await expect(row).toHaveCount(0);
+  await search.clear();
+  await expect(row).toBeVisible();
+  await page.getByTestId("open-navigation").click();
+  await page.getByRole("dialog").locator('a[href="#services"]').click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.locator('main a[href="#services/0"]').click();
+  await expect(page.locator('main a[href$="#browser"]')).toBeVisible();
+  expect(posts).toEqual([]);
+});
+
+test("hand off ends the first call and opens the same incident for a second responder", async ({ page }) => {
+  const incident = await freshIncident(stack);
+  await pageFor(page, incident);
+  await page.getByTestId("browser").click();
+  await page.locator('[data-prompt="3"]').click();
+  await expect(page.getByTestId("hangup")).toHaveCount(0);
+  const id = page.url().split("/").at(-1)!;
+  await expect
+    .poll(async () => (await (await page.request.get(stack.bridgeUrl + "/api/record?incidentId=" + id)).json()).handoff)
+    .toBe(true);
+  await page.getByTestId("browser").click();
+  await expect(page.getByTestId("hangup")).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await stack.bridge.ledger.timeline(id)).some((t) => t.kind === "handoff_briefed" && t.actor === "secondary-responder"),
+    )
+    .toBe(true);
+  await page.getByTestId("hangup").click();
+  await expect(page.getByTestId("hangup")).toHaveCount(0);
 });

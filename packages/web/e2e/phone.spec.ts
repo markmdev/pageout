@@ -38,7 +38,7 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     const xml = await webhook(path, { AnsweredBy: "human" });
     expect(xml).toContain("<Gather");
     expect(xml).not.toContain("ConversationRelay");
-    const code = (await page.locator(".confirm b").innerText()).replace(/\D/g, "");
+    const code = (await page.getByTestId("challenge").innerText()).replace(/\D/g, "");
     return webhook(path + "/answer", { Digits: code });
   };
   try {
@@ -46,7 +46,7 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     const form = page.locator("form").first();
     await form.locator("input").fill(to);
     await form.locator("button").click();
-    await expect(page.locator(".confirm")).toBeVisible();
+    await expect(page.getByTestId("challenge")).toBeVisible();
     expect(dials.length).toBe(1);
     const twiml = await confirm();
     const line = await sim.openRelay({ callSid, status: 200, twiml, ...parseTwiml(twiml), from, to });
@@ -77,13 +77,13 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     for (const [name, value] of Object.entries({ name: "Kai", workspace: "Flight Systems", phone: to }))
       await page.locator('[name="' + name + '"]').fill(value);
     await page.locator("form button").click();
-    await expect(page.locator(".confirm")).toBeVisible();
+    await expect(page.getByTestId("challenge")).toBeVisible();
     await confirm();
     await expect(page.locator("[name=ring]")).toBeVisible({ timeout: 3500 });
-    await expect(page.locator(".switch")).toContainText("Flight Systems");
+    await expect(page.getByTestId("workspace")).toContainText("Flight Systems");
     const card = await page.request.get(bridgeUrl + "/api/contact.vcf");
     expect(await card.text()).toContain("TEL;TYPE=VOICE:" + from);
-    await page.locator('a[href="#services"]').click();
+    await page.locator('nav a[href="#services"]').click();
     await page.locator('a[href="#services/new"]').click();
     bridge.services.resolve = async () => [{ address: "1.1.1.1", family: 4 }];
     await page.locator("[name=name]").fill("Freight");
@@ -122,16 +122,71 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     await expect(page.getByTestId("edit-service")).toBeVisible();
     await expect(page.locator("input[name=description]")).toHaveCount(0);
     await expect(page.getByTestId("copy-token")).toHaveCount(0);
+    const requests = async () => (await (await page.request.get(bridgeUrl + "/api/workspace")).json()).services[0].requests;
+    for (const kind of ["check", "fix"]) {
+      await page.getByTestId("add-" + kind).click();
+      await page.locator("input[name=name]").fill(kind + " workers");
+      await page.locator("input[name=description]").fill("Worker queue");
+      await page.locator("input[name=url]").fill("https://dispatch.example/" + kind);
+      await page.getByTestId("save-request").click();
+      await page.getByTestId("replace-" + kind).click();
+      await page.locator("input[name=description]").fill("Updated queue");
+      if (kind === "fix") await page.locator("textarea[name=payload]").fill('{"restart":true}');
+      await page.getByTestId("save-request").click();
+      await expect.poll(requests).toMatchObject([{ kind, description: "Updated queue" }]);
+      await page.getByTestId("remove-" + kind).click();
+      await page.getByTestId("confirm").click();
+      await expect.poll(requests).toEqual([]);
+    }
     callSid = sid("CA");
     bridge.services.send = async () => ({ status: 503, text: "" });
     const created = await page.request.post(bridgeUrl + "/api/workspace/test", { data: { service: updated.services[0].id } });
     const { incidentId } = await created.json();
     await page.goto(bridgeUrl + "/app#incident/" + incidentId);
-    page.once("dialog", (dialog) => dialog.accept());
     await page.getByTestId("resolve").click();
+    await page.getByTestId("confirm").click();
     await expect(page.getByTestId("state")).toHaveAttribute("data-stage", "resolved");
     await expect(page.getByTestId("state")).toHaveAttribute("data-recovered", "false");
     await expect(page.getByTestId("summary")).toBeVisible();
+    await page.locator('nav a[href="#services"]').click();
+    await page.locator('a[href="#services/' + updated.services[0].id + '"]').click();
+    await page.getByTestId("remove-service").click();
+    await page.getByTestId("confirm").click();
+    await expect(page.locator('a[href="#services/' + updated.services[0].id + '"]')).toHaveCount(0);
+    const workspace = async () => await (await page.request.get(bridgeUrl + "/api/workspace")).json();
+    await expect.poll(async () => (await workspace()).services.map((s: { name: string }) => s.name)).toEqual(["Search"]);
+    expect((await workspace()).incidents.map((i: { id: string }) => i.id)).toContain(incidentId);
+    await page.locator('nav a[href="#on-call"]').click();
+    await page.getByTestId("invite").click();
+    await page.getByTestId("copy-invite").click();
+    const invitation = await page.evaluate(() => navigator.clipboard.readText());
+    const teammate = await page.context().browser()!.newContext();
+    try {
+      const guest = await teammate.newPage();
+      callSid = sid("CA");
+      await guest.goto(invitation);
+      await guest.locator("[name=name]").fill("Jun");
+      await guest.locator("[name=phone]").fill("+14155550124");
+      await guest.locator("form button").click();
+      const digits = (await guest.getByTestId("challenge").innerText()).replace(/\D/g, "");
+      const path = new URL(dials.at(-1)!.get("Url")!).pathname;
+      await webhook(path, { To: "+14155550124", AnsweredBy: "human" });
+      await webhook(path + "/answer", { To: "+14155550124", Digits: digits });
+      await expect(guest.getByTestId("workspace")).toContainText("Flight Systems");
+      await page.reload();
+      const cover = page.locator("[name=cover]");
+      await cover.selectOption({ label: "Jun" });
+      await page.locator("[name=until]").fill(new Date(Date.now() + 48 * 3600000).toISOString().slice(0, 16));
+      await page.getByTestId("save-schedule").click();
+      await expect(page.getByTestId("on-duty")).toHaveText("Jun");
+      await page.getByTestId("remove-member").click();
+      await page.getByTestId("confirm").click();
+      await expect(page.getByTestId("on-duty")).toHaveText("Kai");
+      const revoked = await teammate.request.get(bridgeUrl + "/api/workspace");
+      expect((await revoked.json()).team).toBeUndefined();
+    } finally {
+      await teammate.close();
+    }
   } finally {
     await server.stop();
     await close(rest);

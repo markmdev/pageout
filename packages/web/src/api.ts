@@ -1,21 +1,4 @@
 export type Role = "primary-oncall" | "secondary-responder";
-export type ProbeWindow = {
-  index: number;
-  startedAt: string;
-  endedAt: string;
-  requests: number;
-  errors: number;
-  errorRate: number;
-  p50Ms: number;
-  p99Ms: number;
-  maxMs: number;
-  releaseBefore: string;
-  releaseAfter: string;
-  sequence: string;
-  passed: boolean;
-  failures: string[];
-};
-
 export type Member = { id: string; name: string };
 export type Service = {
   id: string;
@@ -67,6 +50,12 @@ export type RecordView = {
   after?: { errors: number; requests: number };
 };
 const errors: Record<string, string> = {
+  invalid_order: "The call order changed. Refresh and try again.",
+  signin_required: "Your session ended. Sign in again to make changes.",
+  member_missing: "This teammate is no longer in the workspace.",
+  service_missing: "This service is no longer available.",
+  already_calling: "PageOut is already calling a responder.",
+  page_closed: "This incident has already closed.",
   invalid_field: "Check the fields and try again.",
   public_https_required: "Use a public HTTPS address without a query string or a private network address.",
   invalid_key: "Use a key without spaces.",

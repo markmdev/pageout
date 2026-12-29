@@ -6,16 +6,12 @@ export function useWorkspace() {
   const [data, setData] = useState<Workspace>(),
     [error, setError] = useState(""),
     [revision, refresh] = useState(0);
-  const [show, setShow] = useState(false),
-    [menu, setMenu] = useState(false);
   const [section, id] = hash.split("/");
   const inApp = location.pathname === "/app",
-    sample = location.search.includes("sample=1");
+    sample = new URLSearchParams(location.search).has("sample");
   const reload = () => refresh((n) => n + 1);
   useEffect(() => {
     const go = () => {
-      setShow(false);
-      setMenu(false);
       setHash(location.hash.slice(1));
       window.scrollTo(0, 0);
     };
@@ -42,16 +38,7 @@ export function useWorkspace() {
       clearInterval(t);
     };
   }, [revision, sample, inApp]);
-  return { hash, data, error, show, setShow, menu, setMenu, section, id, inApp, reload };
-}
-export function usePreview() {
-  const [step, set] = useState(0);
-  useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const t = setInterval(() => set((n) => (n + 1) % 3), 4500);
-    return () => clearInterval(t);
-  }, []);
-  return step;
+  return { hash, data, error, section, id, inApp, reload };
 }
 export function useDial(dial: { id: string; incidentId?: string } | null | undefined, reset: () => void, fail: (message: string) => void) {
   useEffect(() => {

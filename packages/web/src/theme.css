@@ -1,0 +1,53 @@
+@import "tailwindcss" source("./");
+@import "tw-animate-css";
+
+@theme {
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --font-display: "Manrope Variable", "Inter Variable", sans-serif;
+  --color-background: #fff;
+  --color-foreground: #191b2a;
+  --color-primary: #5046db;
+  --color-primary-foreground: white;
+  --color-muted: #f6f7fa;
+  --color-muted-foreground: #636a7c;
+  --color-accent: #eeeefe;
+  --color-accent-foreground: #4038bd;
+  --color-border: #e5e6ee;
+  --color-input: #d7d9e3;
+  --color-ring: #776bfa;
+  --color-destructive: #c92c47;
+  --color-night: #090d22;
+  --shadow-panel: 0 1px 3px #1f25450a, 0 4px 12px #1f254504;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  button:not(:disabled),
+  [role="menuitem"],
+  select {
+    cursor: pointer;
+  }
+  svg.lucide {
+    @apply size-4 shrink-0;
+    stroke-width: 1.8;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2;
+  }
+  :is(h1, h2, h3, p, strong, code) {
+    overflow-wrap: anywhere;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}
