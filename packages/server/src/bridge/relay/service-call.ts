@@ -9,8 +9,8 @@ export async function teamGreeting(deps: RelayDeps, incidentId: string, callSid:
   const release = incident.suspectRelease ? " The latest release was " + incident.suspectRelease + "." : "";
   const previous = history.findLast((t) => t.kind === "handoff_prepared");
   const facts = briefingFacts(history);
-  const group = history.find((t) => t.kind === "alert_ingested")?.detail.group;
-  const related = Array.isArray(group) && group.length > 1 ? " There are " + group.length + " alerts in this group." : "";
+  const groupSize = await deps.phones.groupSize(incidentId);
+  const related = groupSize > 1 ? " There are " + groupSize + " open alerts in this group." : "";
   const intro = previous ? previous.actor + " asked me to bring you in. " : "";
   if (previous) await deps.ledger.record(incidentId, "handoff_briefed", speaker, intro + facts, {}, callSid);
   const names = service.requests.map((r) => r.name).join(", ");

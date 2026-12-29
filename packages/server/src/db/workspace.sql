@@ -41,6 +41,8 @@ ALTER TABLE pageout.services DROP CONSTRAINT IF EXISTS services_team_name_key;
 CREATE UNIQUE INDEX IF NOT EXISTS service_names ON pageout.services(team,name) WHERE NOT retired;
 CREATE INDEX IF NOT EXISTS admissions_by_day ON pageout.admissions(pool,ended_at);
 ALTER TABLE pageout.incidents ADD COLUMN IF NOT EXISTS alert_started timestamptz;
+ALTER TABLE pageout.incidents ADD COLUMN IF NOT EXISTS paging_group text;
+CREATE INDEX IF NOT EXISTS paging_groups ON pageout.incidents(service_id,paging_group) WHERE resolved_at IS NULL;
 ALTER TABLE pageout.incidents DROP CONSTRAINT IF EXISTS incidents_fingerprint_key;
 CREATE UNIQUE INDEX IF NOT EXISTS active_alert ON pageout.incidents(fingerprint) WHERE stage NOT IN ('resolved','handed_off');
 

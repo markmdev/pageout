@@ -86,7 +86,7 @@ The prior hosted total was 6 passes in 14 runs. Connection warm-up has local evi
 ## When things fail
 
 - With `applicationReconnect`, a dropped socket can rejoin the same live session without extending the code deadline. A new call requires a new approval.
-- Voicemail and silence advance the call order. A connected browser call takes ownership of the team page and stops outstanding phone attempts. A single page runs for up to three rounds. A multi-alert notification creates distinct incidents and shares a single round of calls, with one attempt per responder. Call caps can stop the sequence earlier.
+- Voicemail and silence advance the call order. A connected browser call takes ownership of the team page and stops outstanding phone attempts. A single page runs for up to three rounds. A multi-alert notification creates distinct incidents and shares a single round of calls, with one attempt per responder. If the lead clears while ringing, that same call and the remaining order follow the next open alert. Picking up any alert in the group in a browser stops the phone rotation. Call caps can stop the sequence earlier.
 - A lost fix response is ambiguous. PageOut leaves the incident open and avoids automatic replay. Check the service before intervening.
 - An interrupted verification is marked incomplete on restart. A failed verification can be retried on the call without repeating the fix.
 - If the service or Twilio is unavailable, escalation can fail. Keep another route for critical alerts.

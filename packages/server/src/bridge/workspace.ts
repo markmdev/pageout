@@ -36,14 +36,14 @@ export class Workspace {
         return ok();
       }
       const raw = await readBody(req);
-      let alerts;
+      let payload;
       try {
-        alerts = parseAlert(raw).alerts;
+        payload = parseAlert(raw);
       } catch {
         throw new HttpError(400, "invalid_alert");
       }
       await db.query("UPDATE pageout.services SET received=now() WHERE id=$1", [service.id]);
-      const results = await this.receive(service, alerts);
+      const results = await this.receive(service, payload.alerts, payload.groupKey);
       return sendJson(res, results.some((i) => i.created) ? 201 : 200, { incidents: results });
     }
     const input = post ? await readJson<Record<string, unknown>>(req) : {};
@@ -183,7 +183,7 @@ export class Workspace {
     throw new HttpError(404, "not_found");
   }
 
-  private async receive(service: Service, alerts: AlertmanagerPayload["alerts"]) {
+  private async receive(service: Service, alerts: AlertmanagerPayload["alerts"], groupKey?: string) {
     const { db, ledger } = this.services;
     const firing = new Map<string, { title: string; severity: string; description: string; started: string | null }>();
     for (const alert of alerts) {
@@ -207,16 +207,17 @@ export class Workspace {
         });
     }
     if (!firing.size) return [];
+    const pagingGroup = typeof groupKey === "string" && groupKey ? this.services.vault.digest(service.id + ":" + groupKey) : randomUUID();
     const release = service.releases[0];
     const batch = Array.from(firing, ([fingerprint, details]) => ({ fingerprint, ...details }));
     const created = await db.query<{ id: string; fingerprint: string }>(
       `
-      INSERT INTO pageout.incidents(id,service_id,service,title,severity,stage,fingerprint,suspect_release,alert_started)
-      SELECT 'INC-' || nextval('pageout.incident_seq'),$1,$2,title,severity,'ingested',fingerprint,$3,started
+      INSERT INTO pageout.incidents(id,service_id,service,title,severity,stage,fingerprint,suspect_release,alert_started,paging_group)
+      SELECT 'INC-' || nextval('pageout.incident_seq'),$1,$2,title,severity,'ingested',fingerprint,$3,started,$5
       FROM jsonb_to_recordset($4::jsonb) AS a(title text,severity text,fingerprint text,started timestamptz)
       ORDER BY fingerprint
       ON CONFLICT(fingerprint) WHERE stage NOT IN ('resolved','handed_off') DO NOTHING RETURNING id,fingerprint`,
-      [service.id, service.name, release?.version ?? null, JSON.stringify(batch)],
+      [service.id, service.name, release?.version ?? null, JSON.stringify(batch), pagingGroup],
     );
     const fresh = new Map(created.rows.map((row) => [row.fingerprint, row.id]));
     const all = await db.query<{ id: string; fingerprint: string }>(
