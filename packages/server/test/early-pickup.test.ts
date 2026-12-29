@@ -58,10 +58,13 @@ test("a pending count leaves the model free to run a second tool and answer the 
       : { tool: ["get_incident_status", "inspect_locks"] };
   await stack.injectFault();
   const { body } = await stack.fireAlert();
-  const call = await placeCall(stack, "primary-oncall", /checking how many/);
-  const other = await placeCall(stack, "primary-oncall", /checking how many/);
-  call.line.send({ type: "prompt", voicePrompt: "can", lang: "en-US", last: false });
-  other.line.send({ type: "prompt", voicePrompt: "can", lang: "en-US", last: false });
+  await stack.bridge.admissions.configurePools([{ pool: "reserved", capMicros: 10_000_000, maxConcurrent: 3 }]);
+  const pickUp = () => placeCall(stack, "primary-oncall", /checking how many/);
+  const [call, other, speaking] = await Promise.all([pickUp(), pickUp(), pickUp()]);
+  for (const caller of [call, other, speaking]) {
+    caller.line.send({ type: "prompt", voicePrompt: "can", lang: "en-US", last: false });
+  }
+  speaking.line.info("agentSpeaking", "on");
   await stack.bridge.settle();
   const receipt = (await stack.bridge.ledger.probeReceipts(body.incidentId))[0]!.receipt as RunReceipt;
   const { errors, requests } = receipt.windows[0]!;
@@ -79,6 +82,21 @@ test("a pending count leaves the model free to run a second tool and answer the 
   stub.reply = () => ({ text: ["I can hear you."] });
   const unrelated = await other.ask("Can you hear me?", /I can hear you/);
   assert.equal(unrelated.match(count)?.length, 1, unrelated);
+  stub.reply = (body) => {
+    const [result] = toolResults(body);
+    if (!result) return { tool: "get_incident_status" };
+    const baseline = JSON.parse(result).noActionBaseline;
+    const measured = !baseline.countAlreadySpoken && baseline.failed !== undefined;
+    return { text: [measured ? `${baseline.failed} of ${baseline.requests} orders failed. ` : "", "Rollback is available."] };
+  };
+  const mark = speaking.line.received.length;
+  await speaking.ask("How many orders failed and can you fix it?", /available/);
+  speaking.line.info("agentSpeaking", "off");
+  await speaking.ask("What changed?", /rollback target/);
+  assert.equal(speaking.line.texts(mark).match(count)?.length, 1);
+  const deferred = JSON.parse(toolResults(stub.requests.at(-1)!.body)[0]!);
+  assert.equal(deferred.noActionBaseline.countPending, true);
+  await speaking.hangUp();
   await other.hangUp();
   await call.hangUp();
 });

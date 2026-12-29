@@ -906,8 +906,10 @@ export class RelaySession {
       checkoutReportsRelease: liveRelease,
       noActionBaseline: w
         ? {
-            index: w.index, failed: w.errors, requests: w.requests, p99Ms: w.p99Ms, passed: w.passed,
-            countAlreadySpoken: Boolean(countDue && !this.pendingImpact),
+            index: w.index, p99Ms: w.p99Ms, passed: w.passed,
+            ...(this.pendingImpact
+              ? { countPending: true }
+              : { failed: w.errors, requests: w.requests, countAlreadySpoken: Boolean(countDue) }),
           }
         : "not measured",
       rollbackCanBeProposed: this.rollbackOffer(standing).open,
