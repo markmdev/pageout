@@ -40,8 +40,11 @@ export function verifyAlertSignature(secret: string, body: string, header: strin
 export function parseAlert(body: string): AlertmanagerPayload {
   const payload = JSON.parse(body) as AlertmanagerPayload;
   if (!Array.isArray(payload.alerts) || payload.alerts.length === 0) throw new Error("alert payload has no alerts");
+  if (payload.status === "resolved") return { ...payload, alerts: [] };
+  payload.alerts = payload.alerts.filter(alert => alert.status === "firing");
   for (const alert of payload.alerts) {
-    if (!alert.fingerprint || !alert.labels?.service || !alert.labels?.alertname) throw new Error("alert is missing fingerprint, service or alertname");
+    alert.annotations ??= {};
+    if (typeof alert.fingerprint !== "string" || !alert.fingerprint || !alert.labels?.alertname || [alert.labels,alert.annotations].some(fields => Object.values(fields).some(v => typeof v !== "string" || v.includes("\0")))) throw new Error("alert is missing fingerprint, service or alertname");
   }
   return payload;
 }

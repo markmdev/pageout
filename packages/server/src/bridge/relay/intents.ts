@@ -59,7 +59,7 @@ function request(text: string): Request | Question {
   if (has(text, CODE_REQUEST)) return { kind: "rollback" };
   if (has(text, ROLLBACK) && !has(text, HOLD)) return { kind: "rollback" };
   if (/\b(secondary|on[ -]?call|next responder)\b/.test(text)) return { kind: "on_call" };
-  if (/\b(releases?|deploy(?:ed|ments?|s)?|version \d+|(?:what|which|current|bad|good|previous|failing) version)\b/.test(text)) return { kind: "release" };
+  if (/\b(what changed|ship(ped)?|releases?|deploy(?:ed|ments?|s)?|version \d+|(?:what|which|current|bad|good|previous|failing) version)\b/.test(text)) return { kind: "release" };
   if (has(text, /\b(brief|briefing|catch me up|what happened|what did you do|fill me in)\b/)) return { kind: "brief" };
   if (has(text, /\b(verify|verified|healthy|health|recovered|probe|windows?)\b/)) return { kind: "verify" };
   if (/\bv?\d+\.\d+\.\d+\b/.test(text)) return { kind: "release" };

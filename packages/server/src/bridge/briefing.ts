@@ -81,9 +81,6 @@ function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
-function ms(n: number): string {
-  return `${Math.round(n)} milliseconds`;
-}
 
 export const SPOKEN_STAGE: Record<Stage, string> = {
   ingested: "open and waiting for action",
@@ -108,7 +105,7 @@ const STATUS: Record<StandingState, string> = {
   open: "checkout is still failing, and nothing has been changed",
   applying: "the keypad-confirmed rollback is being applied",
   apply_failed: "the keypad-confirmed rollback did not complete",
-  verifying: "rolled back, and the independent probe is still measuring",
+  verifying: "rolled back, and PageOut is still checking",
   not_verified: "rolled back, but recovery is not verified",
   recovered: "resolved, and verified from outside",
 };
@@ -122,22 +119,22 @@ function spokenMiss(miss: Miss): string {
     case "errors":
       return `the bar is under ${Number((miss.maxErrorRate * 100).toFixed(1))} percent`;
     case "latency":
-      return `p99 was ${ms(miss.p99Ms)}, and the bar is under ${ms(miss.maxP99Ms)}`;
+      return `checkout was too slow`;
   }
 }
 
 function spokenWindow(w: MissedWindow): string {
   const counted = `${w.errors} of ${w.requests} checkouts failed`;
   const reasons = w.misses.map(spokenMiss);
-  return `Window ${w.window}: ${counted}, ${w.misses.some((m) => m.kind === "errors") ? "and" : "but"} ${reasons.join(", and ")}.`;
+  return `Check ${w.window}: ${counted}, ${w.misses.some((m) => m.kind === "errors") ? "and" : "but"} ${reasons.join(", and ")}.`;
 }
 
 export function spokenVerification(standing: Standing): string | null {
   const v = standing.verification;
   if (!v) return null;
-  if (v.outcome === "passed") return `All ${v.windows} probe windows were clean, ${v.errors} failures in ${v.requests} checkouts, worst p99 ${ms(v.worstP99Ms)}.`;
-  if (v.outcome === "interrupted") return "The independent probe did not finish, so recovery is unknown.";
-  return `${v.missed.length} of ${v.windows} probe windows missed the bar. ${v.missed.map(spokenWindow).join(" ")}`;
+  if (v.outcome === "passed") return `All ${v.windows} checks passed, ${v.errors} failures in ${v.requests} checkouts.`;
+  if (v.outcome === "interrupted") return "The check did not finish, so recovery is unknown.";
+  return `${v.missed.length} of ${v.windows} checks failed. ${v.missed.map(spokenWindow).join(" ")}`;
 }
 
 export function spokenStanding(standing: Standing, targetRelease: string): string {
@@ -151,9 +148,9 @@ export function spokenStanding(standing: Standing, targetRelease: string): strin
     case "apply_failed":
       return "The keypad-confirmed rollback did not complete, so nothing is verified, and I can't open another rollback on this incident.";
     case "verifying":
-      return `Checkout was rolled back to ${target}, and the independent probe is measuring recovery now.`;
+      return `Checkout was rolled back to ${target}, and PageOut is checking recovery now.`;
     case "not_verified":
-      return `Checkout was rolled back to ${target}, but recovery is not verified.${verification ? ` ${verification}` : ""} Say verify and I'll probe again.`;
+      return `Checkout was rolled back to ${target}, but recovery is not verified.${verification ? ` ${verification}` : ""} Say verify and I'll check again.`;
     case "recovered":
       return `Checkout was rolled back to ${target} and verified from outside.${verification ? ` ${verification}` : ""}`;
   }
@@ -172,9 +169,9 @@ export function rollbackRefusal(standing: Standing): string {
     case "apply_failed":
       return "The rollback did not complete on this incident, and I can't open another one for it. Nothing else changed.";
     case "verifying":
-      return "Checkout is already rolled back and the probe is measuring, so there's nothing to roll back.";
+      return "Checkout is already rolled back and PageOut is checking, so there's nothing to roll back.";
     case "not_verified":
-      return "Checkout is already rolled back, so there's nothing to roll back. Say verify and I'll probe again.";
+      return "Checkout is already rolled back, so there's nothing to roll back. Say verify and I'll check again.";
     case "recovered":
       return "Checkout is already rolled back and verified, so there's nothing to roll back.";
   }

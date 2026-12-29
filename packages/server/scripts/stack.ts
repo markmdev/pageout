@@ -72,7 +72,7 @@ await Promise.all([
 ]);
 
 if (process.argv.includes("--stage-incident")) {
-  const staged = await fetch(`${BRIDGE_URL}/api/sandbox/restage`, { method: "POST" });
+  const staged = await fetch(`${BRIDGE_URL}/api/sandbox/restage`, { method: "POST",headers:{"x-stage-secret":requireEnv("ALERT_HMAC_SECRET")} });
   if (staged.status === 409) console.log("restage skipped: incident or call in progress");
   else if (!staged.ok) throw new Error(`restage failed: ${staged.status}`);
   else console.log(`fault staged: ${staged.status} ${await staged.text()}`);

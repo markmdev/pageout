@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { startStack, codeFrom, freshDatabase, incidentState, viewerEvents, waitForReconcilerLock, type Stack } from "./harness.ts";
+import { sdkDial, startStack, codeFrom, freshDatabase, incidentState, viewerEvents, waitForReconcilerLock, type Stack } from "./harness.ts";
 import { lastUserText, startAnthropicStub, toolResults } from "./anthropic-stub.ts";
 import { GOOD_RELEASE } from "../src/checkout/releases.ts";
 import { DEFAULT_LLM_MODEL, llmFromEnv } from "../src/bridge/config.ts";
@@ -21,7 +21,7 @@ await stack.fireAlert();
 await stack.bridge.settle();
 await waitForReconcilerLock(stack);
 
-const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+const dial = await sdkDial(stack);
 const primary = await stack.sim.openRelay(dial);
 await primary.waitForText("tell me what to check first.");
 await primary.waitForReplyEnd(0);
@@ -33,8 +33,8 @@ const session = () => stack.bridge.relay.bySid(dial.callSid)!;
 await test("the planner is off without ANTHROPIC_API_KEY and defaults to Haiku 4.5 under a $10 cap with one", () => {
   assert.equal(llmFromEnv({}), null);
   assert.equal(llmFromEnv({ ANTHROPIC_API_KEY: "" }), null);
-  assert.deepEqual(llmFromEnv({ ANTHROPIC_API_KEY: "k" }), { apiKey: "k", model: "claude-haiku-4-5-20251001", baseUrl: "https://api.anthropic.com", capMicros: 10_000_000, inputMicrosPerToken: 1.0, outputMicrosPerToken: 5.0 });
-  assert.deepEqual(llmFromEnv({ ANTHROPIC_API_KEY: "k", PAGEOUT_LLM_MODEL: "m", PAGEOUT_ANTHROPIC_BASE_URL: "http://127.0.0.1:9/", PAGEOUT_LLM_CAP_USD: "2.5" }), { apiKey: "k", model: "m", baseUrl: "http://127.0.0.1:9", capMicros: 2_500_000, inputMicrosPerToken: 1.0, outputMicrosPerToken: 5.0 });
+  assert.deepEqual(llmFromEnv({ ANTHROPIC_API_KEY: "k" }), { apiKey: "k", model: "claude-haiku-5-5", baseUrl: "https://api.anthropic.com", capMicros: 10_000_000, inputMicrosPerToken: 0.1, outputMicrosPerToken: 0.5 });
+  assert.deepEqual(llmFromEnv({ ANTHROPIC_API_KEY: "k", PAGEOUT_LLM_MODEL: "m", PAGEOUT_ANTHROPIC_BASE_URL: "http://127.0.0.1:9/", PAGEOUT_LLM_CAP_USD: "2.5" }), { apiKey: "k", model: "m", baseUrl: "http://127.0.0.1:9", capMicros: 2_500_000, inputMicrosPerToken: 0.1, outputMicrosPerToken: 0.5 });
 });
 
 await test("the model is offered five tools and none of them can execute or confirm a rollback", () => {
@@ -179,7 +179,8 @@ await test("a rollback proposed by the model: the server alone speaks the code, 
   await session().idle();
   const followUp = stub.requests.at(-1)!;
   const proposal = (await stack.bridge.keypad.proposals("INC-409"))[0]!;
-  assert.deepEqual(JSON.parse(toolResults(followUp.body).at(-1)!), { proposed: true, proposalId: proposal.id, targetRelease: GOOD_RELEASE, expiresInSeconds: 60 });
+  assert.ok(!followUp.raw.includes(proposal.id));
+  assert.deepEqual(JSON.parse(toolResults(followUp.body).at(-1)!), { proposed: true, targetRelease: GOOD_RELEASE, expiresInSeconds: 60 });
   const spokenCode = code.split("").join(", ");
   for (const request of stub.requests) {
     assert.ok(!request.raw.includes(spokenCode), "the spoken code is never sent to the model");
@@ -202,7 +203,7 @@ await test("a rollback proposed by the model: the server alone speaks the code, 
 });
 
 await test("the receipt names the planner, the model, measured time to first token, tokens and spend against the cap", async () => {
-  const body = (await (await fetch(`${stack.bridgeUrl}/api/receipts`)).json()) as { live: Receipt };
+  const body = (await stack.bridge.receipts()) as { live: Receipt };
   const planner = body.live.planner;
   assert.equal(planner.mode, "llm");
   if (planner.mode !== "llm") return;

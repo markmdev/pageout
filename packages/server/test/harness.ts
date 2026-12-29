@@ -1,7 +1,4 @@
-import { mkdtempSync } from "node:fs";
 import type { Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { close, listen } from "../src/shared/http.ts";
 import { resetDatabase } from "../src/db/reset.ts";
 import { createCheckoutService, type CheckoutService } from "../src/checkout/service.ts";
@@ -32,14 +29,18 @@ export type Stack = {
   stop(): Promise<void>;
 };
 
-export type StackOptions = Partial<Pick<BridgeConfig, "maxCallSeconds" | "softCutoffMs" | "proposalTtlMs" | "tokenDelayMs" | "watchdogGraceSeconds" | "pools" | "tokenTtlSeconds" | "llm">> & {
+export type StackOptions = Partial<
+  Pick<
+    BridgeConfig,
+    "maxCallSeconds" | "softCutoffMs" | "proposalTtlMs" | "tokenDelayMs" | "watchdogGraceSeconds" | "pools" | "tokenTtlSeconds" | "llm"
+  >
+> & {
   transport?: BridgeConfig["transport"];
   twilioApiBase?: string;
   probeWindowMs?: number;
   probeRps?: number;
   trafficRps?: number;
   checkoutIdleTimeoutMs?: number;
-  receiptsDir?: string;
 };
 
 export const PUBLIC_BASE_URL = "https://pageout.example";
@@ -79,7 +80,13 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
   servers.push(checkout.server);
   // WHY: these tests prove the incident logic, not host speed. The p99 bar is unit-tested on its own; here it is set where a loaded host cannot fail a healthy window.
   const probeThresholds: Thresholds = { maxErrorRate: 0.01, maxP99Ms: 5000, minRequestsPerWindow: 100 };
-  const probe = createProbeService({ checkoutUrl, windowMs: options.probeWindowMs ?? 2000, rps: options.probeRps ?? 60, thresholds: probeThresholds, log });
+  const probe = createProbeService({
+    checkoutUrl,
+    windowMs: options.probeWindowMs ?? 2000,
+    rps: options.probeRps ?? 60,
+    thresholds: probeThresholds,
+    log,
+  });
   const probeUrl = `http://127.0.0.1:${await listen(probe.server, 0)}`;
   servers.push(probe.server);
   const traffic = new StorefrontTraffic(checkoutUrl, options.trafficRps ?? 5);
@@ -100,7 +107,6 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     watchdogGraceSeconds: options.watchdogGraceSeconds ?? 5,
     tokenTtlSeconds: options.tokenTtlSeconds ?? 120,
     pools: options.pools ?? base.pools,
-    receiptsDir: options.receiptsDir ?? mkdtempSync(join(tmpdir(), "pageout-receipts-")),
     log,
   };
   const bridge = await createBridge(config);
@@ -115,7 +121,14 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     bridgeUrl,
     sim:
       bridge.local?.sim ??
-      new TwilioSim({ bridgeLocalUrl: bridgeUrl, publicBaseUrl: PUBLIC_BASE_URL, authToken: config.twilio.authToken, accountSid: config.twilio.accountSid, apiKeySid: config.twilio.apiKeySid, apiKeySecret: config.twilio.apiKeySecret }),
+      new TwilioSim({
+        bridgeLocalUrl: bridgeUrl,
+        publicBaseUrl: PUBLIC_BASE_URL,
+        authToken: config.twilio.authToken,
+        accountSid: config.twilio.accountSid,
+        apiKeySid: config.twilio.apiKeySid,
+        apiKeySecret: config.twilio.apiKeySecret,
+      }),
     config,
     probeThresholds,
     logs,
@@ -135,7 +148,10 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
       const body = JSON.stringify(checkoutAlert(BAD_RELEASE));
       const res = await fetch(`${bridgeUrl}/api/alerts/ingest`, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-pageout-signature": signAlert(config.alertSecret, body, Math.floor(Date.now() / 1000)) },
+        headers: {
+          "content-type": "application/json",
+          "x-pageout-signature": signAlert(config.alertSecret, body, Math.floor(Date.now() / 1000)),
+        },
         body,
       });
       return { status: res.status, body: (await res.json()) as { incidentId: string; created: boolean } };
@@ -147,6 +163,12 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
       for (const s of servers.reverse()) await close(s);
     },
   };
+}
+
+export async function sdkDial(stack: Stack, role: Role = "primary-oncall", id = "INC-409") {
+  const token = await stack.bridge.issueToken(id, role, null);
+  if (!("identity" in token)) throw new Error("SDK admission refused");
+  return stack.sim.dialSdk(token.identity);
 }
 
 export function codeFrom(text: string): string {
@@ -176,14 +198,18 @@ export async function waitUntil(stack: Stack, deadline: Date): Promise<void> {
 export type Call = Awaited<ReturnType<typeof placeCall>>;
 
 export async function placeCall(stack: Stack, role: Role, greeted: string | RegExp) {
-  const dial = await stack.sim.dialPstn(stack.config.roster[role], stack.config.judgeNumbers[0]!);
+  const dial = await stack.sim.dialPstn(stack.config.roster[role], stack.config.reservedNumbers[0]!);
   const line = await stack.sim.openRelay(dial);
   await line.waitForText(greeted, 15_000);
   await line.waitForReplyEnd(0);
   const settled = async () => {
     const session = stack.bridge.relay.bySid(dial.callSid)!;
     await session.idle();
-    await line.waitFor(() => line.received.filter((r) => r.frame.type === "text").length >= session.metrics.tokensSent, 5_000, "every spoken token to arrive");
+    await line.waitFor(
+      () => line.received.filter((r) => r.frame.type === "text").length >= session.metrics.tokensSent,
+      5_000,
+      "every spoken token to arrive",
+    );
   };
   const hangUp = async () => {
     await line.close();
@@ -208,7 +234,8 @@ export async function placeCall(stack: Stack, role: Role, greeted: string | RegE
 }
 
 export async function freshIncident(stack: Stack): Promise<string> {
-  for (const session of [...stack.bridge.relay.sessions.values()]) await stack.sim.connectAction(session.callSid, session.sessionId, "completed");
+  for (const session of [...stack.bridge.relay.sessions.values()])
+    await stack.sim.connectAction(session.callSid, session.sessionId, "completed");
   const current = await stack.bridge.ledger.latestIncident();
   if (current) await stack.bridge.ledger.pool.query("UPDATE pageout.incidents SET stage = 'handed_off' WHERE id = $1", [current.id]);
   const staged = await fetch(`${stack.bridgeUrl}/api/sandbox/restage`, { method: "POST" });
@@ -281,7 +308,10 @@ export type ViewerEvents = {
 
 export async function viewerEvents(stack: Stack, incidentId?: string, cookie = ""): Promise<ViewerEvents> {
   const abort = new AbortController();
-  const res = await fetch(stack.bridgeUrl + "/api/events" + (incidentId ? "?incidentId=" + incidentId : ""), { headers: { cookie }, signal: abort.signal });
+  const res = await fetch(stack.bridgeUrl + "/api/events" + (incidentId ? "?incidentId=" + incidentId : ""), {
+    headers: { cookie },
+    signal: abort.signal,
+  });
   const events: Record<string, unknown>[] = [];
   const listeners = new Set<(event: Record<string, unknown>) => void>();
   let raw = "";

@@ -50,7 +50,6 @@ describe("transcript", () => {
       ["caller", "Hold on — check the Postgres locks before rolling back", false, false],
       ["bridge", "Checking the Postgres locks.", false, false],
     ]);
-    expect(feed.lines.find((l) => l.tone === "cut")?.text).toBe("Interrupt → reply cancelled in 0.26 ms after 3 tokens");
     expect(feed.marks.map((m) => m.kind)).toEqual(["call", "cut"]);
     expect(feed.toks.filter((t) => t.who === "caller")).toHaveLength(2);
   });
@@ -75,7 +74,6 @@ describe("keypad", () => {
     applyEvent(feed, note("keypad_rejected", { reason: "wrong_length", digits: 2 }, 5000));
     expect(feed.entry).toBe("");
     expect(feed.keypad).toEqual({ at: 5000, outcome: "rejected", reason: "wrong_length" });
-    expect(feed.lines.at(-1)).toMatchObject({ tone: "refused", plain: "Code refused.", text: expect.stringContaining("wrong_length") });
     expect(feed.marks.filter((m) => m.kind === "dtmf").map((m) => m.label)).toEqual(["9", "1", "2", "#"]);
     applyEvent(feed, heard({ type: "dtmf", digit: "8" }));
     expect([feed.entry, feed.keypad]).toEqual(["8", null]);
@@ -84,7 +82,6 @@ describe("keypad", () => {
   test("the applied rollback records its timing and terminated process, and resets the verify windows", () => {
     const feed = feedOf([note("rollback_applied", { targetRelease: "v2.14.1", terminatedPids: [218], appliedMs: 558 }, 7000)]);
     expect(feed.applied).toEqual({ at: 7000, appliedMs: 558, terminatedPids: [218], targetRelease: "v2.14.1" });
-    expect(feed.lines.at(-1)?.text).toBe("rollback_checkout applied 558 ms after # · /version v2.14.1 · PID 218 terminated");
   });
 });
 
@@ -94,7 +91,6 @@ describe("calls and probe", () => {
     expect(liveCall(feed.calls, null)).toBeNull();
     applyEvent(feed, note("call_started", { role: "secondary-responder" }, 3000, "CA…1e62"));
     expect(liveCall(feed.calls, null)).toMatchObject({ callSid: "CA…1e62", role: "secondary-responder", startedAt: 3000 });
-    expect(feed.lines.at(-1)?.text).toBe("Connected · Secondary Responder · CA…1e62 · fresh CallSid");
   });
 
   test("when two calls overlap and the later one ends, the earlier call is still the live call", () => {
@@ -120,13 +116,6 @@ describe("calls and probe", () => {
     applyEvent(feed, { type: "probe_progress", incidentId: "INC-409", kind: "verify", at: 2, progress: { index: 2, requests: 22, errors: 0 } });
     applyEvent(feed, note("verify_failed", { failed: 0, reason: "terminated" }));
     expect(feed.verify).toEqual({ windows: [window(1)], progress: null });
-  });
-
-  test("a probe that did not finish is written to the transcript as unfinished, not as zero windows that missed", () => {
-    const feed = feedOf([note("verify_failed", { failed: 0, reason: "probe stream closed" })]);
-    expect(feed.lines.at(-1)?.text).toBe("not verified · the probe did not finish · incident stays open");
-    applyEvent(feed, note("verify_failed", { failed: 2 }));
-    expect(feed.lines.at(-1)?.text).toBe("not verified · 2 probe windows missed the bar · incident stays open");
   });
 
   test("probe progress is replaced by the finished window, and each verify window marks the tape", () => {

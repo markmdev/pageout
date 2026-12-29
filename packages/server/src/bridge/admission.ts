@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import type { Transport } from "./config.ts";
 
-export type Pool = "judge" | "public";
+export type Pool = "reserved" | "public";
 export type Route = "pstn" | "voice_sdk";
 export type Role = "primary-oncall" | "secondary-responder";
 
@@ -131,7 +131,7 @@ export class Admissions {
         let spend = 0;
         if (this.transport === "twilio") {
           const model = await client.query("SELECT coalesce(sum(cost_micros), 0) AS cost FROM pageout.llm_calls WHERE call_sid = $1", [callSid]);
-          spend = publishedRateMicrosFor(row.route, row.ended_at.getTime() - row.admitted_at.getTime()) + Number(model.rows[0].cost);
+          spend = publishedRateMicrosFor(row.route, row.ended_at.getTime() - row.admitted_at.getTime()) + Math.ceil(Number(model.rows[0].cost));
         }
         await client.query(
           "UPDATE pageout.budget_pools SET active = active - 1, reserved_micros = LEAST(cap_micros, reserved_micros - $2 + $3) WHERE pool = $1",

@@ -5,7 +5,7 @@ import { parseInbound } from "../src/bridge/relay/protocol.ts";
 import { asksAboutNotes, classify, classifyAlert, spokenDigits } from "../src/bridge/relay/intents.ts";
 import { admissionIdFromClient, clientIdentity, relaySignatureUrl, relayTwiml, rejectTwiml, RELAY_ATTRIBUTES, signTwilioRequest, validateTwilioSignature } from "../src/bridge/twilio.ts";
 import { testAlert, verifyAlertSignature, signAlert } from "../src/bridge/alerts.ts";
-import { judgeWindow } from "../src/probe/runs.ts";
+import { assessWindow } from "../src/probe/runs.ts";
 import { percentile } from "../src/probe/load.ts";
 
 await test("typed Relay frames parse, torn and malformed frames are refused with a reason", () => {
@@ -164,14 +164,14 @@ await test("a probe window passes only with the expected release, enough request
   const t = thresholdsFromEnv({});
   assert.equal(t.maxP99Ms, 150);
   const base = { index: 1, startedAt: "", endedAt: "", durationMs: 10000, targetRps: 15, requests: 150, ok: 150, errors: 0, errorRate: 0, statusCounts: {}, p50Ms: 10, p95Ms: 20, p99Ms: 30, maxMs: 40, releaseBefore: "v2.14.1", releaseAfter: "v2.14.1", sequence: "0".repeat(150) };
-  assert.equal(judgeWindow(base, t, "v2.14.1").passed, true);
-  assert.equal(judgeWindow({ ...base, releaseAfter: "v2.14.2" }, t, "v2.14.1").passed, false);
-  assert.equal(judgeWindow({ ...base, errors: 2, ok: 148, errorRate: 2 / 150 }, t, "v2.14.1").passed, false);
+  assert.equal(assessWindow(base, t, "v2.14.1").passed, true);
+  assert.equal(assessWindow({ ...base, releaseAfter: "v2.14.2" }, t, "v2.14.1").passed, false);
+  assert.equal(assessWindow({ ...base, errors: 2, ok: 148, errorRate: 2 / 150 }, t, "v2.14.1").passed, false);
   for (const p99Ms of [149.9, 150, 204, 208, 300, 500, 597, 1487, 3129]) {
     const latency = percentile([...Array(148).fill(10), p99Ms, 4000], 99);
-    assert.equal(judgeWindow({ ...base, p99Ms: latency }, t, "v2.14.1").passed, p99Ms < 150);
+    assert.equal(assessWindow({ ...base, p99Ms: latency }, t, "v2.14.1").passed, p99Ms < 150);
   }
-  assert.equal(judgeWindow({ ...base, requests: 99 }, t, "v2.14.1").passed, false);
+  assert.equal(assessWindow({ ...base, requests: 99 }, t, "v2.14.1").passed, false);
   assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 99), 10);
   assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 50), 5);
 });

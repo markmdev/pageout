@@ -1,21 +1,9 @@
-import "@fontsource/barlow/latin-400.css";
-import "@fontsource/barlow/latin-500.css";
-import "@fontsource/barlow/latin-600.css";
-import "@fontsource/barlow-condensed/latin-500.css";
-import "@fontsource/barlow-condensed/latin-600.css";
-import "@fontsource/barlow-condensed/latin-700.css";
-import "@fontsource-variable/martian-mono/wdth.css";
+import "@fontsource-variable/inter/index.css";
+import "@fontsource-variable/manrope/index.css";
 import "./styles.css";
-import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
-
-const mount = document.createElement("div");
-mount.id = "root";
-document.body.append(mount);
-
-createRoot(mount).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+const root=document.createElement("div");
+root.id="root";
+document.body.append(root);
+createRoot(root).render(<App />);

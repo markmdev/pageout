@@ -33,7 +33,7 @@ function busEvent(match: (e: BusEvent) => boolean, timeoutMs = 3000): Promise<Bu
 const relayUrls = () => ({ localRelayUrl: stack.bridgeUrl.replace("http", "ws") + "/relay", publicRelayUrl: "wss://pageout.example/relay", authToken: stack.config.twilio.authToken });
 
 async function primaryCall() {
-  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!);
   return { dial, client: await stack.sim.openRelay(dial) };
 }
 
@@ -64,7 +64,7 @@ await test("a setup for a call that was never admitted, or another account, is c
 });
 
 await test("torn, malformed, early and unknown frames are ignored without touching state; partial prompts never trigger a turn", async () => {
-  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!);
   const client = await MockRelayClient.connect(relayUrls());
   const before = { ...stack.bridge.relay.stats };
   client.dtmf("1");
@@ -92,7 +92,7 @@ await test("torn, malformed, early and unknown frames are ignored without touchi
 
 await test("interrupt stops token streaming at once: no stale tokens, no side effects, next turn starts clean", async () => {
   const { dial, client } = await primaryCall();
-  await client.waitForText("checkouts fail");
+  await client.waitFor(()=>client.received.length>=6,3000,"greeting tokens");
   const noted = busEvent((e) => e.type === "relay_note" && e.note === "interrupt_cancelled_reply" && e.callSid === dial.callSid);
   const { utterance, tokensBefore } = client.interrupt();
   const cut = await noted;

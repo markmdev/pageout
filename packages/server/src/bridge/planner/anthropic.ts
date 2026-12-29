@@ -71,7 +71,7 @@ export async function streamMessage(config: LlmConfig, request: MessageRequest, 
     const res = await fetch(`${config.baseUrl}/v1/messages`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": config.apiKey, "anthropic-version": "2023-06-01" },
-      body: JSON.stringify({ ...request, stream: true }),
+      body: JSON.stringify({ ...request, thinking: { type: "disabled" }, stream: true }),
       signal,
     });
     if (!res.ok || !res.body) {

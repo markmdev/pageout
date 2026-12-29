@@ -24,12 +24,12 @@ await test("full incident: signed alert -> interrupt -> real pg_locks -> keypad 
   assert.ok(baseline.windows[0]!.requests >= 100);
   assert.ok(baseline.windows[0]!.errorRate > 0.2, `baseline error rate ${baseline.windows[0]!.errorRate}`);
 
-  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!);
   assert.equal(dial.rejected, false);
   const primary = await stack.sim.openRelay(dial);
-  await primary.waitForText("I propose rolling checkout back");
+  await primary.waitForText("Say roll back,");
   const { utterance } = primary.interrupt();
-  assert.match(utterance, /I propose rolling checkout back/);
+  assert.match(utterance, /Say roll back,/);
   const interruptedAt = primary.received.length;
   primary.prompt("Hold on, check the Postgres locks before rolling back");
   await primary.waitForText("Say roll back for a keypad code.", 10_000, interruptedAt);
@@ -84,7 +84,7 @@ await test("full incident: signed alert -> interrupt -> real pg_locks -> keypad 
   assert.equal(action.body, '<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>');
   await primary.close();
 
-  const dial2 = await stack.sim.dialPstn(stack.config.roster["secondary-responder"], stack.config.judgeNumbers[0]!);
+  const dial2 = await stack.sim.dialPstn(stack.config.roster["secondary-responder"], stack.config.reservedNumbers[0]!);
   assert.notEqual(dial2.callSid, dial.callSid);
   const secondary = await stack.sim.openRelay(dial2);
   await secondary.waitForText("or hand off when you have it.");
@@ -95,7 +95,7 @@ await test("full incident: signed alert -> interrupt -> real pg_locks -> keypad 
   assert.match(briefing, new RegExp(`Cause: Postgres process ${blockerPid}, the version 2 point 14 point 2 reconciler, held a table lock on shop\\.products`));
   assert.match(briefing, new RegExp(`terminated blocking process ${blockerPid}`));
   assert.match(briefing, new RegExp(`Before: with no action, ${baseline.windows[0]!.errors} of ${baseline.windows[0]!.requests} checkouts failed`));
-  assert.match(briefing, /all 3 probe windows were clean/);
+  assert.match(briefing, /all 3 checks passed/);
   assert.match(briefing, /Still open: Why does the v2\.14\.2 reconciler take a table lock/);
   await stack.bridge.settle();
   const closed = (await stack.bridge.ledger.incident("INC-409"))!;
@@ -113,7 +113,7 @@ await test("full incident: signed alert -> interrupt -> real pg_locks -> keypad 
   assert.ok(snap.briefing.decision!.terminatedPids.includes(blockerPid));
   await secondary.close();
   await stack.sim.connectAction(dial2.callSid, secondary.setup.sessionId, "completed");
-  assert.equal((await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!)).rejected, true);
+  assert.equal((await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!)).rejected, true);
   const restage = await fetch(stack.bridgeUrl + "/api/sandbox/restage", { method: "POST", body: JSON.stringify({ incidentId: closed.id }) });
   assert.equal(restage.status, 201);
   assert.notEqual((await restage.json() as { incidentId: string }).incidentId, closed.id);

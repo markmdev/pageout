@@ -49,9 +49,9 @@ await test("storefront traffic is served as real per-request samples, resumable 
 });
 
 await test("the receipt for a walked incident carries real probe sequences, timings, refusals and reservations, and no CallSid or code", async () => {
-  dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!);
   primary = await stack.sim.openRelay(dial);
-  await primary.waitForText("I propose rolling checkout back");
+  await primary.waitForText("Say roll back,");
   primary.interrupt();
   let mark = primary.received.length;
   primary.prompt("Hold on, check the Postgres locks before rolling back");
@@ -70,7 +70,7 @@ await test("the receipt for a walked incident carries real probe sequences, timi
   await primary.waitForText("Say hand off and I'll brief the next responder.", 30_000, mark);
   await stack.bridge.relay.bySid(dial.callSid)!.idle();
 
-  const res = await fetch(`${stack.bridgeUrl}/api/receipts`);
+  const res = await fetch(`${stack.bridgeUrl}/api/local/measurements`);
   const body = await res.text();
   assert.equal(res.status, 200, `${body} ${stack.logs.slice(-3).join(" | ")}`);
   const receipt = (JSON.parse(body) as { live: Receipt }).live;
@@ -94,7 +94,7 @@ await test("the receipt for a walked incident carries real probe sequences, timi
   assert.ok(receipt.voice.turns.every((t) => t.firstTokenMs >= 0 && t.firstTokenMs < 2000));
   assert.deepEqual(receipt.planner, { mode: "deterministic" }, "with no model key the planner is the deterministic router");
   assert.equal(receipt.calls.length, 1);
-  assert.deepEqual([receipt.calls[0]!.route, receipt.calls[0]!.pool, receipt.calls[0]!.reservedMicros], ["pstn", "Dedicated review capacity", 542_500]);
+  assert.deepEqual([receipt.calls[0]!.route, receipt.calls[0]!.pool, receipt.calls[0]!.reservedMicros], ["pstn", "Calls", 542_500]);
   assert.ok(!body.includes(dial.callSid), "no full CallSid in the receipt");
   assert.ok(!body.includes(code.split("").join(", ")) && !body.includes(code.split("").join(" ")), "no keypad code in the receipt");
 });
@@ -127,7 +127,7 @@ await test("restaging waits for the call to end, then opens a fresh incident wit
   assert.deepEqual([previous.incident.superseded, previous.traffic, previous.liveRelease, previous.standing.canRestage], [true, null, null, false]);
   assert.deepEqual(await json(await fetch(stack.bridgeUrl + "/api/traffic?incidentId=INC-409")), { stats: null, samples: [] });
   assert.equal((await post("/api/local/calls", { incidentId: "INC-409", role: "primary-oncall" })).status, 409);
-  const old = await json<{ live: Receipt }>(await fetch(stack.bridgeUrl + "/api/receipts?incidentId=INC-409"));
+  const old = await json<{ live: Receipt }>(await fetch(stack.bridgeUrl + "/api/local/measurements?incidentId=INC-409"));
   assert.equal(old.live.liveRelease, null);
   assert.equal(old.live.verify?.windows.at(-1)?.releaseAfter, GOOD_RELEASE);
   assert.deepEqual(stack.bridge.bus.replay("INC-410")[0], { ...stack.bridge.bus.replay("INC-410")[0], type: "incident_opened", incidentId: "INC-410" });
@@ -135,7 +135,7 @@ await test("restaging waits for the call to end, then opens a fresh incident wit
   const snapshot = (await stack.bridge.snapshot()) as { incident: { id: string; stage: string }; receipts: { kind: string }[]; actuations: { attempts: number; completed: number } };
   assert.deepEqual([snapshot.incident.id, snapshot.incident.stage, snapshot.actuations], ["INC-410", "ingested", { attempts: 0, completed: 0 }]);
   assert.deepEqual(snapshot.receipts.map((r) => r.kind), ["baseline"]);
-  const fresh = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const fresh = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!);
   const next = await stack.sim.openRelay(fresh);
   await next.waitForText("tell me what to check first.");
   const mark = next.received.length;

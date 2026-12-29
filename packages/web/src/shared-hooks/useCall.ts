@@ -1,0 +1,175 @@
+import { useEffect, useRef, useState } from "react";
+import type { PageProps } from "../App.tsx";
+import { api, problem, type RecordView } from "../api.ts";
+import { applyEvent, emptyFeed, type BridgeEvent } from "../model.ts";
+import { placeBrowserCall, type VoiceCall } from "../browserCall.ts";
+import { orderedReads } from "../reads.ts";
+import { redactSid } from "../format.ts";
+export function useCall({ data, initial, auto, reload }: PageProps & { initial?: string; auto: boolean }) {
+  const [id, setId] = useState(initial),
+    [record, set] = useState<RecordView>(),
+    [error, fail] = useState(""),
+    [offline, setOffline] = useState(false);
+  const [feed, update] = useState(emptyFeed),
+    [connected, contact] = useState(false);
+  const [sid, setSid] = useState(""),
+    [busy, wait] = useState(false),
+    [pad, toggle] = useState(false),
+    [mute, muteCall] = useState(false);
+  const voice = useRef<VoiceCall | null>(null),
+    abort = useRef<AbortController | null>(null),
+    started = useRef(false);
+  const local = data.local;
+
+  const stage = async () => {
+    wait(true);
+    fail("");
+    try {
+      const r = await api<{ incidentId: string }>("workspace/sample", {});
+      setId(r.incidentId);
+      window.history.replaceState(null, "", "#incident/" + r.incidentId);
+      reload();
+    } catch (e) {
+      fail(problem(e));
+    } finally {
+      wait(false);
+    }
+  };
+  useEffect(() => {
+    if (auto) void stage();
+  }, []);
+  useEffect(() => {
+    if (!id) return;
+    let alive = true,
+      source: EventSource,
+      retry: number;
+    const reads = orderedReads(
+      () => api<RecordView>("record?incidentId=" + id),
+      (r) => {
+        if (alive) {
+          if (r.ok) set(r.value);
+          setOffline(!r.ok);
+        }
+      },
+    );
+    const open = () => {
+      source = new EventSource("/api/events?incidentId=" + id);
+      const tape = emptyFeed();
+      source.onopen = () => contact(true);
+      source.onmessage = (e) => {
+        if (!alive) return;
+        const event = JSON.parse(e.data) as BridgeEvent;
+        applyEvent(tape, event);
+        update({ ...tape });
+        if (event.type === "ledger") reads.poll();
+      };
+      source.onerror = () => {
+        source.close();
+        if (alive) {
+          contact(false);
+          retry = window.setTimeout(open, 2000);
+        }
+      };
+    };
+    open();
+    reads.poll();
+    const timer = setInterval(reads.poll, 2800);
+    return () => {
+      alive = false;
+      source.close();
+      clearTimeout(retry);
+      clearInterval(timer);
+      abort.current?.abort();
+    };
+  }, [id]);
+  const connectedId = redactSid(sid);
+  const call = feed.calls.findLast((c) => c.callSid === connectedId);
+  useEffect(() => {
+    if (call?.endedAt) {
+      setSid("");
+      toggle(false);
+      reload();
+    }
+  }, [call?.endedAt]);
+  const start = async () => {
+    if (!id || busy || sid) return;
+    wait(true);
+    fail("");
+    muteCall(false);
+    toggle(false);
+    const role = record?.handoff && !data.team ? "secondary-responder" : "primary-oncall";
+    const controller = new AbortController();
+    abort.current = controller;
+    try {
+      if (local) {
+        const result = await api<{ callSid: string }>("local/calls", { incidentId: id, role });
+        if (controller.signal.aborted) {
+          void api("local/calls/" + result.callSid + "/hangup", {});
+          return;
+        }
+        controller.signal.addEventListener("abort", () => void api("local/calls/" + result.callSid + "/hangup", {}).catch((error) => fail(problem(error))), {
+          once: true,
+        });
+        setSid(result.callSid);
+      } else {
+        const { Device } = await import("@twilio/voice-sdk");
+        const result = await api<{ token: string }>("voice-token", { incidentId: id, role });
+        const device = new Device(result.token);
+        await placeBrowserCall(
+          device,
+          {
+            live(c) {
+              voice.current = c;
+              setSid(c.parameters.CallSid ?? "live");
+            },
+            ended() {
+              setSid("");
+              toggle(false);
+              voice.current = null;
+            },
+            failed(e) {
+              fail(problem(e));
+            },
+          },
+          controller.signal,
+        );
+      }
+    } catch (e) {
+      fail(problem(e));
+    } finally {
+      wait(false);
+    }
+  };
+  useEffect(() => {
+    if (auto && id && record && connected && !started.current) {
+      started.current = true;
+      void start();
+    }
+  }, [id, record, connected]);
+  const act = async (action: string, body: Record<string, string> = {}) => {
+    fail("");
+    try {
+      if (local) await api("local/calls/" + sid + "/" + action, { ...body, incidentId: id });
+      else if (action === "dtmf") voice.current?.sendDigits(body.digits!);
+      else if (action === "hangup") abort.current?.abort();
+      if (action === "hangup") {
+        abort.current = null;
+        setSid("");
+        toggle(false);
+        reload();
+      }
+    } catch (e) {
+      fail(problem(e));
+    }
+  };
+  const remain = record?.pending ? Math.max(0, Math.ceil((Date.parse(record.pending.expires) - Date.now()) / 1000)) : 0;
+  const lines = feed.lines.filter((l) => l.kind !== "sys" && (!sid || !call || l.callSid === connectedId));
+  const log = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [feed]);
+  const speak = (text: string) => void act("say", { text });
+  const onCall = Boolean(sid);
+
+  return { id, record, error, offline, connected, feed, sid, busy, pad, toggle, mute, muteCall, voice, local, stage, start, act, remain, lines, log, speak, onCall, fail };
+}

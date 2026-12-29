@@ -144,7 +144,7 @@ await waitForBaseline();
 
 const httpApprove = await post(`/api/incidents/${incidentId}/approve`);
 const sid = (await post("/api/local/calls", { role: "primary-oncall", route: "pstn" })).json.callSid as string;
-await waitFor(() => (spoken(sid).includes("I propose rolling") ? true : undefined), 20_000, "the proposal sentence");
+await waitFor(() => (spoken(sid).includes("Say roll back,") ? true : undefined), 20_000, "the proposal sentence");
 await post(`/api/local/calls/${sid}/interrupt`);
 await say(sid, "Hold on — check the Postgres locks before rolling back", "Say roll back for a keypad code.");
 await key(sid, "1234#", "Nothing is waiting for a code");
@@ -166,7 +166,7 @@ await key(sid, `${first.code}#`, "That code expired.");
 const second = await propose(sid);
 const confirmMark = events.length;
 await keyWhileLockHeld(sid, `${second.code}#`);
-await waitFor(() => (spoken(sid, confirmMark).includes("Rolled back") ? true : undefined), 20_000, "the rollback");
+await waitFor(() => (spoken(sid, confirmMark).includes("The rollback is done") ? true : undefined), 20_000, "the rollback");
 await waitFor(() => (/brief the next responder|Not recovered/.test(spoken(sid, confirmMark)) ? true : undefined), 180_000, "verification");
 await key(sid, `${second.code}#`, "That code was already used once.");
 await say(sid, "That's all. Hand off to the secondary.", "Goodbye.");
@@ -180,7 +180,7 @@ await say(sid2, "Roll it back again", "Only the primary on-call can approve a ro
 await post(`/api/local/calls/${sid2}/hangup`);
 await waitFor(() => events.findLast((e) => e.type === "relay_note" && e.note === "call_ended" && e.callSid === redactSid(sid2)), 10_000, "the second call to end");
 
-const receipt = ((await (await fetch(`${BRIDGE}/api/receipts`)).json()) as { live: Receipt }).live;
+const receipt = ((await (await fetch(`${BRIDGE}/api/local/measurements`)).json()) as { live: Receipt }).live;
 console.log(`verify: ${receipt.verify?.summary}`);
 console.log(`stage ${receipt.incident.stage} · actuations ${receipt.rollback?.actuations} · refusals ${receipt.refusals.length}`);
 if (!receipt.verify?.passed || receipt.rollback?.actuations !== 1) {

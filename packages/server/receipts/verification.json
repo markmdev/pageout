@@ -325,7 +325,7 @@
     ],
     "pools": [
       {
-        "pool": "judge",
+        "pool": "reserved",
         "capMicros": 13020000,
         "reservedMicros": 0,
         "maxConcurrent": 3,

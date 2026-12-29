@@ -5,7 +5,7 @@ import { BAD_RELEASE, GOOD_RELEASE } from "../src/checkout/releases.ts";
 import { classify } from "../src/bridge/relay/intents.ts";
 import { close } from "../src/shared/http.ts";
 import { lastUserText, startAnthropicStub } from "./anthropic-stub.ts";
-import { codeFrom, freshDatabase, incidentState, spokenWords, startStack, viewerEvents } from "./harness.ts";
+import { codeFrom, freshDatabase, incidentState, spokenWords, sdkDial, startStack, viewerEvents } from "./harness.ts";
 
 function tape(events: readonly unknown[]) {
   const feed = emptyFeed();
@@ -43,7 +43,7 @@ await stack.injectFault();
 await stack.fireAlert();
 await stack.bridge.settle();
 const live = await viewerEvents(stack);
-const dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+const dial = await sdkDial(stack);
 const caller = await stack.sim.openRelay(dial);
 await caller.waitForReplyEnd(0);
 const session = stack.bridge.relay.bySid(dial.callSid)!;
@@ -150,7 +150,7 @@ await test("fresh responder receives a clean spoken briefing, handoff data and r
   const end = await caller.waitForEnd();
   await stack.sim.connectAction(dial.callSid, caller.setup.sessionId, "ended", end.handoffData);
   await caller.close();
-  const next = await stack.sim.dialPstn(stack.config.roster["secondary-responder"], stack.config.judgeNumbers[0]!);
+  const next = await sdkDial(stack,"secondary-responder");
   const secondary = await stack.sim.openRelay(next);
   await secondary.waitForReplyEnd(0);
   await stack.bridge.settle();
@@ -244,7 +244,7 @@ await test("previously recorded refused speech cannot reappear on reload or in a
   await db.query("UPDATE pageout.timeline SET detail = jsonb_set(detail, '{detail}', to_jsonb($1::text)) WHERE kind = 'approval_refused'", [old]);
   await sandbox.bridge.ledger.record("INC-409", "handoff_briefed", "secondary-responder", "Briefed", { briefing: { refusedApprovals: { [old]: 1 } } });
   const snap = await (await fetch(sandbox.bridgeUrl + "/api/incident")).text();
-  const receipts = await (await fetch(sandbox.bridgeUrl + "/api/receipts")).text();
+  const receipts = await (await fetch(sandbox.bridgeUrl + "/api/local/measurements")).text();
   assert.ok(snap.includes("approval_refused") && snap.includes("handoff_briefed") && receipts.includes("spoken_digits"));
   assert.ok(!leaked([snap, receipts]), "a historical refusal exposed the code");
 });

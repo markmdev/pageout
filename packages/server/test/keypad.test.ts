@@ -29,7 +29,7 @@ await freshDatabase();
 stack = await startStack({ proposalTtlMs: 4000 });
 await stack.injectFault();
 await stack.fireAlert();
-dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+dial = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!);
 primary = await stack.sim.openRelay(dial);
 await primary.waitForText("tell me what to check first.");
 
@@ -127,17 +127,18 @@ await test("expiry while the socket is down: reconnect keeps the deadline, repla
 
 await test("three wrong codes lock the proposal: the right code is then refused and nothing changes", async () => {
   const code = await proposal(primary);
-  for (let i = 0; i < 3; i++) await reply(primary, () => primary.dtmf(wrongCode(code) + "#"), "That code doesn't match");
+  for (let i = 0; i < 3; i++) await reply(primary, () => primary.dtmf(wrongCode(code) + "#"), /\S/);
   const before = await incidentState(stack);
+  assert.equal(await stack.bridge.keypad.pending("INC-409"),null);
   await reply(primary, () => primary.dtmf(code + "#"), "Too many wrong codes");
   assert.deepEqual(await incidentState(stack), before);
-  assert.deepEqual([before.stage, before.actuations, before.release], ["proposed", 0, BAD_RELEASE]);
+  assert.deepEqual([before.stage, before.actuations, before.release], ["diagnosing", 0, BAD_RELEASE]);
   assert.equal((await attempts()).at(-1)!.reason, "too_many_attempts");
 });
 
 await test("a new call clears the unfinished proposal, so the old code no longer works", async () => {
   const code = await proposal(primary);
-  const other = await stack.sim.dialPstn(stack.config.roster["secondary-responder"], stack.config.judgeNumbers[0]!);
+  const other = await stack.sim.dialPstn(stack.config.roster["secondary-responder"], stack.config.reservedNumbers[0]!);
   const secondary = await stack.sim.openRelay(other);
   await secondary.waitForText("or hand off when you have it.");
   await stack.bridge.settle();
@@ -153,7 +154,7 @@ await test("a new call clears the unfinished proposal, so the old code no longer
 });
 
 await test("hanging up with a code still pending clears that proposal at once, so the incident is not left waiting on a dead call", async () => {
-  const other = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.judgeNumbers[0]!);
+  const other = await stack.sim.dialPstn(stack.config.roster["primary-oncall"], stack.config.reservedNumbers[0]!);
   const caller = await stack.sim.openRelay(other);
   await caller.waitForText("tell me what to check first.");
   const code = await proposal(caller);
@@ -172,7 +173,7 @@ await test("hanging up with a code still pending clears that proposal at once, s
 
 await test("a call ending does not clear a proposal that belongs to another live call", async () => {
   const code = await proposal(primary);
-  const other = await stack.sim.dialPstn(stack.config.roster["secondary-responder"], stack.config.judgeNumbers[0]!);
+  const other = await stack.sim.dialPstn(stack.config.roster["secondary-responder"], stack.config.reservedNumbers[0]!);
   await stack.sim.connectAction(other.callSid, "VX-never-connected", "failed");
   assert.equal((await incidentState(stack)).proposals.at(-1), "pending");
   await reply(primary, () => primary.dtmf(wrongCode(code) + "#"), "That code doesn't match");

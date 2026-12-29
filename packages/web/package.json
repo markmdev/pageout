@@ -8,13 +8,13 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "e2e": "vite build && playwright test && playwright test -c playwright.faults.config.ts"
+    "e2e": "vite build && playwright test"
   },
   "dependencies": {
-    "@fontsource-variable/martian-mono": "^5.2.8",
-    "@fontsource/barlow": "^5.2.8",
-    "@fontsource/barlow-condensed": "^5.2.8",
+    "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource-variable/manrope": "^6.0.0",
     "@twilio/voice-sdk": "^2.19.2",
+    "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

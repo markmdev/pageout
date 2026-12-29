@@ -1,41 +1,4 @@
 export type Role = "primary-oncall" | "secondary-responder";
-export type Route = "voice_sdk" | "pstn";
-export type TransportKind = "local" | "twilio";
-
-export type Thresholds = { maxErrorRate: number; maxP99Ms: number; minRequestsPerWindow: number };
-export type ProbeSettings = { windowMs: number; rps: number; thresholds: Thresholds };
-
-export type CallSettings = {
-  now: number;
-  modelEnabled?: boolean;
-  transport: TransportKind;
-  phoneNumber: string | null;
-  rollbackTarget: string;
-  proposalTtlMs: number;
-  codeLength: number;
-  maxCallSeconds: number;
-};
-export type CheckoutConfig = CallSettings & { probe: ProbeSettings; trafficRps: number };
-export type Config = CheckoutConfig | (CallSettings & { probe: null; trafficRps: null });
-
-export type PlannerReceipt =
-  | { mode: "deterministic" }
-  | {
-      mode: "llm";
-      model: string;
-      endpoint: string;
-      capMicros: number;
-      committedMicros: number;
-      requests: number;
-      inputTokens: number;
-      outputTokens: number;
-      costMicros: number;
-      ttftMs: number[];
-      interrupted: number;
-      failed: number;
-      turnsOverCap: number;
-    };
-
 export type ProbeWindow = {
   index: number;
   startedAt: string;
@@ -53,204 +16,94 @@ export type ProbeWindow = {
   failures: string[];
 };
 
-export type RunReceipt = {
+export type Member = { id: string; name: string };
+export type Service = {
   id: string;
-  kind: "calibration" | "baseline" | "verify";
-  expectedRelease: string | null;
-  thresholds: Thresholds;
-  windows: ProbeWindow[];
-  passed: boolean;
-  summary: string;
-  startedAt: string;
-  endedAt: string;
+  name: string;
+  runbook: string;
+  health: string;
+  received?: string;
+  releases: { version: string; at: string }[];
+  requests: { name: string; description: string; id: string; url: string; kind: string; hasKey: boolean }[];
 };
-
-export type Blocker = {
-  pid: number;
-  applicationName: string;
-  release: string | null;
-  query: string;
-  heldMs: number;
-  locks: { relation: string; mode: string }[];
-  waitingPids: number[];
-};
-export type LockSnapshot = { sampledAt: string; blockers: Blocker[]; waitingTotal: number; samples: number };
-
-export type Stage = "ingested" | "diagnosing" | "proposed" | "confirmed" | "applying" | "verifying" | "resolved" | "verify_failed" | "apply_failed" | "handed_off";
-
-export type MissedWindow = { window: number; requests: number; errors: number; text: string };
-export type Verification =
-  | { outcome: "passed"; receiptId: string; windows: number; requests: number; errors: number; worstP99Ms: number }
-  | { outcome: "missed"; receiptId: string; windows: number; missed: MissedWindow[] }
-  | { outcome: "interrupted"; reason: string };
-export type Standing = {
-  state: "open" | "applying" | "apply_failed" | "verifying" | "not_verified" | "recovered";
-  canProposeRollback: boolean;
-  canReverify: boolean;
-  canRestage: boolean;
-  verification: Verification | null;
-};
-
 export type Incident = {
-  superseded?: boolean;
-  response?: "acknowledged" | "handoff_prepared";
   id: string;
-  service: string;
   title: string;
-  severity: string;
-  stage: Stage;
-  suspectRelease: string | null;
-  targetRelease: string | null;
+  stage: string;
+  serviceId?: string;
+  service: string;
   openedAt: string;
   resolvedAt: string | null;
-  openQuestions: string[];
 };
-
-export type IncidentSummary = Incident & { source: "public" | "test" | "recorded" };
-export type TestAlert = { serviceName: string; summary: string; severity: "sev1" | "sev2" | "sev3" | "sev4" | "sev5" };
-export type TestAlertResult = { incidentId: string; created: boolean };
-
-export type TimelineEntry = { id: number; at: string; kind: string; actor: string; summary: string; detail: Record<string, unknown>; callSid: string | null };
-export type ProposalView = { id: string; status: "pending" | "consumed" | "expired" | "superseded" | "cleared_new_call" | "cleared_call_ended"; action: string; targetRelease: string; authorizedRole: Role; callSid: string; expiresAt: string };
-export type TrafficStats = { windowMs: number; rps: number; requests: number; ok: number; errors: number; errorRate: number; p50Ms: number; p99Ms: number; lastRelease: string | null; transportFailures: number };
-export type TrafficSample = { seq: number; sentAt: number; ok: boolean; ms: number };
-export type Pool = { pool: string; capMicros: number; reservedMicros: number; maxConcurrent: number; active: number };
-
-export type ActuationTally = { attempts: number; completed: number };
-
-export type Snapshot = {
-  incident: Incident | null;
-  standing: Standing;
-  timeline: TimelineEntry[];
-  receipts: { kind: RunReceipt["kind"]; receipt: RunReceipt }[];
-  proposals: ProposalView[];
-  pools: Pool[];
-  actuations: ActuationTally;
-  liveRelease: { release: string; since: string };
-  traffic: TrafficStats;
-  calls: { callSid: string; role: Role; ended: boolean }[];
-  localCalls: { callSid: string; role: Role; route: Route }[];
+export type Workspace = {
+  phone: string | null;
+  local: boolean;
+  team?: { name: string; id: string; rotation: string; ring: number; cover: string; cover_until: string };
+  member?: string;
+  teams?: Member[];
+  members?: Member[];
+  order?: string[];
+  services?: Service[];
+  incidents: Incident[];
 };
-
-export type IncidentSnapshot = Omit<Snapshot, "incident" | "liveRelease" | "traffic"> & {
-  incident: IncidentSummary;
-  recorded?: RecordedRun;
-  spokenBriefing?: string;
-  briefing?: { acknowledgedBy?: Role; context?: string };
-} & (
-  | { runbook: "checkout-service"; liveRelease: Snapshot["liveRelease"] | null; traffic: TrafficStats | null }
-  | { runbook: null; liveRelease: null; traffic: null }
-);
-
-export type CallReceipt = {
-  callSid: string;
-  role: Role;
-  route: Route;
-  pool: string;
+export type RecordView = {
+  title: string;
+  service: string;
+  released?: string;
+  summary: string;
+  finding?: string;
+  transcript: { actor: string; text: string; at: string }[];
+  timeline: { at: string; text: string }[];
+  current?: string;
   status: string;
-  admittedAt: string;
-  endedAt: string | null;
-  endReason: string | null;
-  seconds: number | null;
-  reservedMicros: number;
-  publishedRateMicros: number | null;
+  stage: string;
+  recovered: boolean;
+  handoff: boolean;
+  count: number;
+  pending?: { name: string; expires: string; rejected: boolean };
+  before?: { errors: number; requests: number };
+  after?: { errors: number; requests: number };
 };
-
-export type Receipt = {
-  generatedAt: string;
-  transport: TransportKind;
-  incident: Omit<Incident, "severity" | "openQuestions">;
-  probe: ProbeSettings | null;
-  baseline: RunReceipt | null;
-  verify: RunReceipt | null;
-  diagnosis: { at: string; summary: string; snapshot: LockSnapshot } | null;
-  rollback: { targetRelease: string; terminatedPids: number[]; keypadToAppliedMs: number | null; keypadToVerifiedMs: number | null; actuations: number } | null;
-  refusals: { at: string; channel: string; reason: string; callSid: string | null }[];
-  acceptedConfirmations: number;
-  voice: { interrupts: { cancelMs: number | null; tokensSentBefore: number; activeReply: boolean }[]; turns: { intent: string; firstTokenMs: number }[] };
-  planner: PlannerReceipt;
-  calls: CallReceipt[];
-  pools: Pool[];
-  liveRelease: string | null;
-  openQuestions: string[];
+const errors: Record<string, string> = {
+  invalid_field: "Check the fields and try again.",
+  public_https_required: "Use a public HTTPS address without a query string or a private network address.",
+  invalid_key: "Use a key without spaces.",
+  invalid_json: "Check your JSON and try again.",
+  invalid_ring: "Choose between 10 and 60 seconds.",
+  invalid_cover: "Choose a teammate and a future end time.",
+  conflict: "That name is already in use.",
+  invalid_number: "Include your country code, like +1 415 555 0134.",
+  country: "We can call the US and Canada. Try a browser call instead.",
+  phone_unavailable: "Phone calls are unavailable right now. Try the browser instead.",
+  call_limit: "You’ve reached the call limit. Try tomorrow or talk in the browser.",
+  spend_limit: "Phone calls are done for today. You can still talk in the browser.",
+  blocked_number: "This number has opted out of calls.",
+  incident_in_progress: "Another sample call is running. Please try again in a few minutes.",
+  call_in_progress: "Someone is on a call. Try again when they finish.",
+  invite_expired: "This invite has expired. Ask for a new one.",
+  over_budget: "Calls are unavailable right now.",
+  over_concurrency: "All lines are busy. Please try again soon.",
+  no_account: "We couldn’t find a workspace for that number.",
+  "no-answer": "We couldn’t confirm the number. Try again.",
+  busy: "The line was busy. Try again in a minute.",
+  voicemail: "The call went to voicemail. Try again.",
+  blocked: "You’ve opted out of calls.",
+  31401: "Allow microphone access for this site and try again.",
+  31402: "Connect a microphone and try again.",
 };
-
-export type RecordedRun = {
-  generatedAt: string;
-  scope: string;
-  calibration: RunReceipt | null;
-  intake: { tamperedAlertStatus: number; httpApproveStatus: number } | null;
-  briefing: { words: number; spoken: string } | null;
-  receipt: Receipt;
-};
-
-export type TestReceipt = { generatedAt: string; passed: number; failed: number; tests: { file: string; name: string; passed: boolean; durationMs: number }[] };
-export type Receipts = { live: Receipt | null; standing: Standing | null; actuations: ActuationTally | null; probeReachable: boolean | null; recorded: RecordedRun | null; tests: TestReceipt | null };
-
-export class ApiError extends Error {
-  readonly status: number;
-  readonly code: string;
-
-  constructor(status: number, code: string) {
-    super(`${status} ${code}`);
-    this.status = status;
-    this.code = code;
-  }
+export function problem(error: unknown) {
+  const code = typeof error === "string" ? error : String((error as { code?: number })?.code ?? "");
+  return errors[code] ?? "That didn’t go through. Check your connection and try again.";
 }
-
-export class BridgeUnreachable extends Error {
-  constructor(cause: unknown) {
-    super("the bridge could not be reached", { cause });
-  }
-}
-
-const READ_TIMEOUT_MS = 15_000;
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init).catch((failure: unknown) => {
-    throw new BridgeUnreachable(failure);
+export async function api<T = void>(path: string, body?: unknown): Promise<T> {
+  const res = await fetch("/api/" + path, {
+    method: body ? "POST" : "GET",
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(20000),
   });
-  const body = (await res.json().catch((failure: unknown) => {
-    if (failure instanceof SyntaxError) return null;
-    throw failure;
-  })) as Record<string, unknown> | null;
-  if (!res.ok || body === null) throw new ApiError(res.status, String(body?.error ?? body?.rejected ?? "request_failed"));
-  return body as T;
+  const data = await res.json();
+  if (!res.ok || data.rejected) throw data.error || data.rejected;
+  return data;
 }
-
-const read = <T>(path: string) => request<T>(path, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
-
-const post = <T>(path: string, body: unknown = {}, headers: Record<string, string> = {}) =>
-  request<T>(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
-
-export const listIncidents = () => read<IncidentSummary[]>("/api/incidents");
-export const sendTestAlert = (input: TestAlert | { context: string }) => post<TestAlertResult>("/api/alerts/test", input);
-
-const scope = (path: string, incidentId?: string) =>
-  incidentId === undefined ? path : path + (path.includes("?") ? "&" : "?") + "incidentId=" + encodeURIComponent(incidentId);
-
-function incident(): Promise<Snapshot>;
-function incident(incidentId: string): Promise<IncidentSnapshot>;
-function incident(incidentId?: string) {
-  return read<Snapshot | IncidentSnapshot>(scope("/api/incident", incidentId));
-}
-
-export const api = {
-  config: (incidentId?: string) => read<Config>(scope("/api/config", incidentId)),
-  listIncidents,
-  sendTestAlert,
-  incident,
-  events: (incidentId?: string) => new EventSource(scope("/api/events", incidentId)),
-  receipts: (incidentId?: string) => read<Receipts>(scope("/api/receipts", incidentId)),
-  traffic: (after: number, incidentId?: string) => read<{ stats: TrafficStats | null; samples: TrafficSample[] }>(scope(`/api/traffic?after=${after}`, incidentId)),
-  restage: (incidentId?: string) => post<{ incidentId: string }>("/api/sandbox/restage", { incidentId }),
-  voiceToken: (role: Role, judgeCode: string | null, incidentId?: string) =>
-    post<{ token: string; identity: string; pool: "public" | "review" }>("/api/voice-token", { role, incidentId }, judgeCode ? { "x-judge-code": judgeCode } : {}),
-  local: {
-    start: (role: Role, route: Route, incidentId?: string) => post<{ callSid: string }>("/api/local/calls", { role, route, incidentId }),
-    say: (callSid: string, text: string, incidentId?: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/say`, { text, incidentId }),
-    interrupt: (callSid: string, incidentId?: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/interrupt`, { incidentId }),
-    dtmf: (callSid: string, digits: string, incidentId?: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/dtmf`, { digits, incidentId }),
-    hangup: (callSid: string, incidentId?: string) => post<{ ok: true }>(`/api/local/calls/${callSid}/hangup`, { incidentId }),
-  },
-};
+export const clock = (at: string) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
