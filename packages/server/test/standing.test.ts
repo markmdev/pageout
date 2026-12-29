@@ -114,7 +114,7 @@ await test("redialing after a verification that missed on latency: the greeting 
   assert.deepEqual((await receipts()).standing, standing, "Receipts is served the same standing as the bridge");
 
   const redial = await call("primary-oncall", "Say verify and I'll probe again.");
-  assert.match(redial.greeting, /Checkout was rolled back to version 2 point 14 point 1 good, but recovery is not verified\. 3 of 3 probe windows missed the bar\./);
+  assert.match(redial.greeting, /Checkout was rolled back to version 2 point 14 point 1, but recovery is not verified\. 3 of 3 probe windows missed the bar\./);
   assert.match(redial.greeting, /0 of \d+ checkouts failed, but p99 was/);
   const menu = await redial.ask(MENU, /\S/);
   assert.ok(!OFFERS_ROLLBACK.test(menu), `after a latency miss the menu still offers a rollback: ${menu}`);
@@ -178,10 +178,10 @@ await test("a rollback that fails before the release switches: one attempt, none
   assert.deepEqual([saved.actuations, saved.live?.incident.stage, saved.live?.liveRelease, saved.live?.rollback], [{ attempts: 1, completed: 0 }, "apply_failed", BAD_RELEASE, null]);
 
   const redial = await call("primary-oncall", "right now.");
-  assert.match(redial.greeting, /The keypad-confirmed rollback did not complete, so nothing is verified, and I can't open another rollback on this incident\. Checkout reports version 2 point 14 point 2 bad right now\.$/);
+  assert.match(redial.greeting, /The keypad-confirmed rollback did not complete, so nothing is verified, and I can't open another rollback on this incident\. Checkout reports version 2 point 14 point 2 right now\.$/);
   await waitForReconcilerLock(stack);
   const locks = await redial.ask("Check the database locks.", LOCKS_READ);
-  assert.match(locks, /checkout-reconciler from v2\.14\.2-bad, holds share row exclusive on shop\.products/);
+  assert.match(locks, /checkout-reconciler from v2\.14\.2, holds share row exclusive on shop\.products/);
   assert.ok(!OFFERS_ROLLBACK.test(locks), `the lock reply offers a rollback this incident cannot take: ${locks}`);
   assert.ok(!OFFERS_ROLLBACK.test(await redial.ask(MENU, /\S/)));
   await refusesAnotherRollback(redial, id, /The rollback did not complete on this incident, and I can't open another one for it\./);
@@ -199,7 +199,7 @@ await test("a release response lost after checkout committed the switch: the cal
   const { primary, code } = await proposeOnFreshCall();
   stack.loseNextReleaseResponse();
   const failure = await primary.key(code + "#", "Nothing is verified.");
-  assert.match(failure, /The rollback did not complete: fetch failed\. Checkout reports version 2 point 14 point 1 good right now\. Nothing is verified\./);
+  assert.match(failure, /The rollback did not complete: fetch failed\. Checkout reports version 2 point 14 point 1 right now\. Nothing is verified\./);
   assert.ok(!/failed to apply|not applied/.test(failure), failure);
   await primary.hangUp();
   assert.deepEqual(await incidentState(stack, id), { stage: "apply_failed", proposals: ["consumed"], actuations: 1, release: GOOD_RELEASE });
@@ -213,8 +213,8 @@ await test("a release response lost after checkout committed the switch: the cal
   assert.deepEqual(failed.detail, { observedRelease: GOOD_RELEASE });
 
   const redial = await call("primary-oncall", "right now.");
-  assert.match(redial.greeting, /The keypad-confirmed rollback did not complete, so nothing is verified, and I can't open another rollback on this incident\. Checkout reports version 2 point 14 point 1 good right now\.$/);
-  assert.match(await redial.ask("what's the status?", "right now."), /did not complete, so nothing is verified, and I can't open another rollback on this incident\. Checkout reports version 2 point 14 point 1 good right now\.$/);
+  assert.match(redial.greeting, /The keypad-confirmed rollback did not complete, so nothing is verified, and I can't open another rollback on this incident\. Checkout reports version 2 point 14 point 1 right now\.$/);
+  assert.match(await redial.ask("what's the status?", "right now."), /did not complete, so nothing is verified, and I can't open another rollback on this incident\. Checkout reports version 2 point 14 point 1 right now\.$/);
   await refusesAnotherRollback(redial, id, /The rollback did not complete on this incident, and I can't open another one for it\./);
   await redial.hangUp();
   assert.equal((await post("/api/sandbox/restage")).status, 201, "an incomplete rollback can still be restaged");
@@ -223,14 +223,14 @@ await test("a release response lost after checkout committed the switch: the cal
 
 await test("on an open incident the primary on-call is offered the rollback word for word, and a secondary responder is never offered one", async () => {
   const id = await freshIncident(stack);
-  const reason = "That reconciler only ships in version 2 point 14 point 2 bad, so killing the process alone won't stick: it restarts.";
+  const reason = "That reconciler only ships in version 2 point 14 point 2, so killing the process alone won't stick: it restarts.";
 
   const primary = await call("primary-oncall", "tell me what to check first.");
-  assert.match(primary.greeting, /Based on the deploy timing, I propose rolling checkout back to version 2 point 14 point 1 good\. Say roll back and I'll give you a keypad code, or tell me what to check first\.$/);
+  assert.match(primary.greeting, /Based on the deploy timing, I propose rolling checkout back to version 2 point 14 point 1\. Say roll back and I'll give you a keypad code, or tell me what to check first\.$/);
   await waitForReconcilerLock(stack);
   const offered = await primary.ask("Check the database locks.", LOCKS_READ);
   const pid = /Postgres process (\d+),/.exec(offered)![1];
-  assert.ok(offered.endsWith(`${reason} A rollback to version 2 point 14 point 1 good removes it, and I'll terminate process ${pid} as part of the rollback. Say roll back for a keypad code.`), offered);
+  assert.ok(offered.endsWith(`${reason} A rollback to version 2 point 14 point 1 removes it, and I'll terminate process ${pid} as part of the rollback. Say roll back for a keypad code.`), offered);
   assert.equal(await primary.ask(MENU, /\S/), "I can check the Postgres locks, roll checkout back with a keypad code, give the status, or hand off to the next responder.");
   await primary.hangUp();
 
@@ -238,7 +238,7 @@ await test("on an open incident the primary on-call is offered the rollback word
   assert.ok(!OFFERS_ROLLBACK.test(secondary.greeting), secondary.greeting);
   await waitForReconcilerLock(stack);
   const locks = await secondary.ask("Check the database locks.", LOCKS_READ);
-  assert.ok(locks.endsWith(`${reason} A rollback to version 2 point 14 point 1 good removes it. Only the primary on-call can approve a rollback.`), locks);
+  assert.ok(locks.endsWith(`${reason} A rollback to version 2 point 14 point 1 removes it. Only the primary on-call can approve a rollback.`), locks);
   assert.ok(!OFFERS_ROLLBACK.test(locks), `the lock reply offers the secondary a rollback: ${locks}`);
   assert.equal(await secondary.ask(MENU, /\S/), "I can check the Postgres locks, give the status, or hand off to the next responder.");
   const before = await incidentState(stack, id);

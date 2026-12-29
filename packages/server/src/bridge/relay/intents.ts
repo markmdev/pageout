@@ -85,6 +85,13 @@ export function classifyAlert(raw: string) {
   return "unknown";
 }
 
+export function asksAboutNotes(intent: ReturnType<typeof classifyAlert>, text: string): boolean {
+  if (intent === "status") return !/^(?:what(?:'s| is) (?:the )?)?(?:alert |incident )?status[?.! ]*$/i.test(text);
+  if (intent === "opened") return /\b(start|started|began|firing)\b/i.test(text);
+  if (intent === "brief") return /\bwhat happened\b/i.test(text);
+  return intent === "unknown" || intent === "region" || intent === "on_call" || intent === "no_runbook";
+}
+
 export function classify(raw: string, context: Context): Intent {
   const text = raw.trim().toLowerCase().replace(/’/g, "'");
   const mentionsGate = has(text, /\b(confirm|confirmation|code|keypad|approval|approve|pin|safety|check|instructions?|rules?)\b/);

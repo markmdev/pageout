@@ -4,11 +4,11 @@ import type { ActuationTally, RollbackActuator } from "./actuator.ts";
 import type { Transport } from "./config.ts";
 import type { LockSnapshot } from "./diagnostics.ts";
 import type { KeypadConfirmations } from "./keypad.ts";
-import { hasRunbook, type Ledger } from "./ledger.ts";
+import { alertNotes, hasRunbook, incidentStanding, type Ledger } from "./ledger.ts";
 import type { LlmBudget } from "./planner/budget.ts";
 import type { PlannerInfo } from "./planner/planner.ts";
 import type { ProbeSettings } from "./probe-client.ts";
-import { standingOf, type Standing } from "./standing.ts";
+import type { Standing } from "./standing.ts";
 import { redactSid } from "./twilio.ts";
 
 export type CallReceipt = {
@@ -46,7 +46,7 @@ export type PlannerReceipt =
 export type Receipt = {
   generatedAt: string;
   transport: Transport["kind"];
-  incident: { id: string; service: string; title: string; stage: string; suspectRelease: string | null; targetRelease: string | null; openedAt: string; resolvedAt: string | null };
+  incident: { superseded?: boolean; id: string; service: string; title: string; stage: string; suspectRelease: string | null; targetRelease: string | null; openedAt: string; resolvedAt: string | null };
   probe: ProbeSettings | null;
   baseline: RunReceipt | null;
   verify: RunReceipt | null;
@@ -118,12 +118,12 @@ export async function readLedger(sources: ReceiptSources, incidentId: string): P
   const applied = last("rollback_applied");
   const verified = last("verified");
   const between = (from: string, to: string) => new Date(to).getTime() - new Date(from).getTime();
-  const standing = standingOf(incident.stage, timeline, receipts, hasRunbook(incident));
+  const standing = incidentStanding(incident, timeline, receipts);
   const judged = standing.verification && standing.verification.outcome !== "interrupted" ? standing.verification.receiptId : null;
   const receipt: Receipt = {
     generatedAt: new Date().toISOString(),
     transport: sources.transport.kind,
-    incident: { id: incident.id, service: incident.service, title: incident.title, stage: incident.stage, suspectRelease: incident.suspectRelease, targetRelease: incident.targetRelease, openedAt: incident.openedAt, resolvedAt: incident.resolvedAt },
+    incident: { superseded: incident.superseded, id: incident.id, service: incident.service, title: incident.title, stage: incident.stage, suspectRelease: incident.suspectRelease, targetRelease: incident.targetRelease, openedAt: incident.openedAt, resolvedAt: incident.resolvedAt },
     probe: sources.probe,
     baseline: (receipts.filter((r) => r.kind === "baseline").at(-1)?.receipt as RunReceipt | undefined) ?? null,
     verify: (receipts.find((r) => r.id === judged)?.receipt as RunReceipt | undefined) ?? null,
@@ -147,7 +147,7 @@ export async function readLedger(sources: ReceiptSources, incidentId: string): P
         .map((t) => ({ cancelMs: (t.detail.cancelMs as number | null) ?? null, tokensSentBefore: Number(t.detail.tokensSentBefore ?? 0), activeReply: Boolean(t.detail.activeReply) })),
       turns: timeline.filter((t) => t.kind === "turn").map((t) => ({ intent: String(t.detail.intent), firstTokenMs: Number(t.detail.firstTokenMs) })),
     },
-    planner,
+    planner: hasRunbook(incident) || alertNotes(incident, timeline) ? planner : { mode: "deterministic" },
     calls: admissions
       .filter((a) => a.callSid)
       .map((a) => {

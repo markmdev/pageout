@@ -5,7 +5,7 @@ import { deriveView } from "../src/view.ts";
 
 const now = Date.parse("2026-12-17T19:07:00Z");
 const config: Config = {
-  now, transport: "local", phoneNumber: null, rollbackTarget: "v2.14.1-good",
+  now, transport: "local", phoneNumber: null, rollbackTarget: "v2.14.1",
   probe: { windowMs: 10_000, rps: 15, thresholds: { maxErrorRate: 0.01, maxP99Ms: 150, minRequestsPerWindow: 100 } },
   trafficRps: 5, proposalTtlMs: 60_000, codeLength: 4, maxCallSeconds: 240,
 };

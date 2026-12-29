@@ -7,6 +7,7 @@ export type ProbeSettings = { windowMs: number; rps: number; thresholds: Thresho
 
 export type CallSettings = {
   now: number;
+  modelEnabled?: boolean;
   transport: TransportKind;
   phoneNumber: string | null;
   rollbackTarget: string;
@@ -91,6 +92,8 @@ export type Standing = {
 };
 
 export type Incident = {
+  superseded?: boolean;
+  response?: "acknowledged" | "handoff_prepared";
   id: string;
   service: string;
   title: string;
@@ -133,9 +136,9 @@ export type IncidentSnapshot = Omit<Snapshot, "incident" | "liveRelease" | "traf
   incident: IncidentSummary;
   recorded?: RecordedRun;
   spokenBriefing?: string;
-  briefing?: { acknowledgedBy?: Role };
+  briefing?: { acknowledgedBy?: Role; context?: string };
 } & (
-  | { runbook: "checkout-service"; liveRelease: Snapshot["liveRelease"]; traffic: TrafficStats }
+  | { runbook: "checkout-service"; liveRelease: Snapshot["liveRelease"] | null; traffic: TrafficStats | null }
   | { runbook: null; liveRelease: null; traffic: null }
 );
 
@@ -182,7 +185,7 @@ export type RecordedRun = {
 };
 
 export type TestReceipt = { generatedAt: string; passed: number; failed: number; tests: { file: string; name: string; passed: boolean; durationMs: number }[] };
-export type Receipts = { live: Receipt | null; standing: Standing | null; actuations: ActuationTally | null; probeReachable: boolean; recorded: RecordedRun | null; tests: TestReceipt | null };
+export type Receipts = { live: Receipt | null; standing: Standing | null; actuations: ActuationTally | null; probeReachable: boolean | null; recorded: RecordedRun | null; tests: TestReceipt | null };
 
 export class ApiError extends Error {
   readonly status: number;
@@ -221,7 +224,7 @@ const post = <T>(path: string, body: unknown = {}, headers: Record<string, strin
   request<T>(path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 
 export const listIncidents = () => read<IncidentSummary[]>("/api/incidents");
-export const sendTestAlert = (input: TestAlert) => post<TestAlertResult>("/api/alerts/test", input);
+export const sendTestAlert = (input: TestAlert | { context: string }) => post<TestAlertResult>("/api/alerts/test", input);
 
 const scope = (path: string, incidentId?: string) =>
   incidentId === undefined ? path : path + (path.includes("?") ? "&" : "?") + "incidentId=" + encodeURIComponent(incidentId);
@@ -239,7 +242,7 @@ export const api = {
   incident,
   events: (incidentId?: string) => new EventSource(scope("/api/events", incidentId)),
   receipts: (incidentId?: string) => read<Receipts>(scope("/api/receipts", incidentId)),
-  traffic: (after: number, incidentId?: string) => read<{ stats: TrafficStats; samples: TrafficSample[] }>(scope(`/api/traffic?after=${after}`, incidentId)),
+  traffic: (after: number, incidentId?: string) => read<{ stats: TrafficStats | null; samples: TrafficSample[] }>(scope(`/api/traffic?after=${after}`, incidentId)),
   restage: (incidentId?: string) => post<{ incidentId: string }>("/api/sandbox/restage", { incidentId }),
   voiceToken: (role: Role, judgeCode: string | null, incidentId?: string) =>
     post<{ token: string; identity: string; pool: "public" | "review" }>("/api/voice-token", { role, incidentId }, judgeCode ? { "x-judge-code": judgeCode } : {}),

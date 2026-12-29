@@ -5,7 +5,7 @@ import { standingOf } from "../../server/src/bridge/standing.ts";
 import type { ProbeWindow, Snapshot, TimelineEntry } from "../src/api.ts";
 import { freshIncident, openCheckout, SHOTS } from "./incident.ts";
 
-const GOOD = "v2.14.1-good";
+const GOOD = "v2.14.1";
 const thresholds = { maxErrorRate: 0.01, maxP99Ms: 150, minRequestsPerWindow: 100 };
 const liveGood = { release: GOOD, since: "2026-12-20T10:00:00.000Z" };
 const consumed: Snapshot["proposals"][number] = { id: "generated-proposal", status: "consumed", action: "rollback_checkout", targetRelease: GOOD, authorizedRole: "primary-oncall", callSid: "CA…2397", expiresAt: "2026-12-20T10:00:00.000Z" };

@@ -1,6 +1,7 @@
 import type { IncidentSummary, Stage } from "./api.ts";
 
-export const isResolved = (incident: { stage: Stage }): boolean => incident.stage === "resolved" || incident.stage === "handed_off";
+export const isClosed = (incident: { stage: Stage; superseded?: boolean }): boolean =>
+  Boolean(incident.superseded || incident.stage === "resolved" || incident.stage === "handed_off");
 
 const STAGE_LABEL: Record<Stage, string> = {
   ingested: "open",
@@ -18,6 +19,6 @@ const STAGE_LABEL: Record<Stage, string> = {
 export const stageLabel = (stage: Stage): string => STAGE_LABEL[stage];
 
 export function frontIncident<T extends Pick<IncidentSummary, "stage" | "source">>(incidents: T[]): T | null {
-  const open = incidents.filter((incident) => !isResolved(incident));
+  const open = incidents.filter((incident) => !isClosed(incident));
   return open.find((incident) => incident.source === "public") ?? open[0] ?? incidents[0] ?? null;
 }

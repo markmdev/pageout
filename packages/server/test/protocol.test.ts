@@ -1,3 +1,4 @@
+import { thresholdsFromEnv } from "../src/probe/service.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseInbound } from "../src/bridge/relay/protocol.ts";
@@ -160,13 +161,17 @@ await test("alert HMAC refuses missing, tampered and stale signatures", () => {
 });
 
 await test("a probe window passes only with the expected release, enough requests, <1% errors and p99 under the bound", () => {
-  const t = { maxErrorRate: 0.01, maxP99Ms: 150, minRequestsPerWindow: 100 };
-  const base = { index: 1, startedAt: "", endedAt: "", durationMs: 10000, targetRps: 15, requests: 150, ok: 150, errors: 0, errorRate: 0, statusCounts: {}, p50Ms: 10, p95Ms: 20, p99Ms: 30, maxMs: 40, releaseBefore: "v2.14.1-good", releaseAfter: "v2.14.1-good", sequence: "0".repeat(150) };
-  assert.equal(judgeWindow(base, t, "v2.14.1-good").passed, true);
-  assert.equal(judgeWindow({ ...base, releaseAfter: "v2.14.2-bad" }, t, "v2.14.1-good").passed, false);
-  assert.equal(judgeWindow({ ...base, errors: 2, ok: 148, errorRate: 2 / 150 }, t, "v2.14.1-good").passed, false);
-  assert.equal(judgeWindow({ ...base, p99Ms: 150 }, t, "v2.14.1-good").passed, false);
-  assert.equal(judgeWindow({ ...base, requests: 99 }, t, "v2.14.1-good").passed, false);
+  const t = thresholdsFromEnv({});
+  assert.equal(t.maxP99Ms, 150);
+  const base = { index: 1, startedAt: "", endedAt: "", durationMs: 10000, targetRps: 15, requests: 150, ok: 150, errors: 0, errorRate: 0, statusCounts: {}, p50Ms: 10, p95Ms: 20, p99Ms: 30, maxMs: 40, releaseBefore: "v2.14.1", releaseAfter: "v2.14.1", sequence: "0".repeat(150) };
+  assert.equal(judgeWindow(base, t, "v2.14.1").passed, true);
+  assert.equal(judgeWindow({ ...base, releaseAfter: "v2.14.2" }, t, "v2.14.1").passed, false);
+  assert.equal(judgeWindow({ ...base, errors: 2, ok: 148, errorRate: 2 / 150 }, t, "v2.14.1").passed, false);
+  for (const p99Ms of [149.9, 150, 204, 208, 300, 500, 597, 1487, 3129]) {
+    const latency = percentile([...Array(148).fill(10), p99Ms, 4000], 99);
+    assert.equal(judgeWindow({ ...base, p99Ms: latency }, t, "v2.14.1").passed, p99Ms < 150);
+  }
+  assert.equal(judgeWindow({ ...base, requests: 99 }, t, "v2.14.1").passed, false);
   assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 99), 10);
   assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 50), 5);
 });

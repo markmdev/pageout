@@ -11,8 +11,6 @@ import { Pickup } from "./Pickup.tsx";
 
 const KEYS: [string, string][] = [["1", ""], ["2", "ABC"], ["3", "DEF"], ["4", "GHI"], ["5", "JKL"], ["6", "MNO"], ["7", "PQRS"], ["8", "TUV"], ["9", "WXYZ"], ["*", ""], ["0", "+"], ["#", ""]];
 const KEYPAD_GLYPH = "M2 2h2v2H2zM6 2h2v2H6zM10 2h2v2h-2zM2 6h2v2H2zM6 6h2v2H6zM10 6h2v2h-2zM2 10h2v2H2zM6 10h2v2H6zM10 10h2v2h-2z";
-const NOT_ON_CALL = "You are not on this call, so these keys do nothing.";
-const ON_A_PHONE = "This call is on a phone. Key the code on that phone.";
 
 type HandsetProps = {
   view: View;
@@ -30,14 +28,11 @@ type KeypadProps = Pick<HandsetProps, "view" | "feed" | "config" | "controls" | 
 
 function Keypad({ view, feed, config, controls, now, keyboard, onDock, onClose }: KeypadProps) {
   const [hit, setHit] = useState<string | null>(null);
-  const [localNote, setLocalNote] = useState<{ text: string; at: number } | null>(null);
   const [docked, setDocked] = useState(false);
   const press = useRef((_key: string) => {});
   press.current = (key: string) => {
     setHit(key);
     window.setTimeout(() => setHit((current) => (current === key ? null : current)), 160);
-    if (!controls.mine) return setLocalNote({ text: view.activeCall && !controls.simulated ? ON_A_PHONE : NOT_ON_CALL, at: now });
-    setLocalNote(null);
     controls.press(key);
   };
 
@@ -55,7 +50,6 @@ function Keypad({ view, feed, config, controls, now, keyboard, onDock, onClose }
     [keyboard],
   );
 
-  const mine = controls.mine;
   const settle = useCallback(
     (pad: HTMLElement | null) => {
       if (!pad) return;
@@ -67,39 +61,38 @@ function Keypad({ view, feed, config, controls, now, keyboard, onDock, onClose }
       const observer = new ResizeObserver(report);
       observer.observe(pad);
       report();
-      if (mine) pad.scrollIntoView({ block: "nearest" });
+      pad.scrollIntoView({ block: "nearest" });
       return () => {
         observer.disconnect();
         onDock(0);
       };
     },
-    [mine, onDock],
+    [onDock],
   );
 
   const accepted = view.proposal === "accepted";
   const cells = accepted ? [..."•".repeat(config.codeLength)] : [...feed.entry.padEnd(config.codeLength, " ")];
-  const note = localNote && now - localNote.at < 6000 ? localNote.text : view.pad.hint;
-  const refused = view.pad.refused || note === localNote?.text;
+  const { hint: note, refused } = view.pad;
   return (
-    <section className={`padwrap${mine ? " mine" : ""}`} ref={settle} data-testid="keypad" aria-label="Phone keypad">
+    <section className="padwrap mine" ref={settle} data-testid="keypad" aria-label="Phone keypad">
       <div className="padhead">
-        <span>{view.pad.head}</span>
+        <span>{docked && view.activeCall ? mmss((now - view.activeCall.startedAt) / 1000) : view.pad.head}</span>
         {view.proposal === "pending" && <Countdown ttlMs={view.ttlMs} totalMs={config.proposalTtlMs} testId="pad-ttl" />}
         {onClose && (
           <button className="more" onClick={onClose}>
             Hide keypad
           </button>
         )}
-        {docked && mine && (
+        {docked && (
           <button className="chip end" onClick={controls.hangup}>
             Hang up
           </button>
         )}
       </div>
-      {docked && mine && <CallError controls={controls} />}
+      {docked && <CallError controls={controls} />}
       <div
         className={`entry${view.proposal === "pending" ? " pend" : ""}${accepted ? " acc" : ""}${refused ? " err" : ""}${view.pad.overflow ? " over" : ""}`}
-        key={view.pad.overflow ? "over" : refused ? `err-${feed.keypad?.at ?? localNote?.at}` : "entry"}
+        key={view.pad.overflow ? "over" : refused ? `err-${feed.keypad?.at}` : "entry"}
         data-testid="entry"
         aria-label={`Digits keyed: ${view.pad.keyed}`}
       >
@@ -138,27 +131,32 @@ export function Handset({ view, feed, snapshot, config, controls, now, inspectin
           : "Call ended";
   const armed = view.reveal.keypad === "armed";
   const handOpenKey = handOpenedKeypadKey(view);
-  const padOpen = armed || (view.reveal.keypad === "on-demand" && padOpenFor === handOpenKey);
+  const canKey = controls.mine && !!live && (!armed || view.proposalView?.callSid === live.callSid);
+  const padOpen = canKey && (armed || (view.reveal.keypad === "on-demand" && padOpenFor === handOpenKey));
 
   return (
     <aside className="handset" aria-label="Handset">
       {view.call !== "none" && (
-        <div className="disp" data-testid="call-status">
+        <div className="disp" data-testid="call-status" data-mine={live && controls.mine ? true : undefined}>
           <span data-testid="call-line">{callLine}</span>
           {live && <b>{mmss((now - live.startedAt) / 1000)}</b>}
+          {live && controls.mine && <button className="chip end" onClick={controls.hangup}>Hang up</button>}
           {live && <SimulatedCall controls={controls} />}
+          {live && controls.mine && <CallError controls={controls} />}
         </div>
       )}
       {!live && <Pickup view={view} config={config} controls={controls} onRestaged={onRestaged} snapshot={snapshot} />}
-      {live && !view.runbook && controls.mine && <Controls view={view} controls={controls} hangUp />}
+      {!live && !view.handoff && !view.applied && !view.approval && !snapshot.incident.superseded &&
+        <CallGuide checkout={view.runbook} notes={Boolean(snapshot.briefing?.context)} model={!!config.modelEnabled} />}
+      {live && !view.runbook && controls.mine && controls.simulated && <Controls view={view} controls={controls} />}
       <Diagnosis view={view} onInspect={onInspect} />
-      {view.reveal.proposal && <Proposal view={view} snapshot={snapshot} config={config} />}
+      {view.reveal.proposal && <Proposal canKey={canKey} view={view} snapshot={snapshot} config={config} />}
       {padOpen && (
         <Keypad view={view} feed={feed} config={config} controls={controls} now={now} keyboard={!inspecting} onDock={onKeypadDock} onClose={armed ? null : () => setPadOpenFor(null)} />
       )}
       {config.probe && view.reveal.verification && <Verification view={view} probe={config.probe} />}
       {view.reveal.handoff && <Handoff view={view} snapshot={snapshot} />}
-      {view.reveal.keypad === "on-demand" && !padOpen && (
+      {canKey && view.reveal.keypad === "on-demand" && !padOpen && (
         <button className="padopen" onClick={() => setPadOpenFor(handOpenKey)} data-testid="keypad-open">
           <svg viewBox="0 0 14 14" aria-hidden="true">
             <path d={KEYPAD_GLYPH} />
@@ -167,5 +165,33 @@ export function Handset({ view, feed, snapshot, config, controls, now, inspectin
         </button>
       )}
     </aside>
+  );
+}
+
+function CallGuide({ checkout, notes, model }: { checkout: boolean; notes: boolean; model: boolean }) {
+  return (
+    <section className="guide">
+      <h2>On the call</h2>
+      {checkout ? (
+        <>
+          <p>Ask PageOut what&rsquo;s blocking checkout. You can interrupt the briefing.</p>
+          <blockquote>“Check the database locks.”</blockquote>
+          <blockquote>“Roll back checkout.”</blockquote>
+          <div className="gate-preview">
+            <b>Keypad approval</b>
+            <p>Only the code from your call can start the rollback. Enter it, then press <kbd>#</kbd>.</p>
+          </div>
+          <p>Three independent checks measure recovery before you hand off.</p>
+        </>
+      ) : (
+        <>
+          {notes && <><p>{model ? "Ask a question about the attached notes." : "In this call, PageOut can read an excerpt from your notes."}</p>
+            <blockquote>{model ? "“What should I check first?”" : "“Read the notes.”"}</blockquote></>}
+          <p>Confirm you&rsquo;ve seen the alert and leave a briefing for the next responder.</p>
+          <blockquote>“Acknowledge.”</blockquote>
+          <blockquote>“Hand off.”</blockquote>
+        </>
+      )}
+    </section>
   );
 }

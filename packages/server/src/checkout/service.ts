@@ -3,7 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import pg from "pg";
 import { HttpError, readJson, sendJson } from "../shared/http.ts";
 import { LedgerReconciler, type ReconcilerEvent } from "./reconciler.ts";
-import { BAD_RELEASE, isRelease, type Release } from "./releases.ts";
+import { BAD_RELEASE, GOOD_RELEASE, isRelease, releaseName, type Release } from "./releases.ts";
 
 export type CheckoutOptions = {
   databaseUrl: string;
@@ -42,7 +42,7 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
   const reconciler = new LedgerReconciler(options.databaseUrl, options.reconcilerGapMs ?? 1500, (event: ReconcilerEvent) =>
     log(`reconciler ${JSON.stringify(event)}`),
   );
-  let state: ReleaseState = { release: "v2.14.1-good", changedAt: new Date().toISOString(), idempotencyKey: null };
+  let state: ReleaseState = { release: GOOD_RELEASE, changedAt: new Date().toISOString(), idempotencyKey: null };
 
   const ready = (async () => {
     const row = (
@@ -50,6 +50,7 @@ export function createCheckoutService(options: CheckoutOptions): CheckoutService
         "SELECT release, changed_at, idempotency_key FROM shop.release_state WHERE service = 'checkout-service'",
       )
     ).rows[0];
+    if (row) row.release = releaseName(row.release);
     if (!row || !isRelease(row.release)) throw new Error("shop.release_state has no valid checkout-service release");
     state = { release: row.release, changedAt: row.changed_at.toISOString(), idempotencyKey: row.idempotency_key };
     const warmClients: pg.PoolClient[] = [];

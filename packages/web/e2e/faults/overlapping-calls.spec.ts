@@ -10,6 +10,13 @@ const seconds = (bar: string): number => {
 test("a second caller joining does not take the first caller's call bar: their role, timer, keypad countdown and Hang up stay theirs, and a watcher still sees the newest call", async ({ page, browser, stack }, testInfo) => {
   await openCheckout(page, stack.bridgeUrl);
   await codeInTheBrowser(page);
+  const observer = await browser.newPage({ viewport: page.viewportSize() });
+  await openCheckout(observer, stack.bridgeUrl);
+  await expect(observer.getByTestId("proposal-card")).toBeVisible();
+  await expect(observer.getByTestId("keypad")).toHaveCount(0);
+  await expect(observer.getByTestId("keypad-open")).toHaveCount(0);
+  await expect(observer.getByRole("button", { name: "Hang up" })).toHaveCount(0);
+  await observer.close();
   await openLiveReceipts(page);
   const bar = page.getByTestId("call-bar");
   await expect(bar).toContainText(/Primary On-Call · \d\d:\d\d · keypad code waiting, \d+ s left/);

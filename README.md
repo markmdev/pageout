@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/markmdev/pageout/actions/workflows/ci.yml/badge.svg)](https://github.com/markmdev/pageout/actions/workflows/ci.yml)
 
-PageOut gives the on-call responder a briefing for the incident they open. They can acknowledge an alert, ask for a repeat and hand it off. The included checkout sandbox also supports a lock diagnosis and one keypad-approved rollback, followed by independent verification.
+PageOut gives the on-call responder a briefing for the incident they open. They can ask about attached runbook notes or Alertmanager data, acknowledge the alert and hand it off. The included checkout sandbox also supports a lock diagnosis and one keypad-approved rollback, followed by independent verification.
 
 Built for the Twilio Voice AI Hackathon with Twilio Conversation Relay and the Voice JavaScript SDK.
 
@@ -21,11 +21,19 @@ Open [PageOut](http://127.0.0.1:4100/). On desktop, **Incidents** keeps the queu
 
 ## Connect an alert source
 
-**Try your own service.** Open **Connect alert source**, enter a service name, a one-line summary and a severity, then choose **Send test alert**. PageOut signs the alert on the server and opens it in this browser. Choose **Answer the page**, then **Acknowledged.** and **Hand off.** in the local simulator. The alert stays open. Choose **Take the handoff** and let the briefing finish. The alert then moves to **Resolved**. This records the handoff without claiming the service recovered.
+**Ask about your own alert.** Paste runbook notes or one firing Alertmanager v4 payload on the first screen, then choose **Open incident** and **Answer the page**. Use sample data without secrets. The server stores the notes with the incident. When a model is configured, questions can send the notes, service, summary, severity and conversation to that model. It has no tools on this call. The local rules router can read a short excerpt.
+
+For example, paste the following and ask which region to check.
+
+```json
+{"version":"4","alerts":[{"status":"firing","labels":{"service":"Media worker","alertname":"QueueHigh","severity":"sev2","region":"eu-west-2"},"annotations":{"summary":"Video processing is delayed","description":"Check the oldest job before restarting the queue."}}]}
+```
+
+**Send a one-line alert.** Open **Connect alert source**, enter a service name, a one-line summary and a severity, then choose **Send test alert**. PageOut signs the alert on the server and opens it in this browser. Choose **Answer the page**, then **Acknowledged.** and **Hand off.** in the local simulator. The alert stays open. Choose **Take the handoff** and let the briefing finish. The alert then moves to **History** as **Handed off**. Recovery is still unknown.
 
 - Test alerts belong to the sending browser’s cookie. Each browser can have five open at once. A slot opens when the secondary responder takes a handoff and hears the full briefing.
 - Sending a test alert makes no call. A test alert never runs checks or changes a service, even if you enter `checkout-service`.
-- For automation, `POST /api/alerts/test` accepts JSON such as `{"serviceName":"media-worker","summary":"Video queue stalled","severity":"sev2"}`. Keep the response cookie for subsequent requests. Valid severities are `sev1` through `sev5`.
+- For automation, `POST /api/alerts/test` accepts JSON such as `{"serviceName":"media-worker","summary":"Video queue stalled","severity":"sev2"}`. You can also send `{"context":"Queue stalled\nCheck the oldest job."}` or pass the payload as a JSON string in `context`. The limit is 8,000 characters. Keep the response cookie for subsequent requests. Valid severities are `sev1` through `sev5`.
 
 **Use a signed webhook on your own deployment.** Open **Connect alert source** and copy the command under **Webhook intake**. Set `ALERT_HMAC_SECRET` in the sender’s environment to the same secret used by your server. Keep it out of browser code. The example uses curl and OpenSSL.
 
@@ -42,15 +50,15 @@ Open [PageOut](http://127.0.0.1:4100/). On desktop, **Incidents** keeps the queu
 
 **Inspect** shows the locks, proposal binding, voice budget, Relay events and incident ledger. **Receipts** opens on the selected incident once it has had a call or a rollback. Before then, it opens on the recorded proof if available. Choose the tab with the live incident ID to follow its measurements, refused approvals, call reservations and planner usage. During a call you can return from Receipts or hang up there.
 
-Open **INC-418** under **Resolved** to read the stored before-and-after counts, call events and handoff without starting a call. Its receipt describes that run only.
+Open **INC-418** under **History** to read the stored before-and-after counts, call events and handoff without starting a call. Its receipt describes that run only. When a new checkout fault starts, prior runs retain their own verification results in History, including any missed windows.
 
 ## What the sandbox measures
 
-The bad release, `v2.14.2-bad`, holds a Postgres table lock. Checkouts waiting behind it time out with HTTP 503. On request the bridge reads `pg_stat_activity`, `pg_locks` and `pg_blocking_pids()` to identify the blocker.
+Release `v2.14.2` holds a Postgres table lock. Checkouts waiting behind it time out with HTTP 503. On request the bridge reads `pg_stat_activity`, `pg_locks` and `pg_blocking_pids()` to identify the blocker.
 
 A rollback proposal expires after 60 seconds. A four-digit code entered on the same live call can approve `rollback_checkout` once. The bridge refuses and logs spoken digits, spoken approval, caller-ID claims, prompt injection and HTTP approval attempts. The code binds the proposal to a call. It does not authenticate the caller.
 
-A separate probe sends uncached `POST /checkout` requests at a fixed rate and checks `GET /version` before and after each window. Recovery requires three passing 10-second windows. An interrupted probe leaves recovery unverified.
+A separate probe sends uncached `POST /checkout` requests at a fixed rate and checks `GET /version` before and after each window. By default recovery requires three passing 10-second windows with at least 100 requests each, under 1% errors, p99 below 150 ms and the expected release at both ends. An interrupted probe leaves recovery unverified.
 
 ## Two transports
 
@@ -72,7 +80,7 @@ Browser calls work without a phone number.
 
 See [Conversation Relay](https://www.twilio.com/docs/voice/twiml/connect/conversationrelay) and the [Voice SDK call API](https://www.twilio.com/docs/voice/sdks/javascript/twiliocall). Browser calls bind to the selected incident. An optional PSTN number routes inbound calls to the latest shared checkout incident.
 
-## Checkout planner
+## Call planner
 
 | | Deterministic router | Language model |
 |---|---|---|
@@ -80,7 +88,7 @@ See [Conversation Relay](https://www.twilio.com/docs/voice/twiml/connect/convers
 | Turns | Fixed rules in code | Claude Haiku 4.5 (`claude-haiku-4-5-20251001`) by default, streamed, cut off by an interrupt |
 | Cost | $0 | Real tokens, under the `PAGEOUT_LLM_CAP_USD` cap kept in Postgres |
 
-Alerts without a runbook always use fixed rules. For checkout, the model can call `inspect_locks`, `get_incident_status`, `propose_rollback`, `reverify_recovery` and `prepare_handoff`. The bridge handles refusals before contacting the model and keeps the keypad code out of the model’s input. Only the keypad can approve the change.
+Alerts without attached notes use fixed rules for acknowledgment and handoff. For checkout, the model can call `inspect_locks`, `get_incident_status`, `propose_rollback`, `reverify_recovery` and `prepare_handoff`. The bridge handles refusals before contacting the model and keeps the keypad code out of the model’s input. Only the keypad can approve the change.
 
 If the model fails or the budget runs out, the bridge uses the rules router. **Receipts** separates the configured model from its actual request count, token usage, latency and spend. To change models, set `PAGEOUT_LLM_MODEL` and update `PAGEOUT_LLM_INPUT_USD_PER_MTOK` and `PAGEOUT_LLM_OUTPUT_USD_PER_MTOK` to match.
 

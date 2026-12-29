@@ -219,12 +219,12 @@ export function Scope({ feed, ticks, skewMs, trafficRps, callerLabel, live, simu
         {lanes && (
           <>
             <span className="l1" style={{ top: lanes.bridge }}>
-              <b>Bridge</b>
+              <b>PageOut</b>
               <small>{lane.bridge}</small>
             </span>
             <span className="l2" style={{ top: lanes.caller }}>
               <b>{callerLabel}</b>
-              <small>{lane.caller}</small>
+              <small>{charted ? lane.caller : simulated ? "text" : "voice"}</small>
             </span>
           </>
         )}

@@ -60,10 +60,10 @@ test("a caller can open Receipts mid-call and come back: the call, its keypad an
   const wrong = [...code].map((digit) => String((Number(digit) + 1) % 10)).join("");
   await press(`${wrong}#`);
   await expect(card).toHaveAttribute("data-tone", "refused", { timeout: 20_000 });
-  await expect(page.getByTestId("live-release")).toHaveText("v2.14.2-bad");
+  await expect(page.getByTestId("live-release")).toHaveText("v2.14.2");
   await press(`${code}#`);
   await expect(card).toHaveAttribute("data-tone", "applied", { timeout: 30_000 });
-  await expect(page.getByTestId("live-release")).toHaveText("v2.14.1-good", { timeout: 30_000 });
+  await expect(page.getByTestId("live-release")).toHaveText("v2.14.1", { timeout: 30_000 });
 
   await openLiveReceipts(page);
   await expect(bar).toContainText("You are on the call");

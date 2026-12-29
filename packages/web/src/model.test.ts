@@ -23,8 +23,8 @@ const window = (index: number, errors = 0): ProbeWindow => ({
   p50Ms: 7,
   p99Ms: 14,
   maxMs: 20,
-  releaseBefore: "v2.14.1-good",
-  releaseAfter: "v2.14.1-good",
+  releaseBefore: "v2.14.1",
+  releaseAfter: "v2.14.1",
   sequence: "0".repeat(150),
   passed: errors === 0,
   failures: [],
@@ -66,7 +66,7 @@ describe("keypad", () => {
     const feed = feedOf([
       note("call_started", { role: "primary-oncall" }),
       heard({ type: "dtmf", digit: "9" }),
-      note("proposal_created", { action: "rollback_checkout", targetRelease: "v2.14.1-good" }),
+      note("proposal_created", { action: "rollback_checkout", targetRelease: "v2.14.1" }),
       heard({ type: "dtmf", digit: "1" }),
       heard({ type: "dtmf", digit: "2" }),
     ]);
@@ -82,9 +82,9 @@ describe("keypad", () => {
   });
 
   test("the applied rollback records its timing and terminated process, and resets the verify windows", () => {
-    const feed = feedOf([note("rollback_applied", { targetRelease: "v2.14.1-good", terminatedPids: [218], appliedMs: 558 }, 7000)]);
-    expect(feed.applied).toEqual({ at: 7000, appliedMs: 558, terminatedPids: [218], targetRelease: "v2.14.1-good" });
-    expect(feed.lines.at(-1)?.text).toBe("rollback_checkout applied 558 ms after # · /version v2.14.1-good · PID 218 terminated");
+    const feed = feedOf([note("rollback_applied", { targetRelease: "v2.14.1", terminatedPids: [218], appliedMs: 558 }, 7000)]);
+    expect(feed.applied).toEqual({ at: 7000, appliedMs: 558, terminatedPids: [218], targetRelease: "v2.14.1" });
+    expect(feed.lines.at(-1)?.text).toBe("rollback_checkout applied 558 ms after # · /version v2.14.1 · PID 218 terminated");
   });
 });
 

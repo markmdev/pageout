@@ -1,6 +1,6 @@
 import type { Incident, IncidentSnapshot, MissedWindow, ProbeWindow, RecordedRun, Role, Snapshot, Standing, TrafficStats, TransportKind } from "./api.ts";
 import { ms, pct, plural, stamp } from "./format.ts";
-import { isResolved } from "./queue.ts";
+
 
 export type HeroCopy = {
   id: string;
@@ -52,7 +52,9 @@ export function heroCopy(facts: HeroFacts): HeroCopy {
   const verified = standing === "recovered";
   const verifyFailed = standing === "not_verified";
   const applyFailed = standing === "apply_failed";
-  const resolved = incident !== null && isResolved(incident);
+  const handedOff = incident?.stage === "handed_off";
+  const resolved = verified;
+  const retry = incident?.superseded ? "A newer checkout incident has opened." : PROBE_AGAIN;
   const measured = applied || baseline !== null || traffic !== null;
   const liveRelease = facts.liveRelease ?? UNMEASURED;
   return {
@@ -94,18 +96,18 @@ export function heroCopy(facts: HeroFacts): HeroCopy {
         ? `${plural(verifyTotals.errors, "failure")} in ${verifyTotals.requests} checkouts across ${windows} probe windows, after one keypad-confirmed sandbox rollback.`
         : verifyFailed
           ? interrupted
-            ? `The probe stopped before it finished, so recovery is unknown. ${PROBE_AGAIN}`
+            ? `The probe stopped before it finished, so recovery is unknown. ${retry}`
             : missed.length
-              ? `${plural(missed.length, "probe window")} missed the bar (${missed[0]!.text}). ${PROBE_AGAIN}`
-              : `Recovery is not verified. ${PROBE_AGAIN}`
+              ? `${plural(missed.length, "probe window")} missed the bar (${missed[0]!.text}). ${retry}`
+              : `Recovery is not verified. ${retry}`
           : applied
             ? `Release switched ${facts.appliedMs ?? UNMEASURED} ms after the keypad confirmation. Probe window ${Math.min(windows, facts.windowsFinished + 1)} of ${windows} is measuring.`
             : applyFailed
-              ? `The keypad code was accepted once, but the rollback did not complete. The live release is ${liveRelease}. Nothing is verified.`
+              ? incident.superseded ? "The rollback did not complete. Recovery was never verified." : `The keypad code was accepted once, but the rollback did not complete. The live release is ${liveRelease}. Nothing is verified.`
               : measured
                 ? `Failing since ${incident.suspectRelease ?? "the last release"} went out. Alert opened ${stamp(incident.openedAt)}.`
                 : `Alert opened ${stamp(incident.openedAt)}.`,
-    severity: `${(incident?.severity ?? "").toUpperCase()}${resolved ? RESOLVED : STATUS[standing]}`,
+    severity: `${(incident?.severity ?? "").toUpperCase()}${handedOff ? " · Handed off" : STATUS[standing]}`,
     resolved,
     failed: applied ? (verifyTotals.requests ? `${verifyTotals.errors}/${verifyTotals.requests}` : UNMEASURED) : baseline ? `${baseline.errors}/${baseline.requests}` : traffic ? `${traffic.errors}/${traffic.requests}` : UNMEASURED,
     p99: applied ? (verifyTotals.worstP99Ms !== null ? ms(verifyTotals.worstP99Ms) : verifyFailed ? UNMEASURED : "measuring") : baseline ? ms(baseline.p99Ms) : traffic ? ms(traffic.p99Ms) : UNMEASURED,
@@ -113,7 +115,7 @@ export function heroCopy(facts: HeroFacts): HeroCopy {
     release: liveRelease,
     measured,
     openedAt: incident?.openedAt ?? null,
-    resolvedAt: incident?.resolvedAt ?? (resolved ? facts.briefedAt : null),
+    resolvedAt: handedOff ? facts.briefedAt ?? incident.resolvedAt : incident?.resolvedAt ?? null,
   };
 }
 
@@ -194,7 +196,7 @@ export const noRunbookLine = (service: string): string =>
 
 export function alertStatus(snapshot: PlainSnapshot, handoff: 0 | 1 | 2): string {
   if (handoff === 2 && snapshot.timeline.some((entry) => entry.kind === "handoff_briefed")) return "Handed off. The next responder has the briefing.";
-  if (handoff > 0) return "Handed off. The briefing is waiting for the next responder.";
+  if (handoff > 0) return "Waiting for the next responder to take the handoff.";
   const acknowledgedBy = snapshot.briefing?.acknowledgedBy;
   return acknowledgedBy ? `Acknowledged by ${RESPONDER[acknowledgedBy]}.` : "No one has acknowledged this alert yet.";
 }

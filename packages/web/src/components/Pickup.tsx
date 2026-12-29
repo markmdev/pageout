@@ -22,6 +22,7 @@ export function restageFailure(failure: unknown): string {
 export function Pickup({ view, config: { transport, phoneNumber }, controls, onRestaged, snapshot }: PickupProps) {
   const [restageNote, setRestageNote] = useState<string | null>(null);
   if (recordedRun(snapshot)) return null;
+  if (snapshot.incident?.superseded) return <p className="archive">Past incident · Open the latest checkout to start a call.</p>;
   const role = view.nextRole;
   const connecting = controls.starting || controls.mine;
   const start = (route: Route) => role && controls.start(role, route);
@@ -37,11 +38,11 @@ export function Pickup({ view, config: { transport, phoneNumber }, controls, onR
   return (
     <div className="pickup">
       {view.handoff === 2 ? (
-        <p className="closed" data-testid="pickup-closed">
+        <p className="closed" data-recovered={view.verified} data-testid="pickup-closed">
           <svg viewBox="0 0 14 14" aria-hidden="true">
             <path d="M2.8 7.4l2.8 2.8 5.6-6.2" />
           </svg>
-          <b>Resolved and handed off</b>
+          <b>{view.verified ? "Recovered and handed off" : "Handed off"}</b>
           <small>The secondary responder has the briefing.</small>
         </p>
       ) : (
@@ -70,7 +71,7 @@ export function Pickup({ view, config: { transport, phoneNumber }, controls, onR
       {view.canRestage && (
         <button className="restage" onClick={restage} data-testid="restage">
           <b>Open a new incident</b>
-          same bad release
+          repeat checkout fault
         </button>
       )}
       <CallError controls={controls} />

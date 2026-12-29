@@ -36,8 +36,8 @@ test("the release response is lost after checkout committed the switch: both pag
   stack.loseNextReleaseResponse();
   primary.line.dtmf(`${code}#`);
   await expect.poll(() => stage(stack), { timeout: 30_000 }).toBe("apply_failed");
-  expect(stack.checkout.current().release).toBe("v2.14.1-good");
-  await saysItDidNotComplete(page, testInfo, "lost-response", "v2.14.1-good");
+  expect(stack.checkout.current().release).toBe("v2.14.1");
+  await saysItDidNotComplete(page, testInfo, "lost-response", "v2.14.1");
   await primary.hangUp();
 });
 
@@ -52,7 +52,7 @@ test("the release call fails before checkout switches: both pages say the rollba
   primary.line.dtmf(`${code}#`);
   await expect.poll(() => stage(stack), { timeout: 30_000 }).toBe("apply_failed");
   await listen(stack.checkout.server, checkoutAt.port);
-  expect(stack.checkout.current().release).toBe("v2.14.2-bad");
-  await saysItDidNotComplete(page, testInfo, "before-switch", "v2.14.2-bad");
+  expect(stack.checkout.current().release).toBe("v2.14.2");
+  await saysItDidNotComplete(page, testInfo, "before-switch", "v2.14.2");
   await primary.hangUp();
 });
