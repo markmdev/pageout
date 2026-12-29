@@ -22,7 +22,7 @@ export type Incident = {
 export type Workspace = {
   phone: string | null;
   local: boolean;
-  team?: { name: string; id: string; rotation: string; ring: number; cover: string; cover_until: string };
+  team?: { name: string; id: string; rotation: string | null; ring: number; cover: string | null; cover_until: string | null };
   member?: string;
   memberId?: string;
   teams?: Member[];
@@ -86,8 +86,17 @@ const errors: Record<string, string> = {
   31402: "Connect a microphone and try again.",
 };
 export function problem(error: unknown) {
-  const code = typeof error === "string" ? error : String((error as { code?: number })?.code ?? "");
+  const code = typeof error === "string" ? error : String((error as { code?: number | string })?.code ?? "");
   return errors[code] ?? "That didn’t go through. Check your connection and try again.";
+}
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string) {
+    super(code);
+    this.code = code;
+    this.status = status;
+  }
 }
 export async function api<T = void>(path: string, body?: unknown): Promise<T> {
   const res = await fetch("/api/" + path, {
@@ -97,7 +106,7 @@ export async function api<T = void>(path: string, body?: unknown): Promise<T> {
     signal: AbortSignal.timeout(20000),
   });
   const data = await res.json();
-  if (!res.ok || data.rejected) throw data.error || data.rejected;
+  if (!res.ok || data.rejected) throw new ApiError(res.status, data.error || data.rejected);
   return data;
 }
 export const clock = (at: string) => new Date(at).toISOString().slice(11, 16);

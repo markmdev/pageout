@@ -192,3 +192,69 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     await close(rest);
   }
 });
+
+test.describe("scheduling", () => {
+  let stack: Awaited<ReturnType<typeof startStack>>;
+  test.beforeAll(async () => {
+    stack = await startStack({ trafficRps: 0 });
+  });
+  test.afterAll(async () => {
+    await stack.stop();
+  });
+  function roster() {
+    const members = [
+      { id: "one", name: "Kai" },
+      { id: "two", name: "Jun" },
+    ];
+    return {
+      members,
+      order: members.map((m) => m.id),
+      incidents: [],
+      memberId: "one",
+      team: { id: "team", name: "North", ring: 30, cover: "", cover_until: "" },
+    };
+  }
+  test("expired cover is cleared before a ring time edit", async ({ page }) => {
+    const data = roster();
+    data.team.cover = "two";
+    data.team.cover_until = new Date(Date.now() - 60000).toISOString();
+    await page.route("**/api/workspace", (r) => r.fulfill({ json: data }));
+    await page.route("**/api/workspace/schedule", (r) => r.fulfill({ json: {} }));
+    await page.goto(stack.bridgeUrl + "/app#on-call");
+    await expect(page.locator("[name=cover]")).toHaveValue("");
+    await expect(page.locator("[name=until]")).toHaveValue("");
+    await page.locator("[name=ring]").fill("45");
+    const sent = page.waitForRequest("**/api/workspace/schedule");
+    await page.getByTestId("save-schedule").click();
+    expect((await sent).postDataJSON()).toMatchObject({ ring: 45, cover: "", until: null });
+  });
+  test("saving a changed call order keeps confirmation after refresh", async ({ page }) => {
+    const data = roster();
+    await page.route("**/api/workspace", (r) => r.fulfill({ json: data }));
+    await page.route("**/api/workspace/schedule", (r) => {
+      data.order = r.request().postDataJSON().order;
+      data.members.sort((a, b) => data.order.indexOf(a.id) - data.order.indexOf(b.id));
+      return r.fulfill({ json: {} });
+    });
+    await page.goto(stack.bridgeUrl + "/app#on-call");
+    await page.getByTestId("move-down").first().click();
+    await page.getByTestId("save-schedule").click();
+    await expect(page.getByTestId("on-duty")).toHaveText("Jun");
+    await expect(page.locator("form").getByRole("status")).toBeVisible();
+  });
+  test("a joining teammate appears without replacing the unsaved schedule", async ({ page }) => {
+    const data = roster();
+    await page.route("**/api/workspace", (r) => r.fulfill({ json: data }));
+    await page.route("**/api/workspace/schedule", (r) => r.fulfill({ json: {} }));
+    await page.goto(stack.bridgeUrl + "/app#on-call");
+    await page.locator("[name=ring]").fill("45");
+    await page.getByTestId("move-down").first().click();
+    data.members.push({ id: "three", name: "Pat" });
+    data.order.push("three");
+    await expect(page.getByTestId("move-down")).toHaveCount(3, { timeout: 12000 });
+    await expect(page.locator("[name=ring]")).toHaveValue("45");
+    const sent = page.waitForRequest("**/api/workspace/schedule");
+    await page.getByTestId("save-schedule").click();
+    expect((await sent).postDataJSON()).toMatchObject({ ring: 45, order: ["two", "one", "three"] });
+  });
+});

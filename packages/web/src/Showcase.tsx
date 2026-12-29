@@ -8,13 +8,13 @@ import { Voice } from "./Voice";
 const turns = [
   {
     time: "3:01 AM",
-    text: "Hi Sam, it’s PageOut. Checkout is failing. 81 of the last 110 orders got an error.",
+    text: "Hi Sam, it’s PageOut. Checkout is failing after release 2.14.2. I’m checking how many orders failed.",
     action: "What changed?",
     state: "Open",
   },
   {
     time: "3:02 AM",
-    text: "A job in version 2.14.2 is locking the products table. Want to roll it back?",
+    text: "81 of 110 orders failed. A job in 2.14.2 locked the products table. Want to roll it back?",
     action: "Roll it back",
     state: "Investigating",
   },
@@ -100,10 +100,16 @@ export function Showcase() {
         </div>
         <div className="mt-3 flex items-end gap-3">
           <div className="shrink-0">
-            <p className="text-xs text-muted-foreground">Failed orders</p>
+            <p className="text-xs text-muted-foreground">{step === 0 ? "Latest release" : "Failed orders"}</p>
             <p className="mt-1 text-2xl leading-none font-semibold tracking-tight tabular-nums">
-              {done ? 0 : 81}
-              <span className="text-sm font-normal text-muted-foreground"> / {done ? 330 : 110}</span>
+              {step === 0 ? (
+                "2.14.2"
+              ) : (
+                <>
+                  {done ? 0 : 81}
+                  <span className="text-sm font-normal text-muted-foreground"> / {done ? 330 : 110}</span>
+                </>
+              )}
             </p>
           </div>
           {step === 2 ? (

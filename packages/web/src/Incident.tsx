@@ -147,6 +147,28 @@ export function IncidentPage({ data, initial, auto, reload }: PageProps & { init
   const suggestions = data.team
     ? ["What changed?", ...(service?.requests.map((r) => r.name) ?? []), "Hand off"]
     : ["What changed?", "Is it the database?", "Roll it back.", "Hand off"];
+  if (call.unavailable || (!id && !auto))
+    return (
+      <div className="mx-auto max-w-lg">
+        <Back />
+        <Panel>
+          <Title
+            description={
+              data.phone
+                ? "This link may be out of date, or the incident may belong to another workspace. Sign in with the phone number you use on call."
+                : "This link may be out of date or belong to a different browser."
+            }
+          >
+            Incident unavailable
+          </Title>
+          {data.phone && (
+            <Button asChild>
+              <a href="/app#signin">Sign in</a>
+            </Button>
+          )}
+        </Panel>
+      </div>
+    );
   if (!id || !record)
     return (
       <>

@@ -8,6 +8,12 @@ import { Avatar, Confirm, Copy, Field, Jump, Notice, Panel, Title, useAction, ty
 import { browserHref } from "./Dial";
 import { cn } from "./components/ui/utils";
 
+function activeCover(team: PageProps["data"]["team"]) {
+  return team?.cover && team.cover_until && Date.parse(team.cover_until) > Date.now()
+    ? { person: team.cover, until: team.cover_until }
+    : undefined;
+}
+
 function dateValue(at: string | null) {
   if (!at) return "";
   const d = new Date(at);
@@ -15,7 +21,15 @@ function dateValue(at: string | null) {
 }
 export function OnCall({ data, members, reload }: PageProps & { members: Member[] }) {
   const { team } = data;
-  const [order, setOrder] = useState(members);
+  const [draftOrder, setOrder] = useState<string[]>();
+  const [draftCover, setCover] = useState<{ person: string; until: string }>();
+  const roster = new Map(members.map((m) => [m.id, m]));
+  const order = draftOrder
+    ? [...draftOrder.flatMap((id) => roster.get(id) ?? []), ...members.filter((m) => !draftOrder.includes(m.id))]
+    : members;
+  const active = activeCover(team);
+  const cover = draftCover ?? { person: active?.person ?? "", until: dateValue(active?.until ?? null) };
+  const coveredBy = roster.has(cover.person) ? cover.person : "";
   const [invite, setInvite] = useState("");
   const [saved, save] = useState(false);
   const { busy, run, error } = useAction();
@@ -24,7 +38,7 @@ export function OnCall({ data, members, reload }: PageProps & { members: Member[
   const move = (from: number, to: number) => {
     const next = order.slice();
     next.splice(to, 0, next.splice(from, 1)[0]!);
-    setOrder(next);
+    setOrder(next.map((m) => m.id));
     save(false);
   };
   return (
@@ -76,8 +90,8 @@ export function OnCall({ data, members, reload }: PageProps & { members: Member[
               </h2>
               <p className="flex items-center gap-2 text-[13px] text-indigo-100">
                 <CalendarClock />
-                {team?.cover === person.id && team.cover_until && Date.parse(team.cover_until) > Date.now()
-                  ? "Cover until " + new Date(team.cover_until).toLocaleString()
+                {active?.person === person.id
+                  ? "Cover until " + new Date(active.until).toLocaleString()
                   : team?.rotation
                     ? "Weekly rotation"
                     : team
@@ -104,13 +118,16 @@ export function OnCall({ data, members, reload }: PageProps & { members: Member[
             const form = new FormData(e.currentTarget);
             const iso = (k: string) => (form.get(k) ? new Date(String(form.get(k))).toISOString() : null);
             void run(async () => {
+              const period = draftCover ? { person: coveredBy, until: iso("until") } : activeCover(team);
               await api("workspace/schedule", {
                 order: order.map((m) => m.id),
                 ring: Number(form.get("ring")),
                 rotation: iso("rotation"),
-                cover: form.get("cover"),
-                until: iso("until"),
+                cover: period?.person ?? "",
+                until: period?.person ? period.until : null,
               });
+              setOrder(undefined);
+              setCover(undefined);
               reload();
               save(true);
             });
@@ -214,7 +231,8 @@ export function OnCall({ data, members, reload }: PageProps & { members: Member[
                   <select
                     className="h-9 min-w-0 rounded-lg border border-input px-2 shadow-xs"
                     name="cover"
-                    defaultValue={team.cover ?? ""}
+                    value={coveredBy}
+                    onChange={(event) => setCover({ person: event.target.value, until: event.target.value ? cover.until : "" })}
                   >
                     <option value="">No cover</option>
                     {members.map((m) => (
@@ -225,7 +243,12 @@ export function OnCall({ data, members, reload }: PageProps & { members: Member[
                   </select>
                 </Field>
                 <Field label="Cover until">
-                  <Input type="datetime-local" name="until" defaultValue={dateValue(team.cover_until)} />
+                  <Input
+                    type="datetime-local"
+                    name="until"
+                    value={cover.until}
+                    onChange={(event) => setCover({ person: coveredBy, until: event.target.value })}
+                  />
                 </Field>
               </fieldset>
               <div className="mt-6 flex items-center gap-3">

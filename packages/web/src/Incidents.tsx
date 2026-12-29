@@ -55,6 +55,7 @@ export function Incidents({ data }: { data: Workspace }) {
     [filter, select] = useState("All");
   const { team, phone } = data;
   const rows = data.incidents.map((i) => ({
+    id: i.id,
     href: "#incident/" + i.id,
     title: team ? i.title : i.resolvedAt ? "Checkout returned errors" : "Checkout is returning errors",
     service: team ? i.service : "Checkout",
@@ -72,6 +73,7 @@ export function Incidents({ data }: { data: Workspace }) {
         duration,
         date,
         status: "Resolved",
+        id: "",
         href: "#archive/" + i,
       })),
     );
@@ -81,7 +83,7 @@ export function Incidents({ data }: { data: Workspace }) {
     .filter(
       (r) =>
         (filter === "All" || (filter === "Open") === (r.status === "Open")) &&
-        [r.title, r.detail, r.service].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
+        [r.id, r.title, r.detail, r.service].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
     );
   const columns =
     "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 sm:grid-cols-[minmax(0,1fr)_110px_110px_78px_16px] sm:px-5 xl:grid-cols-[minmax(0,1fr)_140px_130px_90px_74px_16px]";

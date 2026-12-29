@@ -110,4 +110,16 @@ test("the keypad display counts presses independently for each call", () => {
   const feed = feedOf(events);
   expect(feed.calls[0]).toMatchObject({ digitCount: 1 });
   expect(feed.calls[1]).toMatchObject({ digitCount: 0 });
+  for (const digit of ["4", "5"]) {
+    applyEvent(feed, {
+      type: "frame",
+      direction: "in",
+      callSid: "CA…2222",
+      role: "secondary-responder",
+      at: 3500,
+      frame: { type: "dtmf", digit },
+    });
+  }
+  expect(feed.calls[1]?.digitCount).toBe(2);
+  expect(feed.calls[0]?.digitCount).toBe(1);
 });

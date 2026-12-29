@@ -1,7 +1,11 @@
-import { useEffect, useState } from "react";
+import { createContext, useEffect, useRef, useState, type RefObject } from "react";
 import { api, problem, type Workspace } from "../api.ts";
 import { orderedReads } from "../reads.ts";
+type LeaveGuard = (proceed: () => void) => void;
+export const CallGuard = createContext<RefObject<LeaveGuard | null> | null>(null);
+
 export function useWorkspace() {
+  const guard = useRef<LeaveGuard | null>(null);
   const [hash, setHash] = useState(location.hash.slice(1));
   const [data, setData] = useState<Workspace>(),
     [error, setError] = useState(""),
@@ -11,12 +15,39 @@ export function useWorkspace() {
     sample = new URLSearchParams(location.search).has("sample");
   const reload = () => refresh((n) => n + 1);
   useEffect(() => {
-    const go = () => {
+    if (!inApp) return;
+    const go = (event: HashChangeEvent) => {
+      if (guard.current) {
+        history.replaceState(history.state, "", event.oldURL);
+        guard.current(() => location.assign(event.newURL));
+        return;
+      }
       setHash(location.hash.slice(1));
       window.scrollTo(0, 0);
     };
-    if (inApp) window.addEventListener("hashchange", go);
-    return () => window.removeEventListener("hashchange", go);
+    const follow = (event: MouseEvent) => {
+      if (
+        !guard.current ||
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+      const link = event.composedPath().find((node) => node instanceof HTMLAnchorElement);
+      if (!link || link.target || link.download || link.href === location.href) return;
+      const href = link.href;
+      event.preventDefault();
+      guard.current(() => location.assign(href));
+    };
+    window.addEventListener("hashchange", go);
+    window.addEventListener("click", follow);
+    return () => {
+      window.removeEventListener("hashchange", go);
+      window.removeEventListener("click", follow);
+    };
   }, [inApp]);
   useEffect(() => {
     if (location.pathname === "/privacy") return;
@@ -38,7 +69,7 @@ export function useWorkspace() {
       clearInterval(t);
     };
   }, [revision, sample, inApp]);
-  return { hash, data, error, section, id, inApp, reload };
+  return { hash, data, error, section, id, inApp, reload, guard };
 }
 export function useDial(dial: { id: string; incidentId?: string } | null | undefined, reset: () => void, fail: (message: string) => void) {
   useEffect(() => {

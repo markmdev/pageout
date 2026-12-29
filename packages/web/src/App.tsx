@@ -3,10 +3,10 @@ import { Home, Privacy } from "./Home";
 import { Account } from "./Dial";
 import { Brand, Jump, Loading, Notice } from "./Controls";
 import { Button } from "./components/ui/button";
-import { useWorkspace } from "./shared-hooks/workspace";
+import { CallGuard, useWorkspace } from "./shared-hooks/workspace";
 const Workspace = lazy(() => import("./Workspace"));
 export function App() {
-  const { hash, data, error, section, id, inApp, reload } = useWorkspace();
+  const { hash, data, error, section, id, inApp, reload, guard } = useWorkspace();
   if (location.pathname === "/privacy") return <Privacy />;
   if (location.pathname === "/") return <Home data={data} error={error} />;
   if (!inApp || !data)
@@ -31,7 +31,9 @@ export function App() {
   if (data.phone && ["signin", "join", "create"].includes(section!)) return <Account key={hash} type={section!} invite={id} />;
   return (
     <Suspense fallback={<Loading>Opening workspace…</Loading>}>
-      <Workspace key={data.team?.id ?? "sample"} {...{ data, reload, error, section, id, hash }} />
+      <CallGuard value={guard}>
+        <Workspace key={data.team?.id ?? "sample"} {...{ data, reload, error, section, id, hash }} />
+      </CallGuard>
     </Suspense>
   );
 }

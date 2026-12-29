@@ -4,6 +4,16 @@ import { ArrowUp, Grid3X3, LockKeyhole, Mic, MicOff, PhoneOff, PhoneCall } from 
 import type { useCall } from "./shared-hooks/useCall";
 import { cn } from "./components/ui/utils";
 import { Button } from "./components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogTitle,
+  AlertDialogHeader,
+  AlertDialogDescription,
+  AlertDialogCancel,
+  AlertDialogFooter,
+  AlertDialogAction,
+} from "./components/ui/alert-dialog";
 import { Notice } from "./Controls";
 import { Voice } from "./Voice";
 
@@ -68,6 +78,29 @@ export function CallPanel({ call, suggestions }: { call: Call; suggestions: stri
       aria-label="Browser call"
       className="flex max-h-[calc(100dvh-92px)] flex-col overflow-y-auto rounded-[20px] bg-[#12152a] text-white shadow-[0_12px_42px_-14px_#19214655] ring-1 ring-black/10"
     >
+      <AlertDialog
+        open={!!call.leaving}
+        onOpenChange={(open) => {
+          if (!open) call.cancelLeave();
+        }}
+      >
+        <AlertDialogContent className="rounded-2xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>End this call and leave?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pending
+                ? "Hanging up cancels your pending approval. Stay on the call to enter the code."
+                : "Leaving this page will disconnect your browser call."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Stay on call</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" data-testid="confirm" onClick={call.confirmLeave}>
+              Hang up and leave
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <div className="relative isolate shrink-0 overflow-hidden border-b border-white/10 px-4 pt-4 pb-3 sm:px-5">
         <img src="/nightfall.webp" alt="" className="absolute inset-0 -z-10 size-full object-cover object-[50%_74%] opacity-50" />
         <div className="flex items-center gap-2.5">

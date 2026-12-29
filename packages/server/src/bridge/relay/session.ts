@@ -394,7 +394,7 @@ export class RelaySession {
     const w = baseline?.windows[0];
     const impact = w ? w.errors + " of the last " + w.requests + " orders failed." : "I'm checking how many orders failed.";
     await this.say(
-      "Hi Sam, it's PageOut. Checkout is returning errors after " +
+      "Hi Sam, it's PageOut. Checkout is failing after " +
         spokenRelease(incident.suspectRelease ?? BAD_RELEASE) +
         " went out. " +
         impact +
@@ -711,7 +711,7 @@ export class RelaySession {
     await this.say(
       fix
         ? fix.name + ". " + fix.description + ". To confirm, key " + digits + ", then pound. You have one minute."
-        : `Rollback ready: checkout to ${spokenRelease(GOOD_RELEASE)}, and terminate the blocking reconciler. To confirm, key ${digits}, then pound. The code expires in ${expiresInSeconds} seconds. Saying it won't count.`,
+        : `Rollback ready: checkout to ${spokenRelease(GOOD_RELEASE)}, and stop the blocking job. To confirm, key ${digits}, then pound. The code expires in ${expiresInSeconds} seconds. Saying it won't count.`,
       digits,
     );
     return { result: { proposed: true, targetRelease: proposal.targetRelease, expiresInSeconds }, spoken: true };

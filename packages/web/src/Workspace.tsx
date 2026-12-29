@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import {
   Activity,
   ArrowUpRight,
@@ -25,6 +25,7 @@ import { sampleMembers, samples } from "./samples";
 import { Archive, Incidents } from "./Incidents";
 import { Services } from "./Services";
 import { OnCall } from "./OnCall";
+import { CallGuard } from "./shared-hooks/workspace";
 import { IncidentPage } from "./Incident";
 
 const sections = [
@@ -36,6 +37,16 @@ const item = "flex items-center gap-2 rounded-md p-2 text-sm outline-none data-h
 function Switcher({ data }: { data: Workspace }) {
   const { team, phone } = data;
   const { error, run, busy } = useAction();
+  const guard = useContext(CallGuard);
+  const changeWorkspace = (path: string, body: object) => {
+    const change = () =>
+      run(async () => {
+        await api("workspace/" + path, body);
+        location.assign("/app");
+      });
+    if (guard?.current) guard.current(change);
+    else void change();
+  };
   return (
     <div>
       <DropdownMenu.Root>
@@ -64,17 +75,7 @@ function Switcher({ data }: { data: Workspace }) {
               </DropdownMenu.Item>
             )}
             {data.teams?.map((t) => (
-              <DropdownMenu.Item
-                key={t.id}
-                className={item}
-                disabled={busy}
-                onSelect={() =>
-                  run(async () => {
-                    await api("workspace/switch", { team: t.id });
-                    location.assign("/app");
-                  })
-                }
-              >
+              <DropdownMenu.Item key={t.id} className={item} disabled={busy} onSelect={() => changeWorkspace("switch", { team: t.id })}>
                 <span className="wrap-anywhere">{t.name}</span>
                 {t.id === team?.id && <Check className="ml-auto" />}
               </DropdownMenu.Item>
@@ -97,16 +98,7 @@ function Switcher({ data }: { data: Workspace }) {
               </>
             )}
             {data.member && (
-              <DropdownMenu.Item
-                className={item}
-                disabled={busy}
-                onSelect={() =>
-                  run(async () => {
-                    await api("workspace/logout", {});
-                    location.assign("/app");
-                  })
-                }
-              >
+              <DropdownMenu.Item className={item} disabled={busy} onSelect={() => changeWorkspace("logout", {})}>
                 <LogOut />
                 Sign out
               </DropdownMenu.Item>
@@ -261,7 +253,7 @@ export default function WorkspaceView({
           {section === "services" ? (
             <Services {...shared} id={id} services={data.services ?? samples} />
           ) : section === "on-call" ? (
-            <OnCall key={members.map((m) => m.id).join()} members={members} {...shared} />
+            <OnCall members={members} {...shared} />
           ) : ["create", "signin", "join", "sample"].includes(section ?? "") ? (
             <div className="mx-auto max-w-lg">
               <Back />

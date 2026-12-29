@@ -65,6 +65,9 @@ const steps = [
 const shell = "mx-auto w-full max-w-[1272px] px-5 sm:px-10 lg:px-14";
 const heading = "font-display text-[34px] font-bold leading-[1.13] tracking-[-.05em] text-balance sm:text-[46px]";
 const intro = "mt-5 max-w-lg text-[17px] leading-7 text-muted-foreground";
+function scrollToSection(section: HTMLElement | null) {
+  if (section && location.hash === "#" + section.id) section.scrollIntoView();
+}
 function Header() {
   return (
     <header className={cn(shell, "flex h-19 items-center justify-between gap-6 text-white sm:h-22")}>
@@ -74,7 +77,7 @@ function Header() {
           ["how", "How it works"],
           ["setup", "Setup"],
           ["pricing", "Pricing"],
-          ["faq", "FAQ"],
+          ["questions", "FAQ"],
         ].map(([id, title]) => (
           <a key={id} href={"/#" + id} className="hover:text-white">
             {title}
@@ -164,7 +167,7 @@ export function Home({ data, error }: { data?: Workspace; error: string }) {
             <Showcase />
           </div>
         </div>
-        <section id="how" className={cn(shell, "py-20 sm:py-28")}>
+        <section ref={scrollToSection} id="how" className={cn(shell, "py-20 sm:py-28")}>
           <div className="grid items-center gap-10 lg:grid-cols-[.85fr_1fr] lg:gap-20">
             <div>
               <h2 className={heading}>
@@ -173,7 +176,7 @@ export function Home({ data, error }: { data?: Workspace; error: string }) {
                 Then what?
               </h2>
               <p className={intro}>
-                You still have to find your laptop and work out what changed. PageOut has already looked by the time you say hello.
+                You still have to find your laptop and work out what changed. With PageOut, you can ask while it checks the impact.
               </p>
               <p className={intro}>
                 Ask what you’d ask a teammate. Interrupt whenever you like. Answers come from your runbook, release log and live checks.
@@ -201,7 +204,7 @@ export function Home({ data, error }: { data?: Workspace; error: string }) {
             ))}
           </div>
         </section>
-        <section id="setup" className="bg-[#f5f6fb]">
+        <section ref={scrollToSection} id="setup" className="bg-[#f5f6fb]">
           <div className={cn(shell, "grid gap-12 py-20 lg:grid-cols-2 lg:py-24")}>
             <div>
               <h2 className={heading}>Start with one service</h2>
@@ -231,8 +234,8 @@ export function Home({ data, error }: { data?: Workspace; error: string }) {
             </ol>
           </div>
         </section>
-        <section id="pricing" className={cn(shell, "py-20 sm:py-24")}>
-          <h2 id="price" className={cn(heading, "mx-auto max-w-[620px] text-center")}>
+        <section ref={scrollToSection} id="pricing" className={cn(shell, "py-20 sm:py-24")}>
+          <h2 ref={scrollToSection} id="price" className={cn(heading, "mx-auto max-w-[620px] text-center")}>
             Pay for the people who carry the pager
           </h2>
           <p className={cn(intro, "mx-auto text-center")}>Both plans are free during early access. We’ll tell you before that changes.</p>
@@ -259,8 +262,10 @@ export function Home({ data, error }: { data?: Workspace; error: string }) {
             ))}
           </div>
         </section>
-        <section id="faq" className={cn(shell, "grid gap-10 border-t py-16 lg:grid-cols-[.65fr_1fr] lg:py-24")}>
-          <h2 className={heading}>Questions</h2>
+        <section ref={scrollToSection} id="questions" className={cn(shell, "grid gap-10 border-t py-16 lg:grid-cols-[.65fr_1fr] lg:py-24")}>
+          <h2 ref={scrollToSection} id="faq" className={heading}>
+            Questions
+          </h2>
           <Accordion type="single" collapsible>
             {questions.map(([q, a]) => (
               <AccordionItem key={q} value={q!}>
@@ -292,7 +297,7 @@ const policies = [
   [
     Radio,
     "Sample calls",
-    "We use your number to place the call you request. PageOut keeps a scrambled identifier for call limits. Press 9 at the start of a call and we keep that identifier to prevent further calls.",
+    "We use your number for the call you request and keep a scrambled identifier to enforce daily limits. If you press 9 to opt out, we also keep that identifier to prevent further calls.",
   ],
   [
     Users,
@@ -312,7 +317,14 @@ const policies = [
   [
     CalendarClock,
     "Contact and deletion",
-    "To leave a workspace, ask a teammate to remove you under On call. This deletes your membership and ends your access. Incident records stay with the team. For a copy or deletion of a record, contact the person who runs your PageOut installation and give them the incident number.",
+    <>
+      To leave a workspace, ask a teammate to remove you under On call. Incident records stay with the team. If you’re the only member or
+      need a copy or deletion of a record, email{" "}
+      <a className="text-primary underline underline-offset-2" href="mailto:mark@nowotarski.dev">
+        mark@nowotarski.dev
+      </a>
+      . Include the incident number for record requests.
+    </>,
   ],
 ] as const;
 export function Privacy() {
