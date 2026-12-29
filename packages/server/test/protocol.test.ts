@@ -2,9 +2,9 @@ import { thresholdsFromEnv } from "../src/probe/service.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseInbound } from "../src/bridge/relay/protocol.ts";
-import { classify, classifyAlert, spokenDigits } from "../src/bridge/relay/intents.ts";
+import { asksAboutNotes, classify, classifyAlert, spokenDigits } from "../src/bridge/relay/intents.ts";
 import { admissionIdFromClient, clientIdentity, relaySignatureUrl, relayTwiml, rejectTwiml, RELAY_ATTRIBUTES, signTwilioRequest, validateTwilioSignature } from "../src/bridge/twilio.ts";
-import { verifyAlertSignature, signAlert } from "../src/bridge/alerts.ts";
+import { testAlert, verifyAlertSignature, signAlert } from "../src/bridge/alerts.ts";
 import { judgeWindow } from "../src/probe/runs.ts";
 import { percentile } from "../src/probe/load.ts";
 
@@ -174,4 +174,43 @@ await test("a probe window passes only with the expected release, enough request
   assert.equal(judgeWindow({ ...base, requests: 99 }, t, "v2.14.1").passed, false);
   assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 99), 10);
   assert.equal(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 50), 5);
+});
+
+await test("asking for handoff instructions does not request a transfer, even without question punctuation", () => {
+  for (const text of ["Escalation contact", "Escalation path", "When should I hand off", "Which team should I hand off to", "Should I hang up?", "Hand off?"]) {
+    assert.equal(asksAboutNotes(classifyAlert(text), text), true, text);
+  }
+});
+
+await test("pasted alert display fields fit the briefing without shortening the attached evidence", () => {
+  const long = "Queue latency ".repeat(18) + "in the east shard";
+  const cases = [
+    { labels: { alertname: "QueueHigh", job: "monitoring/kube-prometheus" }, service: "monitoring/kube-prometheus", summary: "Backlog high" },
+    { labels: { alertname: "QueueHigh", service: "payments/api" }, service: "payments/api", summary: "Retry payments\n" },
+    { labels: { alertname: "node:cpu:high" }, service: "node:cpu:high", summary: "Too many retries\nCheck the queue" },
+    { labels: { alertname: "QueueHigh", service: "api-" + "x".repeat(75) }, service: "api-", summary: long },
+    { labels: { alertname: "QueueHigh", service: "worker" }, service: "worker", summary: "x".repeat(198) + "📦 retries" },
+  ];
+  for (const { labels, service, summary } of cases) {
+    const context = JSON.stringify({ version: "4", receiver: "team-east", alerts: [{ status: "firing", labels, annotations: { summary }, fingerprint: "feed-42" }] });
+    const row = testAlert({ context }).alerts[0]!;
+    assert.ok(row.labels.service!.startsWith(service) && row.labels.service!.length <= 63);
+    assert.ok(row.annotations.summary!.startsWith(summary.slice(0, 6)) && row.annotations.summary!.length <= 200);
+    assert.doesNotMatch(row.annotations.summary!, /\s{2,}|[\r\n]|[\uD800-\uDFFF]/u);
+    for (const field of [...Object.values(labels), summary, "team-east", "feed-42"]) assert.ok(row.annotations.description!.includes(field), field);
+  }
+});
+
+await test("a single exported alert opens from an array and invalid or grouped exports are refused", () => {
+  const one = { labels: { alertname: "JobLag", job: "workers", severity: "critical" }, annotations: { summary: "Imports delayed" } };
+  for (const status of ["firing", { state: "active", silencedBy: [], inhibitedBy: [] }, undefined]) {
+    const row = testAlert({ context: JSON.stringify([{ ...one, status }], null, 2) }).alerts[0]!;
+    assert.equal(row.labels.service, "workers");
+    assert.equal(row.labels.severity, "sev1");
+    assert.equal(row.annotations.summary, one.annotations.summary);
+    assert.ok(row.annotations.description!.includes(one.labels.alertname));
+  }
+  for (const context of ["[", "[]", "[null]", JSON.stringify([one, one]), JSON.stringify([{ ...one, status: "resolved" }])]) {
+    assert.throws(() => testAlert({ context }), { status: 400 });
+  }
 });

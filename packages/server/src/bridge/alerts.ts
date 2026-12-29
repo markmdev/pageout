@@ -69,6 +69,13 @@ export function checkoutAlert(release: string, startsAt = new Date().toISOString
   };
 }
 
+function displayLine(value: string, limit: number): string {
+  const line = value.replace(/[\s\p{Cc}]+/gu, " ").trim();
+  if (line.length <= limit) return line;
+  const prefix = line.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "");
+  return prefix.replace(/\s+\S*$/, "") + "…";
+}
+
 function pastedAlert(text: string) {
   let payload;
   try {
@@ -76,11 +83,14 @@ function pastedAlert(text: string) {
   } catch {
     throw new HttpError(400, "invalid_alert_json");
   }
+  const exported = Array.isArray(payload);
+  if (exported) payload = { alerts: payload };
   if (!Array.isArray(payload?.alerts) || (payload.version != null && String(payload.version) !== "4")) throw new HttpError(400, "invalid_alert_json");
   if (payload.alerts.length !== 1 || payload.truncatedAlerts) throw new HttpError(400, "single_alert_required");
-  const alert = payload.alerts[0];
-  if (payload.status === "resolved" || (alert?.status && alert.status !== "firing")) throw new HttpError(400, "not_firing");
-  const { labels, annotations = {}, startsAt } = alert ?? {};
+  const { alerts, ...envelope } = payload;
+  const { labels, annotations = {}, ...alert } = alerts[0] ?? {};
+  const active = exported && alert.status?.state === "active";
+  if (payload.status === "resolved" || (alert.status && alert.status !== "firing" && !active)) throw new HttpError(400, "not_firing");
   for (const fields of [labels, annotations]) {
     if (!fields || typeof fields !== "object" || Array.isArray(fields) || Object.values(fields).some((v) => typeof v !== "string" || v.includes("\0"))) {
       throw new HttpError(400, "invalid_alert_json");
@@ -88,12 +98,13 @@ function pastedAlert(text: string) {
   }
   if (!labels.alertname && !annotations.summary) throw new HttpError(400, "invalid_alert_json");
   const severity = labels.severity?.toLowerCase();
-  const notes = [...Object.entries(labels), ...Object.entries(annotations), ...(typeof startsAt === "string" ? [["startsAt", startsAt]] : [])]
-    .map(([name, value]) => name + ": " + value).join("\n");
+  const notes = [labels, annotations, alert, envelope].flatMap((fields) =>
+    Object.entries(fields).map(([name, value]) => name + ": " + (typeof value === "string" ? value : JSON.stringify(value))),
+  ).join("\n");
   if (notes.includes("\0")) throw new HttpError(400, "invalid_alert_json");
   return {
-    serviceName: labels.service || labels.job || labels.alertname,
-    summary: annotations.summary || labels.alertname,
+    serviceName: displayLine(labels.service || labels.job || labels.alertname || "", 63) || "On-call",
+    summary: displayLine(annotations.summary?.trim() || labels.alertname || "", 200),
     severity: severity === "critical" ? "sev1" : severity === "warning" ? "sev3" : severity === "info" ? "sev5" : severity,
     notes,
   };
@@ -104,12 +115,12 @@ export function testAlert(input: unknown): AlertmanagerPayload {
   if (fields.context != null && typeof fields.context !== "string") throw new HttpError(400, "invalid_context");
   const context = String(fields.context ?? "").trim();
   if (context.length > 8000 || context.includes("\0")) throw new HttpError(400, "invalid_context");
-  const pasted = context.startsWith("{") ? pastedAlert(context) : null;
-  const serviceName = fields.serviceName || pasted?.serviceName || (context ? "On-call" : undefined);
+  const pasted = context.startsWith("{") || context.startsWith("[") ? pastedAlert(context) : null;
+  const serviceName = pasted?.serviceName ?? fields.serviceName ?? (context ? "On-call" : undefined);
   const firstLine = context.split(/\r?\n/)[0]!.trim();
-  const summary = fields.summary || pasted?.summary || (firstLine.length > 200 ? "Runbook notes" : firstLine);
+  const summary = pasted?.summary ?? fields.summary ?? (firstLine.length > 200 ? "Runbook notes" : firstLine);
   const severity = pasted?.severity && /^sev[1-5]$/.test(pasted.severity) ? pasted.severity : fields.severity ?? (context ? "sev3" : undefined);
-  if (typeof serviceName !== "string" || !/^[a-z0-9][a-z0-9 ._-]{0,62}$/i.test(serviceName.trim())) throw new HttpError(400, "invalid_service_name");
+  if (typeof serviceName !== "string" || (!pasted && !/^[a-z0-9][a-z0-9 ._-]{0,62}$/i.test(serviceName.trim()))) throw new HttpError(400, "invalid_service_name");
   if (typeof summary !== "string" || !summary.trim() || summary.trim().length > 200 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(summary)) throw new HttpError(400, "invalid_summary");
   if (typeof severity !== "string" || !/^sev[1-5]$/i.test(severity)) throw new HttpError(400, "invalid_severity");
   return {

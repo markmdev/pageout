@@ -596,3 +596,34 @@ await test("restaging leaves only one current checkout and preserves failed hist
   assert.equal((await request(stack, "incident?incidentId=" + privateId)).status, 404);
   assert.ok(!(await ledger.incident(privateId))?.superseded);
 });
+
+await test("handoff questions on a call with notes get answers and only explicit commands end the call", async (t) => {
+  const stub = await startAnthropicStub();
+  const llm = llmFromEnv({ ANTHROPIC_API_KEY: "stub", PAGEOUT_ANTHROPIC_BASE_URL: stub.url });
+  const stack = await startStack({ llm, trafficRps: 0, tokenDelayMs: 1 });
+  t.after(async () => { await stack.stop(); await close(stub.server); });
+  const contact = "Team " + randomUUID().slice(0, 6);
+  const context = `Queue stalled\nEscalation contact: ${contact}\nHand off after ten minutes.`;
+  stub.reply = (body) => {
+    const notes = JSON.parse(body.messages[0]!.content as string).incidentReference.notes;
+    return { text: [notes.split("\n")[1]] };
+  };
+  const cookie = await owner(stack);
+  for (const command of ["Hand off.", "Escalate this", "Goodbye"]) {
+    const id = await create(stack, cookie, { context });
+    const call = await pickup(stack, cookie, id);
+    const handoffs = async () => (await stack.bridge.ledger.timeline(id)).filter((event) => event.kind === "handoff_prepared");
+    for (const question of ["Escalation contact?", "Escalation path?", "When should I hand off?", "Which team should I hand off to?", "Don't hand off yet."]) {
+      const answer = await call.ask(question);
+      assert.ok(answer.includes(contact), question);
+      assert.equal(lastUserText(stub.requests.at(-1)!.body), question);
+      assert.deepEqual(stub.requests.at(-1)!.body.tools, []);
+      assert.equal((await handoffs()).length, 0);
+    }
+    const before = stub.requests.length;
+    await call.ask(command);
+    await call.waitForHandoff();
+    assert.equal(stub.requests.length, before);
+    assert.equal((await handoffs()).length, 1, command);
+  }
+});

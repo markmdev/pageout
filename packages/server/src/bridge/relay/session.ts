@@ -403,11 +403,10 @@ export class RelaySession {
 
   private async handleAlert(text: string): Promise<void> {
     const intent = classifyAlert(text);
-    this.turnIntent = intent;
-    this.note("intent", { text, intent });
-    if (this.reference && asksAboutNotes(intent, text)) {
-      return this.deps.planner.plan({ ...this.turn(text, { kind: "unknown" }), reference: this.reference });
-    }
+    const reference = this.reference && asksAboutNotes(intent, text) ? this.reference : undefined;
+    this.turnIntent = reference ? "notes" : intent;
+    this.note("intent", { text, intent: this.turnIntent });
+    if (reference) return this.deps.planner.plan({ ...this.turn(text, { kind: "unknown" }), reference });
     switch (intent) {
       case "handoff":
         await this.handoff();

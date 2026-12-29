@@ -13,9 +13,9 @@ const COPIED_FOR_MS = 2000;
 const REFUSED: Record<string, string> = {
   open_test_limit: "You have as many test alerts open as PageOut allows. Answer one, hand it off and take the handoff, then send another.",
   invalid_service_name: "Start with a letter or number. Use letters, numbers, spaces, dots, dashes or underscores, up to 63 characters.",
-  invalid_alert_json: "Paste an Alertmanager v4 payload with labels and an alert name or summary.",
+  invalid_alert_json: "Paste one Alertmanager alert with labels and a name or summary. Use a v4 webhook payload or an API array.",
   single_alert_required: "Paste one firing alert at a time, without truncated alerts.",
-  not_firing: "This alert has already cleared. Choose a firing alert.",
+  not_firing: "Choose an alert that is currently firing.",
   invalid_context: "Use up to 8,000 characters of plain text or Alertmanager JSON.",
   invalid_summary: "Keep the summary to one line of 200 characters or fewer.",
 };

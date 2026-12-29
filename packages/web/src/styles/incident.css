@@ -40,7 +40,8 @@ h1{font:600 26px/1.12 var(--sans);letter-spacing:-.012em;text-wrap:balance}
 .norunbook{overflow-wrap:anywhere;font-size:13.5px;color:var(--mut)}
 .norunbook span{display:block;max-width:62ch;text-wrap:pretty}
 .norunbook .reference-notes{margin-top:8px;max-height:10.5em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);font:400 15px/1.5 var(--sans);scrollbar-width:thin}
-.app[data-call="ended"] .activity{max-height:142px;flex-shrink:1}
+.app[data-call="ended"] .activity{flex:none}
+.app[data-call="ended"] .activity:has(+ .call){max-height:142px;flex-shrink:1}
 .app[data-call="ended"] .call{min-height:100px}
 .app[data-call="ended"] .left{overflow-y:auto;scrollbar-width:thin}
 .final-chart{display:flex;align-items:center;gap:6px;padding:14px;border:1px solid var(--line);border-radius:10px}

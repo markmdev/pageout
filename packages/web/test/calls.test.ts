@@ -6,6 +6,7 @@ import { callFailure } from "../src/browserCall.ts";
 import { Handset } from "../src/components/Handset.tsx";
 import { SimulatedCall } from "../src/components/CallError.tsx";
 import { Connect } from "../src/components/Connect.tsx";
+import { IncidentList } from "../src/components/IncidentList.tsx";
 import { Stages } from "../src/components/Hero.tsx";
 import { Pickup, restageFailure } from "../src/components/Pickup.tsx";
 import { alertStatus, type PlainSnapshot } from "../src/incidentCopy.ts";
@@ -198,4 +199,25 @@ test("a Hang up that fails is shown beside the live Hang up button", () => {
 test("a second responder who restages the same incident is told a newer one is open", () => {
   expect(restageFailure(new ApiError(409, "not_current_checkout"))).toBe("A newer checkout incident is already open. Pick it from the list.");
   expect(restageFailure(new ApiError(500, "internal_error"))).toBe("The new incident did not open: 500 internal_error");
+});
+
+test("the queue collapses earlier checkout attempts but reveals a selected past run", () => {
+  const current = { ...plain().incident, source: "public" as const, service: "checkout-service" };
+  const recent = { ...current, id: "INC-899", superseded: true, stage: "verify_failed" as const };
+  const previous = { ...recent, id: "INC-898", stage: "resolved" as const, resolvedAt: current.openedAt };
+  const oldest = { ...recent, id: "INC-897" };
+  const recorded = { ...previous, id: "INC-896", source: "recorded" as const };
+  const privateAlert = { ...plain().incident, id: "INC-901" };
+  const incidents = [privateAlert, current, recent, previous, recorded, oldest];
+  const render = (selectedId: string) => renderToStaticMarkup(createElement(IncidentList, {
+    queue: { incidents, stale: false, proof: null, refresh() {} },
+    selectedId, hrefFor: (id) => "#" + id, onOpen() {}, onSendTest() {}, onCreated() {},
+  }));
+  const html = render(current.id);
+  const group = html.match(/<details\b[^>]*>[\s\S]*?<\/details>/)?.[0];
+  expect(group).toBeDefined();
+  expect(group).not.toMatch(/<details[^>]*\bopen\b/);
+  expect(group?.match(/href="#INC-\d+"/g)).toEqual([`href="#${previous.id}"`, `href="#${oldest.id}"`]);
+  for (const { id } of incidents) expect(html.split(`href="#${id}"`)).toHaveLength(2);
+  expect(render(previous.id)).toMatch(/<details[^>]*\bopen\b/);
 });

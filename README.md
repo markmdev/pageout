@@ -21,9 +21,9 @@ Open [PageOut](http://127.0.0.1:4100/). On desktop, **Incidents** keeps the queu
 
 ## Connect an alert source
 
-**Ask about your own alert.** Paste runbook notes or one firing Alertmanager v4 payload on the first screen, then choose **Open incident** and **Answer the page**. Use sample data without secrets. The server stores the notes with the incident. When a model is configured, questions can send the notes, service, summary, severity and conversation to that model. It has no tools on this call. The local rules router can read a short excerpt.
+**Ask about your own alert.** Paste runbook notes, a v4 webhook payload with one firing alert, or an Alertmanager API array with one active alert on the first screen, then choose **Open incident** and **Answer the page**. Use sample data without secrets. The server stores the notes with the incident. When a model is configured, questions can send the notes, service, summary, severity and conversation to that model. It has no tools on this call. The local rules router can read a short excerpt.
 
-For example, paste the following and ask which region to check.
+For example, paste the following and ask which region to check. You can also ask about the escalation path in your notes. Say “Hand off” when you want to leave the briefing for the next responder.
 
 ```json
 {"version":"4","alerts":[{"status":"firing","labels":{"service":"Media worker","alertname":"QueueHigh","severity":"sev2","region":"eu-west-2"},"annotations":{"summary":"Video processing is delayed","description":"Check the oldest job before restarting the queue."}}]}

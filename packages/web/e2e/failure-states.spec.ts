@@ -78,3 +78,24 @@ test("after a clean run the hero's p99 is the labelled worst window and matches 
   await expect(page.getByTestId("handoff")).toContainText("worst p99 103 ms");
   await shot(page, testInfo.project.name, "6d-resolved-worst-p99");
 });
+
+test("a past incident without a transcript shows all recent activity without an inner scroll", async ({ page }) => {
+  const run = verifyRun("finished", [measured(1, 21), measured(2, 15), measured(3, 10)]);
+  const call = { actor: "primary-oncall", callSid: "CA…2397" };
+  await showIncidentAs(page, (real) => ({
+    ...real,
+    incident: { ...real.incident!, stage: "resolved", superseded: true, targetRelease: GOOD },
+    timeline: [
+      { ...entry("call_started"), ...call },
+      entry("keypad_confirmed"), applied(), entry("verified", { receiptId: run.receipt.id }),
+      { ...entry("call_ended"), ...call },
+    ],
+    proposals: [consumed], actuations: { attempts: 1, completed: 1 }, receipts: [...real.receipts, run],
+  }));
+  await expect(page.getByTestId("call-status")).toBeVisible();
+  await expect(page.getByTestId("transcript")).toHaveCount(0);
+  const activity = page.locator(".activity");
+  await expect(activity.getByRole("listitem")).toHaveCount(5);
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(() => activity.evaluate((box) => box.scrollHeight <= box.clientHeight)).toBe(true);
+});

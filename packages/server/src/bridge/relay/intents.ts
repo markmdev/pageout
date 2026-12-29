@@ -85,7 +85,10 @@ export function classifyAlert(raw: string) {
   return "unknown";
 }
 
+const HANDOFF_COMMAND = /^(?:please )?(?:(?:hand ?off|hand ?over|hand it over|escalate)(?: (?:this|it|the alert|the incident))?(?: to (?:the )?(?:secondary|next)(?: responder)?)?|brief (?:the )?(?:next|secondary)(?: responder)?|goodbye|bye|hang up|that['’]s all)(?: now|,? please)?[.!]*$/i;
+
 export function asksAboutNotes(intent: ReturnType<typeof classifyAlert>, text: string): boolean {
+  if (intent === "handoff") return !HANDOFF_COMMAND.test(text.trim());
   if (intent === "status") return !/^(?:what(?:'s| is) (?:the )?)?(?:alert |incident )?status[?.! ]*$/i.test(text);
   if (intent === "opened") return /\b(start|started|began|firing)\b/i.test(text);
   if (intent === "brief") return /\bwhat happened\b/i.test(text);
