@@ -178,18 +178,46 @@ export class Services {
     ]);
     return { id: row.rows[0].id, token };
   }
-  async retireRequest(service: string, id: string) {
-    const removed = await this.db.query("DELETE FROM pageout.requests WHERE id=$1 AND service=$2 AND NOT retired", [id, service]);
-    if (!removed.rowCount) throw new HttpError(404, "request_missing");
-    const cleared = await this.db.query(
-      "UPDATE pageout.proposals SET status='superseded',decided_at=now() WHERE action=$1 AND status='pending' RETURNING incident_id",
-      [id],
-    );
-    for (const row of cleared.rows) {
-      await this.db.query("UPDATE pageout.incidents SET stage='diagnosing' WHERE id=$1 AND stage='proposed'", [row.incident_id]);
-      this.ledger.notify(row.incident_id);
+  private async editRequests(service: string, previous: unknown, insert?: (client: pg.PoolClient) => Promise<void>) {
+    const client = await this.db.connect();
+    const changed: string[] = [];
+    try {
+      await client.query("BEGIN");
+      if (previous) {
+        const removed = await client.query("DELETE FROM pageout.requests WHERE id=$1 AND service=$2 AND NOT retired", [previous, service]);
+        if (!removed.rowCount) throw insert ? new HttpError(409, "request_changed") : new HttpError(404, "request_missing");
+        const cleared = await client.query<{ incident_id: string }>(
+          "UPDATE pageout.proposals SET status='superseded',decided_at=now() WHERE action=$1 AND status='pending' RETURNING incident_id",
+          [previous],
+        );
+        const running = await client.query(
+          `SELECT FROM pageout.proposals p JOIN pageout.incidents i ON i.id=p.incident_id
+           WHERE p.action=$1 AND i.stage IN ('confirmed','applying')
+             AND p.id=(SELECT id FROM pageout.proposals WHERE incident_id=i.id AND status='consumed' ORDER BY decided_at DESC LIMIT 1)`,
+          [previous],
+        );
+        if (running.rowCount) throw new HttpError(409, "fix_running");
+        for (const { incident_id: id } of cleared.rows) {
+          await this.ledger.transition(id, "diagnosing", client);
+          await this.ledger.record(id, "proposal_cleared", "PageOut", "The saved fix changed. Approval canceled.", {}, null, client);
+          changed.push(id);
+        }
+      }
+      await insert?.(client);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
     }
+    for (const id of changed) this.ledger.notify(id);
   }
+
+  async retireRequest(service: string, id: string) {
+    await this.editRequests(service, id);
+  }
+
   async saveRequest(service: Service, body: Record<string, unknown>) {
     const name = field(body.name, 64),
       description = field(body.description, 250),
@@ -208,13 +236,7 @@ export class Services {
     await destination(url, this.resolve);
     if (key && [url, name, description].some((text) => text.includes(key))) throw new HttpError(400, "invalid_key");
     const id = randomUUID();
-    const client = await this.db.connect();
-    try {
-      await client.query("BEGIN");
-      if (body.replace) {
-        const retired = await client.query("DELETE FROM pageout.requests WHERE service=$1 AND id=$2 AND NOT retired", [service.id, body.replace]);
-        if (!retired.rowCount) throw new HttpError(409, "request_changed");
-      }
+    await this.editRequests(service.id, body.replace, async (client) => {
       await client.query("INSERT INTO pageout.requests(id,service,kind,name,description,url,payload,credential) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", [
         id,
         service.id,
@@ -225,14 +247,8 @@ export class Services {
         this.vault.seal(payload, id + ":payload"),
         this.vault.seal(key, id),
       ]);
-      await client.query("COMMIT");
-      return { id };
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
+    return { id };
   }
   async release(service: string, version: unknown) {
     await this.db.query("INSERT INTO pageout.releases(service,version) VALUES($1,$2)", [service, field(version, 100)]);

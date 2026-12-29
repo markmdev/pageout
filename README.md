@@ -63,7 +63,7 @@ The sample tools read locks, read incident status, prepare a proposal, retry ver
 
 ## Approval
 
-Each four-digit code expires after 60 seconds. A row lock binds consumption to the proposal, incident, call, role and session. Three wrong codes cancel it. A new call clears an outstanding proposal. A replaced action receives a new ID, so a pending approval cannot execute its replacement.
+Each four-digit code expires after 60 seconds. A row lock binds consumption to the proposal, incident, call, role and session. Three wrong codes cancel it. A new call clears an outstanding proposal. Removing or replacing a fix cancels its pending approvals. The new action needs a fresh proposal and keypad confirmation. An approved fix must finish running before it can be edited.
 
 Spoken numbers, a spoken “yes”, a caller-ID claim, a request to bypass approval and HTTP approval cannot run a fix. Replaying a consumed code has no effect. The saved POST receives an idempotency key. A code confirms a decision by someone holding the phone. It cannot prove the identity of that person.
 

@@ -53,6 +53,14 @@ export class KeypadConfirmations {
     const client = await this.db.connect();
     try {
       await client.query("BEGIN");
+      if (input.fix) {
+        const saved = await client.query(
+          `SELECT FROM pageout.requests r JOIN pageout.incidents i ON i.service_id=r.service
+           WHERE i.id=$1 AND r.id=$2 AND r.kind='fix' AND NOT r.retired FOR KEY SHARE OF r`,
+          [input.incidentId, action],
+        );
+        if (!saved.rowCount) throw new Error("The requested fix has changed");
+      }
       await client.query("UPDATE pageout.proposals SET status = 'superseded', decided_at = clock_timestamp() WHERE incident_id = $1 AND status = 'pending'", [input.incidentId]);
       const row = (
         await client.query(

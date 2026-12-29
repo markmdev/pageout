@@ -76,6 +76,8 @@ const errors: Record<string, string> = {
   conflict: "That name is already in use.",
   invalid_number: "Enter a complete US or Canadian phone number, like +1 415 555 0134.",
   unsupported_number: "Use a standard US or Canadian phone number. We can’t call toll-free or premium numbers.",
+  fix_running: "This fix is running. Wait for it to finish before changing it.",
+  request_changed: "This action has changed. Reopen the service to see the latest version.",
   country: "We can call the US and Canada. Try a browser call instead.",
   phone_unavailable: "Phone calls are unavailable right now. Try the browser instead.",
   call_limit: "You’ve reached the call limit. Try tomorrow or talk in the browser.",
