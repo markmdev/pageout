@@ -58,8 +58,14 @@ test("rotation advances weekly and cover excludes the person away", () => {
 
 test("two verified teammates take a group alert, hand off and recover once by keypad", async (t) => {
   const calls: { params: URLSearchParams; sid: string }[] = [];
+  const stopped = new Map<string, string>();
   const rest = createServer(async (req, res) => {
     const params = new URLSearchParams(await readBody(req));
+    const update = /\/Calls\/(CA[0-9a-f]{32})\.json$/i.exec(req.url ?? "");
+    if (update && req.headers.authorization?.startsWith("Basic ")) {
+      stopped.set(update[1]!, params.get("Status") ?? "");
+      return res.writeHead(200).end("{}");
+    }
     if (!req.url?.endsWith("/Calls.json") || !req.headers.authorization?.startsWith("Basic ")) return res.writeHead(400).end();
     const id = sid("CA");
     calls.push({ params, sid: id });
@@ -114,6 +120,7 @@ test("two verified teammates take a group alert, hand off and recover once by ke
         code: string;
         team: { id: string };
         order: string[];
+        identity: string;
         invite: string;
         token: string;
         services: unknown[];
@@ -283,6 +290,27 @@ test("two verified teammates take a group alert, hand off and recover once by ke
   const repeated = await second(path + "alerts", group, 201, service.token);
   assert.notEqual(repeated.incidents[0]!.incidentId, incidentId);
   assert.equal(repeated.incidents[1]!.created, false);
+  const nextId = repeated.incidents[0]!.incidentId;
+  const ringing = calls.length - 1;
+  const token = await first("voice-token", { incidentId: nextId, role: "primary-oncall" });
+  assert.equal(stopped.size, 0);
+  const browserDial = await sim.dialSdk(token.identity);
+  const browserLine = await sim.openRelay(browserDial);
+  await browserLine.waitForReplyEnd(0);
+  const pending = codeFrom(await ask(browserLine, "deploy previous release"));
+  await hook(ringing, "/status", { CallStatus: "no-answer" });
+  assert.equal(calls.length, ringing + 1, "a late callback after browser pickup must not page another teammate");
+  assert.equal(stopped.get(calls[ringing]!.sid), "canceled");
+  assert.doesNotMatch(await hook(ringing, "/answer", { SpeechResult: "hello" }), /ConversationRelay/);
+  const browserProposal = await bridge.keypad.pending(nextId);
+  assert.equal(browserProposal?.callSid, browserDial.callSid);
+  assert.ok(pending.length === 4);
+  browserLine.prompt("hand off");
+  await browserLine.waitForEnd();
+  assert.equal(calls.length, ringing + 2);
+  assert.equal(calls.at(-1)!.params.get("To"), phones[1]);
+  await browserLine.close();
+  await sim.connectAction(browserDial.callSid, browserLine.setup.sessionId, "completed");
   await sam.close();
   await priya.close();
   await first("workspace/logout", {});

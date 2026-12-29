@@ -106,6 +106,10 @@ export class RelayServer {
         if (incident.superseded) return reject("not_current_checkout");
         if (incident.stage === "handed_off") return reject("incident_handed_off");
         if (this.bySid(setup.callSid)) return reject("duplicate_initial_setup");
+        if (incident.serviceId && admission.route === "voice_sdk" && !(await this.deps.phones.answerInBrowser(incident.id, setup.callSid))) {
+          await this.deps.admissions.end(setup.callSid,"page_already_answered");
+          return reject("page_already_answered");
+        }
         session = new RelaySession(this.deps, setup, admission.role, incident, admission.deadlineAt);
         this.sessions.set(setup.sessionId, session);
         session.armCutoff();

@@ -49,7 +49,7 @@ flowchart LR
   P -->|Independent checks| H[Health endpoint]
 ```
 
-The Node 24 TypeScript server owns authorization, call state, customer requests and recovery. The React and Vite client reads incident records and follows live events. PostgreSQL holds each proposal and the incident history across restarts. The sample uses a real checkout service, traffic generator and separate HTTP load generator. A database job holds a products-table lock after the bad release. The sample rollback switches to the previous release, stops the blocker and warms checkout connections.
+The Node 24 TypeScript server owns authorization, call state, customer requests and recovery. The React and Vite client reads incident records and follows live events. PostgreSQL holds each proposal and the incident history across restarts. The sample uses a real checkout service, traffic generator and separate HTTP load generator. A sample begins only when a caller requests it. A database job holds a products-table lock after the bad release. The sample rollback switches to the previous release, stops the blocker and warms checkout connections.
 
 ## Turn-taking and interruptions
 
@@ -86,7 +86,7 @@ The prior hosted total was 6 passes in 14 runs. Connection warm-up has local evi
 ## When things fail
 
 - With `applicationReconnect`, a dropped socket can rejoin the same live session without extending the code deadline. A new call requires a new approval.
-- Voicemail and silence advance the call order. After up to three rounds the incident stays open. Call caps can stop the sequence earlier.
+- Voicemail and silence advance the call order. A connected browser call takes ownership of the team page and stops outstanding phone attempts. After up to three rounds the incident stays open. Call caps can stop the sequence earlier.
 - A lost fix response is ambiguous. PageOut leaves the incident open and avoids automatic replay. Check the service before intervening.
 - An interrupted verification is marked incomplete on restart. A failed verification can be retried on the call without repeating the fix.
 - If the service or Twilio is unavailable, escalation can fail. Keep another route for critical alerts.

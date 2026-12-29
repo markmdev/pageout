@@ -134,11 +134,11 @@ export async function incidentRecord(incident: Incident, ledger: Ledger, keypad:
   const applied = history.findLast((t) => t.kind === "rollback_applied" || t.kind === "fix");
   const summary = [
     service + " alert at " + time(incident.openedAt) + ".",
-    before ? before.errors + " of " + before.requests + " orders failed." : incident.title,
+    before ? before.errors + " of " + before.requests + " orders failed." : title.replace(/[.!?]?$/, "."),
     released ? "Latest release " + released + "." : "",
     finding,
     approval ? name(approval) + " approved the fix at " + time(approval.at) + "." : "",
-    applied?.kind === "rollback_applied" ? "Checkout rolled back to " + incident.targetRelease?.replace(/^v/, "") + "." : applied?.summary,
+    applied?.kind === "rollback_applied" ? "Checkout rolled back to " + String(applied.detail.targetRelease).replace(/^v/, "") + "." : applied?.summary,
     recovered && verify ? service + " recovered at " + time(verify.at) + " after three passing checks." : status,
     orders ? orders.errors + " of " + orders.requests + " orders failed after the rollback." : "",
   ]

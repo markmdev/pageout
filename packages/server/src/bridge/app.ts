@@ -624,8 +624,7 @@ export async function createBridge(config: BridgeConfig) {
     if (local && method === "GET" && path === "/api/local/measurements")
       return sendJson(res, 200, await receipts(callerCookie(req), incidentId));
     if (method === "GET" && path === "/api/events") return sse(req, res, incidentId);
-    if (method === "POST" && path === "/api/sandbox/restage") {
-      if (!local && req.headers["x-stage-secret"] !== config.alertSecret) throw new HttpError(404, "not_found");
+    if (local && method === "POST" && path === "/api/sandbox/restage") {
       const body = await readJson<{ incidentId?: string }>(req);
       const requested = body?.incidentId ?? incidentId;
       if (requested !== undefined) await liveIncident(callerCookie(req), requested);

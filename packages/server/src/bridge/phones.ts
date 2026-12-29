@@ -122,7 +122,7 @@ export class Phones {
       const counts = (
         await client.query(
           `SELECT count(*) FILTER(WHERE contact=$1) calls, count(*) FILTER(WHERE visitor=$2) visits,
-        coalesce(sum(cost),0) spend FROM pageout.dials WHERE placed>now()-interval '24 hours'`,
+        coalesce(sum(cost),0) spend FROM pageout.dials WHERE cost>0 AND placed>now()-interval '24 hours'`,
           [contact, input.visitor],
         )
       ).rows[0];
@@ -171,9 +171,59 @@ export class Phones {
       await this.db.query("UPDATE pageout.dials SET state='failed',signup=null,challenge=null WHERE id=$1 AND state='ringing'", [id]);
       throw new HttpError(502, "dial_failed");
     }
-    await this.db.query("UPDATE pageout.dials SET sid=$1 WHERE id=$2 AND sid IS NULL", [sid, id]);
+    const attached = await this.db.query("UPDATE pageout.dials SET sid=$1 WHERE id=$2 AND sid IS NULL RETURNING state", [sid, id]);
+    if (attached.rows[0]?.state === "canceled") {
+      this.stopOutbound(sid, "ringing");
+      return id;
+    }
     if (input.incident) await this.ledger.record(input.incident, "dial", input.member?.name ?? "Sam", "Calling " + (input.member?.name ?? "Sam") + ".", {}, sid);
     return id;
+  }
+
+  private stopOutbound(sid: string, state: string) {
+    void this.control.complete(sid, state === "ringing" ? "canceled" : "completed").catch((error: Error) => {
+      const log = this.config.log ?? console.warn;
+      log("Unable to stop outbound call: " + error.name);
+    });
+  }
+
+  async answerInBrowser(incident: string, sid: string): Promise<boolean> {
+    const client = await this.db.connect();
+    let pending: Dial | undefined;
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('pageout phone budget'))");
+      pending = (
+        await client.query<Dial>("SELECT * FROM pageout.dials WHERE incident=$1 AND member IS NOT NULL AND state IN ('ringing','waiting','answered') FOR UPDATE", [incident])
+      ).rows[0];
+      if (pending?.state === "answered") {
+        await client.query("ROLLBACK");
+        return pending.sid === sid;
+      }
+      if (pending) await client.query("UPDATE pageout.dials SET state='canceled',remaining='{}' WHERE id=$1", [pending.id]);
+      const claim = await client.query(
+        `INSERT INTO pageout.dials(sid,contact,visitor,incident,member,remaining,purpose,cost,deadline,state)
+        SELECT a.call_sid,m.contact,'team:'||m.id,a.incident_id,m.id,'{}','browser',0,a.deadline_at,'answered'
+        FROM pageout.admissions a JOIN pageout.members m ON a.member=m.id
+        WHERE a.call_sid=$1 AND a.incident_id=$2 AND a.status='active' AND a.route='voice_sdk'
+        ON CONFLICT DO NOTHING`,
+        [sid, incident],
+      );
+      if (!claim.rowCount) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    if (pending?.sid) this.stopOutbound(pending.sid, pending.state);
+    const name = await this.name(sid);
+    await this.ledger.record(incident, "answered", name, name + " answered in the browser.", {}, sid);
+    return true;
   }
 
   async page(incident: string, fromSid?: string, onlyMember?: string) {
@@ -275,7 +325,8 @@ export class Phones {
         await this.finish(id, "voicemail");
         return hangupTwiml();
       }
-      await this.db.query("UPDATE pageout.dials SET state='waiting' WHERE id=$1 AND state='ringing'", [id]);
+      const waiting = await this.db.query("UPDATE pageout.dials SET state='waiting' WHERE id=$1 AND state='ringing'", [id]);
+      if (!waiting.rowCount) return hangupTwiml();
       const sentence = row.member ? "Say hello or press one to take the page." : "Key in the four digits on your screen.";
       const input = row.member ? 'input="speech dtmf" speechTimeout="auto" numDigits="1"' : 'input="dtmf" numDigits="4"';
       return (
