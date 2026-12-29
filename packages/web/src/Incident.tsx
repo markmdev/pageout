@@ -67,6 +67,24 @@ function Activity({ record, copy }: { record: RecordView; copy: boolean }) {
     </div>
   );
 }
+function Bar({ value, max, label, recovery = false }: { value: number; max: number; label: string; recovery?: boolean }) {
+  return (
+    <div
+      role={recovery ? "progressbar" : "meter"}
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuenow={value}
+      aria-valuemax={max}
+      className={cn("h-1.5 grow overflow-hidden rounded-full bg-slate-200", recovery && "mt-4")}
+    >
+      <div
+        className={cn("h-full rounded-full", recovery ? "bg-emerald-500" : "bg-rose-400")}
+        style={{ width: (100 * value) / Math.max(1, max) + "%" }}
+      />
+    </div>
+  );
+}
+
 function Findings({ record }: { record: RecordView }) {
   const { before, after, recovered, released, finding, stage, count, service } = record;
   return (
@@ -90,7 +108,7 @@ function Findings({ record }: { record: RecordView }) {
             <strong>Checking {service}</strong>
             <span>{count} of 3 passed</span>
           </div>
-          <progress className="mt-4 h-2 w-full accent-indigo-600" value={count} max="3" />
+          <Bar value={count} max={3} label={service + " recovery checks passed"} recovery />
         </Panel>
       )}
       {stage === "verify_failed" && <Notice>Recovery isn’t confirmed. Ask PageOut to check again or hand off.</Notice>}
@@ -104,12 +122,7 @@ function Findings({ record }: { record: RecordView }) {
                 <p className="shrink-0 text-lg font-semibold tracking-tight tabular-nums">
                   {before.errors} <span className="text-sm font-normal text-muted-foreground">of {before.requests}</span>
                 </p>
-                <div aria-hidden className="h-1.5 grow overflow-hidden rounded-full bg-slate-200">
-                  <div
-                    className="h-full rounded-full bg-rose-400"
-                    style={{ width: (100 * before.errors) / Math.max(1, before.requests) + "%" }}
-                  />
-                </div>
+                <Bar value={before.errors} max={before.requests} label="Failed orders" />
               </div>
             </div>
           )}
@@ -246,7 +259,15 @@ export function IncidentPage({ data, initial, auto, reload }: PageProps & { init
         ) : (
           <>
             <Notice>{error}</Notice>
-            {showCall ? (
+            {showCall && record.onPhone ? (
+              <Panel className="space-y-2">
+                <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
+                  <Phone className="size-5 text-emerald-600" />
+                  {record.current} is on the call
+                </h2>
+                <p className="leading-6 text-muted-foreground">Follow the call in the live transcript.</p>
+              </Panel>
+            ) : showCall ? (
               <Panel className="grid gap-3">
                 <Headphones className="mb-2 size-6 text-primary" />
                 <h2 className="text-lg font-semibold tracking-tight">

@@ -39,10 +39,13 @@ export function signTwilioRequest(authToken: string, url: string, params: Record
 }
 
 function esc(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const xml = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/gu, "");
+  return xml.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 export const RELAY_ATTRIBUTES = {
+  ttsProvider: "Google",
+  voice: "en-US-Chirp3-HD-Aoede",
   interruptible: "any",
   reportInputDuringAgentSpeech: "any",
   dtmfDetection: "true",
@@ -70,8 +73,13 @@ export function rejectTwiml(): string {
   return `<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>`;
 }
 
-export function hangupTwiml(): string {
-  return `<?xml version="1.0" encoding="UTF-8"?><Response><Hangup/></Response>`;
+export function sayTwiml(message: string): string {
+  const { ttsProvider, voice } = RELAY_ATTRIBUTES;
+  return `<Say voice="${ttsProvider}.${voice}">${esc(message)}</Say>`;
+}
+
+export function hangupTwiml(message?: string): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><Response>${message ? sayTwiml(message) : ""}<Hangup/></Response>`;
 }
 
 export function mintVoiceToken(config: TwilioConfig, identity: string, ttlSeconds: number): string {

@@ -51,10 +51,10 @@ const questions = [
 const qa = [
   [
     "Did something just ship?",
-    "The release log shows version 2.14.2 went out just before the first errors. Before that, checkout was on 2.14.1.",
+    "The alert points to version 2.14.2. The rollback target is version 2.14.1. Checkout reports version 2.14.2 right now.",
   ],
-  ["Is it the database?", "I just checked. A job that came with 2.14.2 is locking the products table. Three orders are waiting behind it."],
-  ["Will rolling back lose any orders?", "The runbook doesn’t say, and I don’t have a check for that. Want me to call Priya?"],
+  ["Is it the database?", "Yes. A background job from release version 2.14.2 locked the products table, so orders can’t go through."],
+  ["Will rolling back lose any orders?", "The runbook doesn’t say, and I don’t have a check for that. Want me to hand off?"],
 ];
 const steps = [
   ["Send it your alerts", "Paste the address and token into Alertmanager, or post from a script."],
@@ -296,8 +296,8 @@ export function Home({ data, error }: { data?: Workspace; error: string }) {
 const policies = [
   [
     Radio,
-    "Sample calls",
-    "We use your number for the call you request and keep a scrambled identifier to enforce daily limits. If you press 9 to opt out, we also keep that identifier to prevent further calls.",
+    "Sample and verification calls",
+    "We use your number for the call you request and keep a scrambled identifier to enforce daily limits. Press 9 to stop future sample and verification calls. We use that identifier to remember your choice. Your team can still page you on a verified number.",
   ],
   [
     Users,

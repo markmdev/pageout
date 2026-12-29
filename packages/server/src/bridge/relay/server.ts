@@ -3,7 +3,8 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import { relaySignatureUrl, validateTwilioSignature } from "../twilio.ts";
 import { parseInbound, type InboundMessage, type SetupMessage } from "./protocol.ts";
-import { RelaySession, type RelayDeps } from "./session.ts";
+import { RelaySession } from "./session.ts";
+import type { RelayDeps } from "./types.ts";
 import { maskSpeech } from "./speech.ts";
 
 export type RelayServerOptions = { authToken: string; publicRelayUrl: string };
@@ -112,7 +113,7 @@ export class RelayServer {
           return reject("page_already_answered");
         }
         if (incident.serviceId && !(await this.deps.phones.canRespond(setup.callSid, incident.id))) return reject("call_not_admitted");
-        session = new RelaySession(this.deps, setup, admission.role, incident, admission.deadlineAt);
+        session = new RelaySession(this.deps, setup, admission, incident);
         this.sessions.set(setup.sessionId, session);
         session.armCutoff();
       }

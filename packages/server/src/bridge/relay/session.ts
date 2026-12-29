@@ -1,14 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { privateText, type Services, type Saved } from "../services.ts";
+import { privateText, type Saved } from "../services.ts";
 import { serviceTurn, teamGreeting } from "./service-call.ts";
 import { rejectionLine } from "../keypad.ts";
-import type { Phones } from "../phones.ts";
-import type pg from "pg";
 import type { WebSocket } from "ws";
 import { BAD_RELEASE, GOOD_RELEASE } from "../../checkout/releases.ts";
-import type { RunReceipt } from "../../probe/runs.ts";
-import type { Admissions, Role } from "../admission.ts";
-import type { RollbackActuator } from "../actuator.ts";
+import type { RunReceipt, WindowVerdict } from "../../probe/runs.ts";
+import type { Admission, Role, Route } from "../admission.ts";
 import {
   buildBriefing,
   lockSummary,
@@ -23,45 +20,15 @@ import {
   spokenStanding,
   spokenVerification,
 } from "../briefing.ts";
-import type { Bus, FrameEvent } from "../bus.ts";
 import { inspectLocks } from "../diagnostics.ts";
 import { APPROVER_ROLE, type KeypadConfirmations, type Proposal } from "../keypad.ts";
-import { hasRunbook, type Incident, type Ledger } from "../ledger.ts";
-import type { ChatMessage, Planner, ToolOutcome, Turn } from "../planner/planner.ts";
-import type { ProbeClient } from "../probe-client.ts";
+import { hasRunbook, type Incident } from "../ledger.ts";
+import type { ChatMessage, ToolOutcome, Turn } from "../planner/planner.ts";
 import { standingOf, type Standing } from "../standing.ts";
 import { asksAboutNotes, classify, classifyAlert, isRefusal, type Refusal, type Request } from "./intents.ts";
-import { maskSpeech } from "./speech.ts";
+import { maskSpeech, publicReply, spokenImpact } from "./speech.ts";
+import type { InterruptMetric, RelayDeps } from "./types.ts";
 import type { DtmfMessage, InfoMessage, InterruptMessage, OutboundMessage, PromptMessage, SetupMessage } from "./protocol.ts";
-
-export type RelayDeps = {
-  ledger: Ledger;
-  phones: Phones;
-  services: Services;
-  keypad: KeypadConfirmations;
-  actuator: RollbackActuator;
-  admissions: Admissions;
-  probe: ProbeClient;
-  diagDb: pg.Pool;
-  bus: Bus;
-  publishFrame(event: FrameEvent, privateFrame: DtmfMessage | OutboundMessage): void;
-  planner: Planner;
-  liveRelease: () => Promise<string>;
-  accountSid: string;
-  tokenDelayMs: number;
-  softCutoffMs: number;
-  transport: "local" | "twilio";
-  log: (line: string) => void;
-};
-
-export type InterruptMetric = {
-  receivedAt: number;
-  stoppedAt: number | null;
-  utteranceUntilInterrupt: string;
-  durationUntilInterruptMs: number;
-  tokensSentBefore: number;
-  activeReply: boolean;
-};
 
 type Stream = { abort: AbortController; epoch: number; sent: number; text: string };
 type RollbackOffer = { open: true } | { open: false; wrongRole: boolean; why: string };
@@ -72,14 +39,11 @@ const DTMF_BUFFER_LIMIT = 8;
 const PLAYOUT_QUIET_MS = 250;
 const PLAYOUT_POLL_MS = 40;
 
-function publicReply(text: string, privateDigits: string): string {
-  return privateDigits ? text.replace(privateDigits, privateDigits.replace(/\d/g, "•")) : text;
-}
-
 export class RelaySession {
   readonly callSid: string;
   readonly sessionId: string;
   readonly role: Role;
+  readonly route: Route;
   readonly incidentId: string;
   private serviceId?: string;
   private speaker = "Caller";
@@ -97,6 +61,9 @@ export class RelaySession {
   private lastPrivateDigits = "";
   private readonly codes = new Set<string>();
   private lastTokenAt = 0;
+  private pendingImpact?: "checking" | WindowVerdict;
+  private readonly speakers = new Set<string>();
+  private pendingPrompt?: PromptMessage;
   private agentQuietSince: number | null = null;
   private readonly memory: ChatMessage[] = [];
   private cutoffTimer: NodeJS.Timeout | null = null;
@@ -113,15 +80,16 @@ export class RelaySession {
     tokensSent: 0,
   };
 
-  constructor(deps: RelayDeps, setup: SetupMessage, role: Role, incident: Incident, deadlineAt: Date) {
+  constructor(deps: RelayDeps, setup: SetupMessage, admission: Admission, incident: Incident) {
     this.deps = deps;
     this.callSid = setup.callSid;
     this.sessionId = setup.sessionId;
-    this.role = role;
+    this.role = admission.role;
+    this.route = admission.route;
     this.incidentId = incident.id;
     this.serviceId = incident.serviceId;
     this.runbook = hasRunbook(incident);
-    this.deadlineAt = deadlineAt;
+    this.deadlineAt = admission.deadlineAt;
   }
 
   attach(socket: WebSocket): void {
@@ -132,6 +100,8 @@ export class RelaySession {
   detach(socket: WebSocket, code: number): boolean {
     if (this.socket !== socket) return false;
     this.socket = null;
+    this.speakers.clear();
+    this.pendingPrompt = undefined;
     this.cancelSpeech();
     return RECONNECTABLE_CLOSE.has(code) && !this.ended;
   }
@@ -193,9 +163,13 @@ export class RelaySession {
   }
 
   say(text: string, privateDigits = ""): Promise<void> {
-    const epoch = this.epoch;
     this.lastReply = text;
     this.lastPrivateDigits = privateDigits;
+    return this.queueSpeech(text, privateDigits);
+  }
+
+  private queueSpeech(text: string, privateDigits = ""): Promise<void> {
+    const epoch = this.epoch;
     this.speech = this.speech
       .then(() => (epoch === this.epoch && !this.ended ? this.streamText(text, epoch, privateDigits) : undefined))
       .catch((error: Error) => this.deps.log(`relay ${this.callSid} speech failed: ${error.stack}`));
@@ -321,6 +295,7 @@ export class RelaySession {
 
   onPrompt(message: PromptMessage, publish: (frame: PromptMessage) => void): void {
     const heardAt = performance.now();
+    this.pendingPrompt = message;
     this.enqueue(async () => {
       if (!this.socket || this.ended) return;
       const masked = this.runbook || this.serviceId ? maskSpeech(message.voicePrompt) : message.voicePrompt;
@@ -331,16 +306,39 @@ export class RelaySession {
       const text = proposal && !measured ? masked : privateText(message.voicePrompt, this.codes);
       publish({ ...message, voicePrompt: text });
       if (!message.last) return;
+      if (this.pendingPrompt === message) this.pendingPrompt = undefined;
       this.transcript(this.speaker, text);
       this.turnStartedAt = heardAt;
-      return this.handleTurn(message.voicePrompt, text, proposal);
+      await this.handleTurn(message.voicePrompt, text, proposal);
+      await this.announceImpact();
     });
   }
 
-  // WHY: with events="speaker-events" Twilio reports when its text-to-speech starts and stops, which is the only signal that queued speech has actually been played to the caller.
   onInfo(message: InfoMessage): void {
-    if (message.name !== "agentSpeaking") return;
-    this.agentQuietSince = message.value === "off" ? performance.now() : null;
+    if (message.name !== "agentSpeaking" && message.name !== "clientSpeaking") return;
+    if (message.name === "agentSpeaking") this.agentQuietSince = message.value === "off" ? performance.now() : null;
+    if (message.value === "on") this.speakers.add(message.name);
+    if (message.value === "off") {
+      this.speakers.delete(message.name);
+      if (this.pendingImpact) this.enqueue(() => this.announceImpact());
+    }
+  }
+
+  baselineReady(window: WindowVerdict): void {
+    this.enqueue(async () => {
+      if (this.pendingImpact !== "checking") return;
+      this.pendingImpact = window;
+      await this.announceImpact();
+    });
+  }
+
+  private async announceImpact(): Promise<void> {
+    const window = this.pendingImpact;
+    if (!window || window === "checking" || !this.socket || this.ended || this.pendingPrompt || this.speakers.size || this.dtmfBuffer) return;
+    this.pendingImpact = undefined;
+    // WHY: A background count must not replace a keypad instruction when the caller asks to repeat it.
+    if (this.lastPrivateDigits) await this.queueSpeech(spokenImpact(window));
+    else await this.say(spokenImpact(window));
   }
 
   onDtmf(message: DtmfMessage): void {
@@ -364,6 +362,7 @@ export class RelaySession {
           { reconnectAttempt: setup.reconnectAttempt ?? null },
           this.callSid,
         );
+        await this.announceImpact();
       });
       return;
     }
@@ -392,12 +391,12 @@ export class RelaySession {
     }
     const baseline = await this.latestReceipt("baseline");
     const w = baseline?.windows[0];
-    const impact = w ? w.errors + " of the last " + w.requests + " orders failed." : "I'm checking how many orders failed.";
+    if (!w) this.pendingImpact = "checking";
     await this.say(
       "Hi Sam, it's PageOut. Checkout is failing after " +
         spokenRelease(incident.suspectRelease ?? BAD_RELEASE) +
         " went out. " +
-        impact +
+        (w ? spokenImpact(w) : "I'm checking how many orders failed.") +
         " Say roll back, or tell me what to check first.",
     );
   }
@@ -440,6 +439,7 @@ export class RelaySession {
     const briefing = await buildBriefing(this.deps.ledger, this.deps.keypad, this.incidentId);
     const epoch = this.epoch;
     if (briefing.context) this.reference = { service: briefing.service, title: briefing.title, severity: briefing.severity, notes: briefing.context };
+    if (briefing.baseline) this.pendingImpact = undefined;
     await this.say(spokenBriefing(briefing));
     if (this.role !== APPROVER_ROLE && (this.runbook || (briefing.handoffPrepared && briefing.stage === "ingested"))) {
       if (!this.runbook) await this.playedOut();
@@ -596,7 +596,7 @@ export class RelaySession {
       redact: (value) => privateText(value, this.codes),
       tools: {
         inspect_locks: async () => ({ result: (await this.inspectLocks()).report, spoken: false }),
-        get_incident_status: async () => ({ result: await this.incidentStatus(), spoken: false }),
+        get_incident_status: () => this.incidentStatus(),
         propose_rollback: () => this.propose(),
         reverify_recovery: () => this.reverify(),
         prepare_handoff: () => this.handoff(),
@@ -721,7 +721,7 @@ export class RelaySession {
     this.turnStartedAt = null;
     if (digit === CLEAR_KEY) {
       this.dtmfBuffer = "";
-      return;
+      return this.announceImpact();
     }
     if (digit !== "#") {
       this.dtmfBuffer = (this.dtmfBuffer + digit).slice(-DTMF_BUFFER_LIMIT);
@@ -740,8 +740,9 @@ export class RelaySession {
     if (!result.accepted) {
       this.note("keypad_rejected", { reason: result.reason, digits: digits.length });
       await this.say(rejectionLine(result.reason, digits), result.reason === "no_pending_proposal" ? digits.split("").join(" ") : "");
-      return;
+      return this.announceImpact();
     }
+    this.pendingImpact = undefined;
     this.note("keypad_accepted", { proposalId: result.proposal.id });
     if (this.serviceId) {
       const service = await this.deps.services.get(this.serviceId);
@@ -884,7 +885,7 @@ export class RelaySession {
     return { result: { started: true, targetRelease }, spoken: true };
   }
 
-  private async incidentStatus(): Promise<Record<string, unknown>> {
+  private async incidentStatus(): Promise<ToolOutcome> {
     const [{ incident, standing }, baseline, pending, liveRelease] = await Promise.all([
       this.standing(),
       this.latestReceipt("baseline"),
@@ -892,30 +893,41 @@ export class RelaySession {
       this.deps.liveRelease(),
     ]);
     const w = baseline?.windows[0];
-    return {
+    const countDue = this.pendingImpact && standing.canProposeRollback ? w : undefined;
+    if (countDue) {
+      this.pendingImpact = countDue;
+      await this.announceImpact();
+    }
+    const result = {
       incidentId: this.incidentId,
       stage: SPOKEN_STAGE[incident.stage],
       suspectRelease: incident.suspectRelease,
       rollbackTarget: incident.targetRelease ?? GOOD_RELEASE,
       checkoutReportsRelease: liveRelease,
-      noActionBaseline: w ? { index: w.index, failed: w.errors, requests: w.requests, p99Ms: w.p99Ms, passed: w.passed } : "not measured",
+      noActionBaseline: w
+        ? {
+            index: w.index, p99Ms: w.p99Ms, passed: w.passed,
+            ...(this.pendingImpact
+              ? { countPending: true }
+              : { failed: w.errors, requests: w.requests, countAlreadySpoken: Boolean(countDue) }),
+          }
+        : "not measured",
       rollbackCanBeProposed: this.rollbackOffer(standing).open,
       probeCanRunAgain: standing.canReverify,
       verification: standing.verification ?? (standing.state === "verifying" ? "PageOut is checking now" : "not run yet"),
       keypadProposalPending: pending !== null,
       openQuestions: incident.openQuestions,
     };
+    return { result, spoken: false };
   }
 
   private async status(): Promise<void> {
     const { incident, standing } = await this.standing();
     const summary = `${spokenId(this.incidentId, true)} is ${SPOKEN_STAGE[incident.stage]}.`;
-    if (!standing.canProposeRollback) {
-      await this.say(`${summary} ${await this.spokenNow(incident, standing)}`);
-      return;
-    }
+    if (!standing.canProposeRollback) return this.say(`${summary} ${await this.spokenNow(incident, standing)}`);
     const w = (await this.latestReceipt("baseline"))?.windows[0];
-    await this.say(`${summary} ${w ? `With no action, ${w.errors} of ${w.requests} checkouts failed.` : "I’m still checking the service."}`);
+    if (w) this.pendingImpact = undefined;
+    return this.say(`${summary} ${w ? `With no action, ${w.errors} of ${w.requests} checkouts failed.` : "I’m still checking the service."}`);
   }
 
   private async handoff(): Promise<ToolOutcome> {
