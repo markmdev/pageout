@@ -35,7 +35,7 @@ export function normalizePhone(value: unknown) {
   const number = parsePhoneNumberFromString(field(value, 32), { extract: false });
   if (!number?.isValid() || number.ext) throw new HttpError(400, "invalid_number");
   if (number.country !== "US" && number.country !== "CA") throw new HttpError(400, "country");
-  if (!["FIXED_LINE", "MOBILE", "FIXED_LINE_OR_MOBILE", "VOIP"].includes(number.getType() ?? "")) throw new HttpError(400, "invalid_number");
+  if (!["FIXED_LINE", "MOBILE", "FIXED_LINE_OR_MOBILE", "VOIP"].includes(number.getType() ?? "")) throw new HttpError(400, "unsupported_number");
   return number.number;
 }
 const end = (message: string) => "<Response><Say>" + message + "</Say><Hangup/></Response>";
@@ -62,10 +62,10 @@ export class Phones {
     const members = (await this.db.query<Member>("SELECT * FROM pageout.members WHERE team=$1 ORDER BY position,id", [id])).rows;
     return { team, members, order: callOrder(team, members) };
   }
-  async start(owner: string, visitor: string, body: Record<string, unknown>, incident?: string) {
+  async start(owner: string, visitor: string, body: Record<string, unknown>, sample: () => Promise<{ incidentId: string }>) {
     const to = normalizePhone(body.phone);
     const purpose = field(body.purpose, 10);
-    if (!["sample", "create", "join", "signin"].includes(purpose) || (purpose === "sample") !== Boolean(incident)) throw new HttpError(400, "invalid_purpose");
+    if (!["sample", "create", "join", "signin"].includes(purpose)) throw new HttpError(400, "invalid_purpose");
     const contact = this.vault.digest(to);
     const code = String(randomInt(1000, 9000));
     const signup: Signup | null =
@@ -80,12 +80,13 @@ export class Phones {
           };
     if (signup?.invite && !(await this.db.query("SELECT FROM pageout.invites WHERE digest=$1 AND expires>now()", [signup.invite])).rowCount)
       throw new HttpError(410, "invite_expired");
+    let incident: string | undefined;
     const id = await this.place({
       owner,
       visitor: this.vault.digest(visitor),
       to,
       purpose,
-      incident,
+      stage: purpose === "sample" ? async () => (incident = (await sample()).incidentId) : undefined,
       signup,
       code,
       ring: 30,
@@ -100,6 +101,7 @@ export class Phones {
     to: string;
     purpose: string;
     incident?: string;
+    stage?: () => Promise<string>;
     signup?: Signup | null;
     member?: Member;
     code?: string;
@@ -110,8 +112,9 @@ export class Phones {
     const to = normalizePhone(input.to);
     const contact = this.vault.digest(to);
     const id = randomUUID();
-    const seconds = input.incident ? this.config.maxCallSeconds : 60;
-    const cost = Math.ceil((seconds + 5) / 60) * (input.incident ? 84000 : 14000) + 7500;
+    const relay = input.incident || input.stage;
+    const seconds = relay ? this.config.maxCallSeconds : 60;
+    const cost = Math.ceil((seconds + 5) / 60) * (relay ? 84000 : 14000) + 7500;
     const limits = this.config.limits;
     if (!Number.isSafeInteger(limits.dailyMicros) || limits.dailyMicros < cost) throw new HttpError(429, "spend_limit");
     const client = await this.db.connect();
@@ -122,12 +125,22 @@ export class Phones {
       const counts = (
         await client.query(
           `SELECT count(*) FILTER(WHERE contact=$1) calls, count(*) FILTER(WHERE visitor=$2) visits,
-        coalesce(sum(cost),0) spend FROM pageout.dials WHERE cost>0 AND placed>now()-interval '24 hours'`,
-          [contact, input.visitor],
+        coalesce(sum(cost),0) spend FROM pageout.dials WHERE purpose<>'browser' AND (purpose='page')=$3 AND placed>now()-interval '24 hours'`,
+          [contact, input.visitor, input.purpose === "page"],
         )
       ).rows[0];
       if (Number(counts.calls) >= limits.number || Number(counts.visits) >= limits.visitor) throw new HttpError(429, "call_limit");
       if (Number(counts.spend) + cost > limits.dailyMicros) throw new HttpError(429, "spend_limit");
+      if (
+        input.member &&
+        !(
+          await client.query(
+            "SELECT FROM pageout.incidents i JOIN pageout.services s ON s.id=i.service_id JOIN pageout.members m ON m.team=s.team WHERE i.id=$1 AND i.resolved_at IS NULL AND m.id=$2 AND NOT s.retired",
+            [input.incident, input.member.id],
+          )
+        ).rowCount
+      )
+        throw new HttpError(409, "page_closed");
       const dial = await client.query(
         `INSERT INTO pageout.dials(id,owner,visitor,contact,purpose,incident,member,remaining,challenge,signup,cost,deadline)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+make_interval(secs=>$12)) ON CONFLICT DO NOTHING`,
@@ -154,6 +167,15 @@ export class Phones {
     } finally {
       client.release();
     }
+    if (input.stage) {
+      try {
+        input.incident = await input.stage();
+        await this.db.query("UPDATE pageout.dials SET incident=$2 WHERE id=$1", [id, input.incident]);
+      } catch (error) {
+        await this.db.query("DELETE FROM pageout.dials WHERE id=$1 AND sid IS NULL", [id]);
+        throw error;
+      }
+    }
     const url = this.config.twilio.publicBaseUrl + "/twilio/dials/" + id;
     let sid;
     try {
@@ -168,7 +190,7 @@ export class Phones {
         StatusCallbackEvent: "completed",
       });
     } catch {
-      await this.db.query("UPDATE pageout.dials SET state='failed',signup=null,challenge=null WHERE id=$1 AND state='ringing'", [id]);
+      await this.db.query("UPDATE pageout.dials SET state='failed',cost=0,signup=null,challenge=null WHERE id=$1 AND state='ringing'", [id]);
       throw new HttpError(502, "dial_failed");
     }
     const attached = await this.db.query("UPDATE pageout.dials SET sid=$1 WHERE id=$2 AND sid IS NULL RETURNING state", [sid, id]);
@@ -176,7 +198,8 @@ export class Phones {
       this.stopOutbound(sid, "ringing");
       return id;
     }
-    if (input.incident) await this.ledger.record(input.incident, "dial", input.member?.name ?? "Sam", "Calling " + (input.member?.name ?? "Sam") + ".", {}, sid);
+    if (input.incident)
+      await this.ledger.record(input.incident, "dial", input.member?.name ?? "Sam", "Calling " + (input.member?.name ?? "Sam") + ".", {}, sid);
     return id;
   }
 
@@ -194,18 +217,25 @@ export class Phones {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('pageout phone budget'))");
       pending = (
-        await client.query<Dial>("SELECT * FROM pageout.dials WHERE incident=$1 AND member IS NOT NULL AND state IN ('ringing','waiting','answered') FOR UPDATE", [incident])
+        await client.query<Dial>(
+          "SELECT * FROM pageout.dials WHERE incident=$1 AND member IS NOT NULL AND state IN ('ringing','waiting','answered') FOR UPDATE",
+          [incident],
+        )
       ).rows[0];
       if (pending?.state === "answered") {
         await client.query("ROLLBACK");
         return pending.sid === sid;
       }
-      if (pending) await client.query("UPDATE pageout.dials SET state='canceled',remaining='{}' WHERE id=$1", [pending.id]);
+      if (pending)
+        await client.query(
+          "UPDATE pageout.dials SET cost=CASE WHEN state='ringing' THEN 0 ELSE least(cost,21500) END,state='canceled',remaining='{}' WHERE id=$1",
+          [pending.id],
+        );
       const claim = await client.query(
         `INSERT INTO pageout.dials(sid,contact,visitor,incident,member,remaining,purpose,cost,deadline,state)
         SELECT a.call_sid,m.contact,'team:'||m.id,a.incident_id,m.id,'{}','browser',0,a.deadline_at,'answered'
         FROM pageout.admissions a JOIN pageout.members m ON a.member=m.id
-        WHERE a.call_sid=$1 AND a.incident_id=$2 AND a.status='active' AND a.route='voice_sdk'
+        WHERE a.call_sid=$1 AND a.incident_id=$2 AND EXISTS(SELECT FROM pageout.incidents WHERE id=$2 AND resolved_at IS NULL) AND a.status='active' AND a.route='voice_sdk'
         ON CONFLICT DO NOTHING`,
         [sid, incident],
       );
@@ -226,7 +256,108 @@ export class Phones {
     return true;
   }
 
-  async page(incident: string, fromSid?: string, onlyMember?: string) {
+  revoke?: (owners: string[], sids: string[]) => Promise<void>;
+  async removeMember(team: string, id: string) {
+    const client = await this.db.connect();
+    let dials: Dial[] = [],
+      owners: string[] = [];
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('pageout phone budget'))");
+      const member = await client.query("SELECT FROM pageout.members WHERE team=$1 AND id=$2 FOR UPDATE", [team, id]);
+      if (!member.rowCount) throw new HttpError(404, "member_missing");
+      owners = (await client.query("DELETE FROM pageout.sessions WHERE member=$1 RETURNING owner", [id])).rows.map((row) => row.owner);
+      await client.query("DELETE FROM pageout.invites WHERE team=$1", [team]);
+      await client.query("UPDATE pageout.teams SET cover=null, cover_until=null WHERE cover=$1", [id]);
+      await client.query(
+        "UPDATE pageout.admissions SET deadline_at=CASE WHEN status='token_issued' THEN now() ELSE deadline_at END,member=null WHERE member=$1",
+        [id],
+      );
+      dials = (await client.query<Dial>("SELECT * FROM pageout.dials WHERE member=$1 AND state IN ('ringing','waiting','answered') FOR UPDATE", [id]))
+        .rows;
+      await client.query(
+        `UPDATE pageout.dials SET member=null, state=CASE WHEN state IN ('ringing','waiting','answered') THEN 'canceled' ELSE state END,
+        cost=CASE WHEN state='ringing' THEN 0 WHEN state='waiting' THEN least(cost,21500) ELSE cost END WHERE member=$1`,
+        [id],
+      );
+      await client.query("DELETE FROM pageout.members WHERE id=$1", [id]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    await this.revoke?.(owners, dials.map((d) => d.sid).filter(Boolean));
+    for (const dial of dials) {
+      if (dial.sid) this.stopOutbound(dial.sid, dial.state);
+      if (dial.incident && !(await this.ledger.incident(dial.incident))?.resolvedAt)
+        await this.next(
+          dial.incident,
+          dial.remaining.filter((m) => m !== id),
+        );
+    }
+  }
+  async removeService(id: string) {
+    const { rows } = await this.db.query(
+      `WITH retired AS (
+      UPDATE pageout.services SET retired=true,runbook='',health='',digest=gen_random_uuid()::text WHERE id=$1 RETURNING id
+    ), deleted AS (DELETE FROM pageout.requests WHERE service IN (SELECT id FROM retired))
+    SELECT id FROM pageout.incidents WHERE service_id=$1 AND resolved_at IS NULL`,
+      [id],
+    );
+    for (const row of rows) await this.resolve(row.id, "Service removed");
+    const calls = await this.db.query(
+      "SELECT sid FROM pageout.dials d JOIN pageout.incidents i ON i.id=d.incident WHERE i.service_id=$1 AND state='answered'",
+      [id],
+    );
+    await this.revoke?.(
+      [],
+      calls.rows.map((r) => r.sid),
+    );
+    for (const row of calls.rows) this.stopOutbound(row.sid, "answered");
+  }
+  async resolve(id: string, actor: string) {
+    const client = await this.db.connect();
+    let pending: Dial[] = [];
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('pageout phone budget'))");
+      await client.query("UPDATE pageout.proposals SET status='superseded',decided_at=now() WHERE incident_id=$1 AND status='pending'", [id]);
+      const closed = await client.query(
+        "UPDATE pageout.incidents SET stage='resolved',resolved_at=now() WHERE id=$1 AND service_id IS NOT NULL AND resolved_at IS NULL",
+        [id],
+      );
+      if (closed.rowCount) {
+        pending = (await client.query<Dial>("SELECT * FROM pageout.dials WHERE incident=$1 AND state IN ('ringing','waiting') FOR UPDATE", [id]))
+          .rows;
+        await client.query(
+          `UPDATE pageout.dials SET cost=CASE WHEN state='ringing' THEN 0 ELSE least(cost,21500) END,
+          state='canceled',remaining='{}' WHERE incident=$1 AND state IN ('ringing','waiting')`,
+          [id],
+        );
+        await this.ledger.record(
+          id,
+          "closed",
+          actor,
+          actor === "Service removed" ? "Closed when the service was removed." : actor + " marked the incident resolved.",
+          {},
+          null,
+          client,
+        );
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+    this.ledger.notify(id);
+    for (const dial of pending) if (dial.sid) this.stopOutbound(dial.sid, dial.state);
+  }
+
+  async page(incident: string, fromSid?: string, onlyMember?: string, grouped = false) {
     const incidentRow = await this.ledger.incident(incident);
     if (!incidentRow?.serviceId || incidentRow.resolvedAt) return;
     const service = (await this.db.query("SELECT team FROM pageout.services WHERE id=$1", [incidentRow.serviceId])).rows[0];
@@ -234,17 +365,22 @@ export class Phones {
     let list = order.map((p) => p.id);
     if (onlyMember) list = [onlyMember];
     if (fromSid) {
-      const previous = (await this.db.query("UPDATE pageout.dials SET state='handed' WHERE sid=$1 AND incident=$2 AND state='answered' RETURNING member", [fromSid, incident]))
-        .rows[0];
+      const previous = (
+        await this.db.query("UPDATE pageout.dials SET state='handed' WHERE sid=$1 AND incident=$2 AND state='answered' RETURNING member", [
+          fromSid,
+          incident,
+        ])
+      ).rows[0];
       const responder =
-        previous?.member ?? (await this.db.query("SELECT member FROM pageout.admissions WHERE call_sid=$1 AND incident_id=$2", [fromSid, incident])).rows[0]?.member;
+        previous?.member ??
+        (await this.db.query("SELECT member FROM pageout.admissions WHERE call_sid=$1 AND incident_id=$2", [fromSid, incident])).rows[0]?.member;
       if (responder) {
         const index = list.indexOf(responder);
         list = [...list.slice(index + 1), ...list.slice(0, Math.max(index, 0))];
       }
     }
     if (!list.length) return null;
-    return this.next(incident, onlyMember ? list : [...list, ...list, ...list]);
+    return this.next(incident, onlyMember || grouped ? list : [...list, ...list, ...list]);
   }
   private async next(id: string, remaining: string[]): Promise<string | null> {
     if (!this.number) {
@@ -286,6 +422,7 @@ export class Phones {
     const row = (
       await this.db.query<Dial>(
         `UPDATE pageout.dials SET state=CASE WHEN state='answered' THEN 'ended' ELSE $2 END,
+      cost=CASE WHEN state='answered' THEN cost WHEN state='waiting' OR $2 IN ('voicemail','completed') THEN least(cost,21500) ELSE 0 END,
       signup=null,challenge=null WHERE id=$1 AND state IN ('ringing','waiting','answered') RETURNING *`,
         [id, reason],
       )
@@ -312,7 +449,7 @@ export class Phones {
       ).rows[0]?.name ?? "Sam"
     );
   }
-  async webhook(id: string, action: string, params: Record<string, string>, connect: (incident: string) => Promise<string>) {
+  async webhook(id: string, action: string, params: Record<string, string>, connect: (incident: string, team: boolean) => Promise<string>) {
     const sid = params.CallSid!;
     const row = (await this.db.query<Dial>("UPDATE pageout.dials SET sid=$2 WHERE id=$1 AND (sid=$2 OR sid IS NULL) RETURNING *", [id, sid])).rows[0];
     if (!row) return hangupTwiml();
@@ -357,7 +494,7 @@ export class Phones {
       [id, this.config.maxCallSeconds + 10],
     );
     if (!claimed.rowCount) return hangupTwiml();
-    const xml = await connect(row.incident);
+    const xml = await connect(row.incident, Boolean(row.member));
     if (!xml.includes("<ConversationRelay")) {
       await this.db.query("UPDATE pageout.dials SET state='waiting' WHERE id=$1", [id]);
       await this.finish(id, "failed");
@@ -372,10 +509,14 @@ export class Phones {
     const info = row.signup!;
     try {
       await client.query("BEGIN");
-      const claim = await client.query("UPDATE pageout.dials SET state='verified',signup=null,challenge=null WHERE id=$1 AND state='waiting' AND deadline>now()", [row.id]);
+      const claim = await client.query(
+        "UPDATE pageout.dials SET state='verified',signup=null,challenge=null WHERE id=$1 AND state='waiting' AND deadline>now()",
+        [row.id],
+      );
       if (!claim.rowCount) throw new HttpError(410, "expired");
       let team;
-      if (info.purpose === "create") team = (await client.query("INSERT INTO pageout.teams(name) VALUES($1) RETURNING id", [info.workspace])).rows[0].id;
+      if (info.purpose === "create")
+        team = (await client.query("INSERT INTO pageout.teams(name) VALUES($1) RETURNING id", [info.workspace])).rows[0].id;
       if (info.purpose === "join") {
         team = (await client.query("DELETE FROM pageout.invites WHERE digest=$1 AND expires>now() RETURNING team", [info.invite])).rows[0]?.team;
         if (!team) throw new HttpError(410, "expired");

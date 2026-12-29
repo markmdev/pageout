@@ -30,7 +30,17 @@ CREATE TABLE IF NOT EXISTS pageout.requests (
 CREATE UNIQUE INDEX IF NOT EXISTS request_names ON pageout.requests(service,lower(name)) WHERE NOT retired;
 
 ALTER TABLE pageout.incidents ADD COLUMN IF NOT EXISTS service_id uuid REFERENCES pageout.services;
-ALTER TABLE pageout.incidents ADD COLUMN IF NOT EXISTS visitor uuid;
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT FROM information_schema.columns WHERE table_schema='pageout' AND table_name='incidents' AND column_name='visitor') THEN
+   ALTER TABLE pageout.incidents ADD COLUMN visitor uuid;
+   UPDATE pageout.incidents SET visitor=gen_random_uuid() WHERE owner_id IS NULL AND service_id IS NULL;
+ END IF;
+END $$;
+ALTER TABLE pageout.services ADD COLUMN IF NOT EXISTS retired boolean NOT NULL DEFAULT false;
+ALTER TABLE pageout.services DROP CONSTRAINT IF EXISTS services_team_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS service_names ON pageout.services(team,name) WHERE NOT retired;
+CREATE INDEX IF NOT EXISTS admissions_by_day ON pageout.admissions(pool,ended_at);
+ALTER TABLE pageout.incidents ADD COLUMN IF NOT EXISTS alert_started timestamptz;
 ALTER TABLE pageout.incidents DROP CONSTRAINT IF EXISTS incidents_fingerprint_key;
 CREATE UNIQUE INDEX IF NOT EXISTS active_alert ON pageout.incidents(fingerprint) WHERE stage NOT IN ('resolved','handed_off');
 

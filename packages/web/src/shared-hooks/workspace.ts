@@ -66,8 +66,10 @@ export function useDial(dial: { id: string; incidentId?: string } | null | undef
           return;
         }
         const { state } = response.value;
-        if (state === "verified") location.assign("/app#on-call");
-        else if (dial.incidentId && ["answered", "ended"].includes(state)) location.assign("/app?sample=1#incident/" + dial.incidentId);
+        if (state === "verified") {
+          history.replaceState(null, "", "/app#on-call");
+          location.reload();
+        } else if (dial.incidentId && ["answered", "ended"].includes(state)) location.assign("/app?sample=1#incident/" + dial.incidentId);
         else if (!["ringing", "waiting"].includes(state)) {
           reset();
           fail(problem(state));

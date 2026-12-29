@@ -6,7 +6,15 @@ import { CHECKOUT_ALERT_FINGERPRINT, checkoutAlert, signAlert, SIGNATURE_HEADER 
 import { CHECKOUT_SERVICE, type Ledger } from "./ledger.ts";
 import { canRestage } from "./standing.ts";
 
-export type FaultStager = { checkoutUrl: string; checkoutAdminSecret: string; alertSecret: string; ledger: Ledger; admissions: Admissions; visitor?: string; ingestUrl: () => string };
+export type FaultStager = {
+  checkoutUrl: string;
+  checkoutAdminSecret: string;
+  alertSecret: string;
+  ledger: Ledger;
+  admissions: Admissions;
+  visitor?: string;
+  ingestUrl: () => string;
+};
 
 export async function stageFault(stager: FaultStager, expectedId?: string): Promise<{ incidentId: string }> {
   return stager.ledger.runExclusive(CHECKOUT_SERVICE, "incident_in_progress", () => deployFault(stager, expectedId));
@@ -15,11 +23,20 @@ export async function stageFault(stager: FaultStager, expectedId?: string): Prom
 async function deployFault(stager: FaultStager, expectedId?: string): Promise<{ incidentId: string }> {
   const current = await stager.ledger.latestIncident();
   if (expectedId !== undefined && expectedId !== current?.id) throw new HttpError(409, "not_current_checkout");
-  if(current && stager.visitor && !canRestage(current.stage)){
-    const row=(await stager.ledger.pool.query("SELECT visitor,opened_at FROM pageout.incidents WHERE id=$1",[current.id])).rows[0];
-    if(row.visitor===stager.visitor && current.stage!=="applying" && current.stage!=="verifying")return {incidentId:current.id};
-    if((row.visitor && Date.now()-row.opened_at.getTime()<240000) || ["confirmed","proposed","applying","verifying"].includes(current.stage))
-      throw new HttpError(409,"incident_in_progress");
+  if (current && stager.visitor && !canRestage(current.stage)) {
+    const row = (
+      await stager.ledger.pool.query(
+        `SELECT visitor,opened_at>now()-interval '30 seconds' AS fresh,
+      EXISTS(SELECT FROM pageout.admissions WHERE incident_id=$1 AND status='ended') OR
+      EXISTS(SELECT FROM pageout.dials WHERE incident=$1 AND state NOT IN ('ringing','waiting','answered')) AS finished,
+      EXISTS(SELECT FROM pageout.dials WHERE incident=$1 AND state IN ('ringing','waiting') AND deadline>now()) AS ringing
+      FROM pageout.incidents WHERE id=$1`,
+        [current.id],
+      )
+    ).rows[0];
+    if (row.visitor === stager.visitor && !["confirmed", "applying", "verifying"].includes(current.stage)) return { incidentId: current.id };
+    if (row.visitor && ((row.fresh && !row.finished) || row.ringing || ["confirmed", "applying", "verifying"].includes(current.stage)))
+      throw new HttpError(409, "incident_in_progress");
   }
   if (current && !stager.visitor && !canRestage(current.stage)) throw new HttpError(409, "incident_in_progress");
   if (current && (await stager.admissions.liveCount(current.id)) > 0) throw new HttpError(409, "call_in_progress");
@@ -31,7 +48,10 @@ async function deployFault(stager: FaultStager, expectedId?: string): Promise<{ 
   });
   if (!deploy.ok) throw new Error(`deploying ${BAD_RELEASE} answered ${deploy.status}`);
   const startsAt = new Date().toISOString();
-  const body = JSON.stringify({...checkoutAlert(BAD_RELEASE, startsAt, current ? `${CHECKOUT_ALERT_FINGERPRINT}/${startsAt}` : CHECKOUT_ALERT_FINGERPRINT), visitor:stager.visitor});
+  const body = JSON.stringify({
+    ...checkoutAlert(BAD_RELEASE, startsAt, current ? `${CHECKOUT_ALERT_FINGERPRINT}/${startsAt}` : CHECKOUT_ALERT_FINGERPRINT),
+    visitor: stager.visitor,
+  });
   const alert = await fetch(stager.ingestUrl(), {
     method: "POST",
     headers: { "content-type": "application/json", [SIGNATURE_HEADER]: signAlert(stager.alertSecret, body, Math.floor(Date.now() / 1000)) },
@@ -40,6 +60,12 @@ async function deployFault(stager: FaultStager, expectedId?: string): Promise<{ 
   });
   const ingested = (await alert.json()) as { incidentId?: string; error?: string };
   if (!alert.ok || !ingested.incidentId) throw new Error(`alert intake answered ${alert.status}: ${ingested.error ?? "no incident"}`);
-  await stager.ledger.record(ingested.incidentId, "fault_staged", "sandbox", `Sandbox fault staged: ${BAD_RELEASE} deployed to the isolated checkout-service.`, { release: BAD_RELEASE });
+  await stager.ledger.record(
+    ingested.incidentId,
+    "fault_staged",
+    "sandbox",
+    `Sandbox fault staged: ${BAD_RELEASE} deployed to the isolated checkout-service.`,
+    { release: BAD_RELEASE },
+  );
   return { incidentId: ingested.incidentId };
 }

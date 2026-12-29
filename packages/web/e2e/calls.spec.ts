@@ -68,6 +68,16 @@ test("a failed start can be retried, a second browser cannot read the call, and 
   expect(copied).toContain(String(saved.after.requests));
   expect(copied).toContain(GOOD_RELEASE.replace(/^v/, ""));
   expect(saved.transcript.some((t: { text: string }) => t.text.includes(code.split("").join(", ")))).toBe(false);
+  const next = await browser.newContext();
+  try {
+    expect((await next.request.post(stack.bridgeUrl + "/api/workspace/sample", { data: {} })).status()).toBe(200);
+    const mine = await (await page.request.get(stack.bridgeUrl + "/api/workspace")).json();
+    expect(mine.incidents.map((i: { id: string }) => i.id)).toEqual([id]);
+    await page.goto(stack.bridgeUrl + "/app");
+    await expect(page.locator('a[href="#incident/' + id + '"]')).toBeVisible();
+  } finally {
+    await next.close();
+  }
 });
 test("failed event streaming reconnects and preserves ownership during an overlapping call", async ({ page }) => {
   const id = await freshIncident(stack);
@@ -111,4 +121,25 @@ test("an outage and a retry interrupted mid-check keep the incident open without
   await expect(state(page)).toHaveAttribute("data-recovered", "false");
   expect((await incidentState(stack, id)).actuations).toBe(1);
   await call.hangUp();
+});
+
+test("without a phone line visitors can enter the browser sample directly from pricing and account links", async ({ page, browser }) => {
+  await page.goto(stack.bridgeUrl + "/");
+  await expect(page.locator('a[href$="#browser"]').first()).toBeVisible();
+  expect(await page.locator('a[href$="#create"],a[href$="#signin"]').count()).toBe(0);
+  await page.goto(stack.bridgeUrl + "/app#create");
+  await page.locator('a[href$="#browser"]').first().click();
+  await expect(page.getByTestId("hangup")).toBeVisible();
+  await page.getByTestId("hangup").click();
+  await expect(page.getByTestId("hangup")).toHaveCount(0);
+  const next = await browser.newContext();
+  try {
+    const visitor = await next.newPage();
+    await visitor.goto(stack.bridgeUrl + "/app?sample=1#browser");
+    await expect(visitor.getByTestId("hangup")).toBeVisible();
+    await visitor.getByTestId("hangup").click();
+    await expect(visitor.getByTestId("hangup")).toHaveCount(0);
+  } finally {
+    await next.close();
+  }
 });

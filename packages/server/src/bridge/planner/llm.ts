@@ -4,15 +4,15 @@ import type { LlmBudget } from "./budget.ts";
 import { TOOL_NAMES, type ChatMessage, type ContentBlock, type Planner, type PlannerInfo, type ToolName, type Turn } from "./planner.ts";
 
 const MAX_OUTPUT_TOKENS = 420;
-function safeContent(value: string) {
+function safeContent(value: string, redact: (text: string) => string = privateText) {
   if (value.startsWith("{")) {
     try {
-      return JSON.stringify(JSON.parse(value), (_key, field) => (typeof field === "string" ? privateText(field) : field));
+      return JSON.stringify(JSON.parse(value), (_key, field) => (typeof field === "string" ? redact(field) : field));
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
     }
   }
-  return privateText(value);
+  return redact(value);
 }
 const MAX_STEPS = 4;
 const MEMORY_LIMIT = 24;
@@ -109,7 +109,9 @@ export class LlmPlanner implements Planner {
         messages,
         tools: turn.reference ? [] : LLM_TOOLS,
       };
-      const serialized = JSON.stringify(request, (key, value) => (typeof value === "string" && ["text", "content"].includes(key) ? safeContent(value) : value));
+      const serialized = JSON.stringify(request, (key, value) =>
+        typeof value === "string" && ["text", "content"].includes(key) ? safeContent(value, turn.redact) : value,
+      );
       request.messages = JSON.parse(serialized).messages;
       const worstInputTokens = Buffer.byteLength(serialized) + INPUT_TOKEN_MARGIN;
       if (worstInputTokens > 95_000) return deterministic("context_limit");

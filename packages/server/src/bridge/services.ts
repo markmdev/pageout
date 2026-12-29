@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { lookup } from "node:dns/promises";
 import { request } from "node:https";
 import ipaddr from "ipaddr.js";
@@ -9,17 +10,20 @@ import type { Proposal } from "./keypad.ts";
 import { maskSpeech, spokenDigits } from "./relay/speech.ts";
 
 export function field(value: unknown, limit: number, optional = false): string {
-  if (typeof value !== "string" || (!optional && !value.trim()) || value.length > limit || value.includes("\0")) throw new HttpError(400, "invalid_field");
+  if (typeof value !== "string" || (!optional && !value.trim()) || value.length > limit || value.includes("\0"))
+    throw new HttpError(400, "invalid_field");
   return value.trim();
 }
 
-export function privateText(value: string) {
+export function privateText(value: string, codes: ReadonlySet<string> = new Set()) {
   const clean = value
-    .replace(/(?:bearer\s+|(?:api[_-]?key|token|password|secret)\s*[:=]\s*)[^\s",}]+/gi, "••••")
-    .replace(/(?<![\p{L}\d])\+?\d(?:[ ().-]*\d){6,}|\d{7,}/gu, "••••")
-    .replace(/\b(?:code|pin|otp)\s*[:=-]?\s*\d{4,}\b/gi, "••••")
-    .replace(/\b\d{4}\b/g, "••••");
-  return spokenDigits(clean).length >= 7 ? maskSpeech(clean) : clean;
+    .normalize("NFKC")
+    .replace(/(?:bearer\s+|(?:api[_-]?key|token|password|secret)["']?\s*[:=]\s*["']?)[^\s",}]+/gi, "••••")
+    .replace(/\b(?:passcode|code|pin|otp|one[- ]time password)\b["']?\s*(?:(?:is|[:=-])\s*)?["']?\d(?:[ -]?\d){3,}\b/gi, "••••")
+    .replace(/(?<![\p{L}\d])\+?\d(?:[ ().-]*\d){9,}|\b\d{7,}\b/gu, "••••")
+    .replace(/(?<!\d)\d(?:[, -]*\d){3}(?!\d)/g, (s) => (codes.has(s.replace(/\D/g, "")) ? "••••" : s));
+  const spoken = spokenDigits(clean);
+  return spoken.length >= 7 || codes.has(spoken) ? maskSpeech(clean) : clean;
 }
 
 export class Vault {
@@ -133,7 +137,9 @@ export class Services {
   vault: Vault;
   send: typeof executeHttps;
   resolve: Resolve;
-  constructor(ledger: Ledger, vault: Vault, send = executeHttps, resolve: Resolve = lookup) {
+  readonly recoveryIntervalMs: number;
+  constructor(ledger: Ledger, vault: Vault, intervalMs: number, send = executeHttps, resolve: Resolve = lookup) {
+    this.recoveryIntervalMs = intervalMs;
     this.db = ledger.pool;
     this.ledger = ledger;
     this.vault = vault;
@@ -141,10 +147,11 @@ export class Services {
     this.resolve = resolve;
   }
   async list(team: string) {
-    return (await this.db.query<Service>(serviceQuery + " WHERE s.team=$1 ORDER BY s.name", [team])).rows;
+    return (await this.db.query<Service>(serviceQuery + " WHERE NOT s.retired AND s.team=$1 ORDER BY s.name", [team])).rows;
   }
   async get(id: string, team?: string) {
-    const row = (await this.db.query<Service>(serviceQuery + " WHERE s.id=$1 AND ($2::uuid IS NULL OR s.team=$2)", [id, team])).rows[0];
+    const row = (await this.db.query<Service>(serviceQuery + " WHERE NOT s.retired AND s.id=$1 AND ($2::uuid IS NULL OR s.team=$2)", [id, team]))
+      .rows[0];
     if (!row) throw new HttpError(404, "service_missing");
     return row;
   }
@@ -154,7 +161,10 @@ export class Services {
       health = field(body.health, 1024);
     await destination(health, this.resolve);
     if (body.id) {
-      const updated = await this.db.query("UPDATE pageout.services SET name=$1,runbook=$2,health=$3 WHERE id=$4 AND team=$5 RETURNING id", [name, runbook, health, body.id, team]);
+      const updated = await this.db.query(
+        "UPDATE pageout.services SET name=$1,runbook=$2,health=$3 WHERE id=$4 AND team=$5 AND NOT retired RETURNING id",
+        [name, runbook, health, body.id, team],
+      );
       if (!updated.rowCount) throw new HttpError(404, "service_missing");
       return { id: body.id };
     }
@@ -167,6 +177,18 @@ export class Services {
       this.vault.digest(token),
     ]);
     return { id: row.rows[0].id, token };
+  }
+  async retireRequest(service: string, id: string) {
+    const removed = await this.db.query("DELETE FROM pageout.requests WHERE id=$1 AND service=$2 AND NOT retired", [id, service]);
+    if (!removed.rowCount) throw new HttpError(404, "request_missing");
+    const cleared = await this.db.query(
+      "UPDATE pageout.proposals SET status='superseded',decided_at=now() WHERE action=$1 AND status='pending' RETURNING incident_id",
+      [id],
+    );
+    for (const row of cleared.rows) {
+      await this.db.query("UPDATE pageout.incidents SET stage='diagnosing' WHERE id=$1 AND stage='proposed'", [row.incident_id]);
+      this.ledger.notify(row.incident_id);
+    }
   }
   async saveRequest(service: Service, body: Record<string, unknown>) {
     const name = field(body.name, 64),
@@ -190,7 +212,7 @@ export class Services {
     try {
       await client.query("BEGIN");
       if (body.replace) {
-        const retired = await client.query("UPDATE pageout.requests SET retired=true WHERE service=$1 AND id=$2 AND NOT retired", [service.id, body.replace]);
+        const retired = await client.query("DELETE FROM pageout.requests WHERE service=$1 AND id=$2 AND NOT retired", [service.id, body.replace]);
         if (!retired.rowCount) throw new HttpError(409, "request_changed");
       }
       await client.query("INSERT INTO pageout.requests(id,service,kind,name,description,url,payload,credential) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", [
@@ -216,8 +238,13 @@ export class Services {
     await this.db.query("INSERT INTO pageout.releases(service,version) VALUES($1,$2)", [service, field(version, 100)]);
   }
   private async run(service: Service, id: string, proposal?: Proposal) {
-    const row = (await this.db.query("SELECT * FROM pageout.requests WHERE id=$1 AND service=$2 AND kind=$3 AND NOT retired", [id, service.id, proposal ? "fix" : "check"]))
-      .rows[0];
+    const row = (
+      await this.db.query("SELECT * FROM pageout.requests WHERE id=$1 AND service=$2 AND kind=$3 AND NOT retired", [
+        id,
+        service.id,
+        proposal ? "fix" : "check",
+      ])
+    ).rows[0];
     if (!row) throw new HttpError(409, "request_changed");
     const key = this.vault.open(row.credential, id);
     const result = await this.send({
@@ -232,9 +259,9 @@ export class Services {
     const clean = key ? result.text.replaceAll(key, "••••") : result.text;
     return { ok, text: privateText(clean).slice(0, 350) };
   }
-  async check(incident: Incident, service: Service, request: Saved) {
+  async check(incident: Incident, service: Service, request: Saved, redact: (text: string) => string = privateText) {
     const result = await this.run(service, request.id).catch(networkFailure);
-    const text = request.name + ". " + (result?.ok ? result.text || "The check passed." : "I couldn't complete that check.");
+    const text = redact(request.name + ". " + (result?.ok ? result.text || "The check passed." : "I couldn't complete that check."));
     await this.ledger.record(incident.id, "check", "PageOut", text);
     return text;
   }
@@ -249,7 +276,10 @@ export class Services {
     const id = proposal.incidentId;
     await this.ledger.transition(id, "applying");
     void say("Got it. Running " + proposal.targetRelease + " now.");
+    const before = await this.health(id, service);
+    if ((await this.ledger.incident(id))?.resolvedAt) return;
     const result = await this.run(service, proposal.action, proposal).catch(networkFailure);
+    if ((await this.ledger.incident(id))?.resolvedAt) return;
     if (!result?.ok) {
       await this.ledger.transition(id, "apply_failed");
       const message = result
@@ -258,23 +288,42 @@ export class Services {
       await this.ledger.record(id, "rollback_failed", "PageOut", message, {}, proposal.callSid);
       return say(message);
     }
-    await this.ledger.record(id, "fix", "PageOut", proposal.targetRelease + " ran.", {}, proposal.callSid);
+    await this.ledger.record(id, "fix", "PageOut", proposal.targetRelease + " request accepted.", { before }, proposal.callSid);
     return this.verify(id, service, say);
   }
   async verify(id: string, service: Service, say: (text: string) => Promise<void>) {
     return this.ledger.runExclusive(id, "verification_in_progress", async () => {
-      const again = (await this.ledger.incident(id))?.stage === "verify_failed";
+      const current = await this.ledger.incident(id);
+      if (!current || current.resolvedAt) return;
+      const again = current.stage === "verify_failed";
+      const before = (await this.ledger.timeline(id)).findLast((t) => t.kind === "fix")?.detail.before;
       await this.ledger.transition(id, "verifying");
       if (again) await this.ledger.record(id, "verify_restarted", "PageOut", "Checking again.");
       void say("I'm checking " + service.name + " now.");
-      for (let index = 1; index <= 3; index++) {
-        const ok = await this.health(id, service, index);
-        if (!ok) {
-          await this.ledger.transition(id, "verify_failed");
-          const text = ok === null ? "I can’t reach " + service.name + " to check it." : service.name + " is still failing.";
-          await this.ledger.record(id, "verify_failed", "PageOut", text);
-          return say(text + " Say check again or hand off.");
-        }
+      let passes = 0;
+      let last: boolean | null = null;
+      for (let index = 1; index <= 5 && passes < 3; index++) {
+        await delay(this.recoveryIntervalMs);
+        if ((await this.ledger.incident(id))?.stage !== "verifying") return;
+        last = await this.health(id, service, index);
+        passes = last ? passes + 1 : 0;
+        if (passes + 5 - index < 3) break;
+      }
+      if ((await this.ledger.incident(id))?.stage !== "verifying") return;
+      if (passes < 3 || before !== false) {
+        const text =
+          passes === 3
+            ? before === true
+              ? "Health checks were already passing before the fix. I can’t confirm recovery."
+              : "I couldn't check health before the fix. I can’t confirm recovery."
+            : last === null
+              ? "I can’t reach " + service.name + " to check it."
+              : last
+                ? "Health is improving, but I couldn’t confirm three passes."
+                : service.name + " is still failing.";
+        await this.ledger.transition(id, "verify_failed");
+        await this.ledger.record(id, "verify_failed", "PageOut", text, { uncertain: passes === 3 || last !== false });
+        return say(text + " Say check again, hand off, or close the incident if you’ve confirmed it.");
       }
       await this.ledger.transition(id, "resolved");
       await this.ledger.record(id, "verified", "PageOut", "Three health checks passed.");

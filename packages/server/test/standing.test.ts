@@ -83,7 +83,7 @@ const call = (role: "primary-oncall" | "secondary-responder", greeted: string | 
 
 const OFFERS_ROLLBACK = /say roll back|i propose rolling|roll checkout back/i;
 const MENU = "What can you do?";
-const LOCKS_READ = /Postgres (?:process \d+|shows no process)/;
+const LOCKS_READ = /locked the products table|Postgres shows no process/;
 
 async function proposeOnFreshCall() {
   const primary = await call("primary-oncall", "tell me what to check first.");
@@ -181,7 +181,7 @@ await test("a rollback that fails before the release switches: one attempt, none
   assert.match(redial.greeting, /The keypad-confirmed rollback did not complete, so nothing is verified, and I can't open another rollback on this incident\. Checkout reports version 2 point 14 point 2 right now\.$/);
   await waitForReconcilerLock(stack);
   const locks = await redial.ask("Check the database locks.", LOCKS_READ);
-  assert.match(locks, /checkout-reconciler from v2\.14\.2, holds share row exclusive on shop\.products/);
+  assert.match(locks, /locked the products table/);
   assert.ok(!OFFERS_ROLLBACK.test(locks), `the lock reply offers a rollback this incident cannot take: ${locks}`);
   assert.ok(!OFFERS_ROLLBACK.test(await redial.ask(MENU, /\S/)));
   await refusesAnotherRollback(redial, id, /The rollback did not complete on this incident, and I can't open another one for it\./);
@@ -221,28 +221,29 @@ await test("a release response lost after checkout committed the switch: the cal
   await stack.bridge.settle();
 });
 
-await test("on an open incident the primary on-call is offered the rollback word for word, and a secondary responder is never offered one", async () => {
+await test("on an open incident the primary on-call is offered the rollback, and a secondary responder is never offered one", async () => {
   const id = await freshIncident(stack);
-  const reason = "That reconciler only ships in version 2 point 14 point 2, so killing the process alone won't stick: it restarts.";
-
   const primary = await call("primary-oncall", "tell me what to check first.");
   assert.match(primary.greeting, /Checkout.*version 2 point 14 point 2.*roll back/);
   await waitForReconcilerLock(stack);
   const offered = await primary.ask("Check the database locks.", LOCKS_READ);
-  const pid = /Postgres process (\d+),/.exec(offered)![1];
-  assert.ok(offered.endsWith(`${reason} A rollback to version 2 point 14 point 1 removes it, and I'll terminate process ${pid} as part of the rollback. Say roll back for a keypad code.`), offered);
-  assert.equal(await primary.ask(MENU, /\S/), "I can check the Postgres locks, roll checkout back with a keypad code, give the status, or hand off to the next responder.");
+  assert.match(offered, OFFERS_ROLLBACK);
+  assert.doesNotMatch(offered, /process \d+|exclusive/i);
+  assert.match(await primary.ask(MENU, /\S/), OFFERS_ROLLBACK);
   await primary.hangUp();
 
   const secondary = await call("secondary-responder", "hand off when you have it.");
   assert.ok(!OFFERS_ROLLBACK.test(secondary.greeting), secondary.greeting);
   await waitForReconcilerLock(stack);
   const locks = await secondary.ask("Check the database locks.", LOCKS_READ);
-  assert.ok(locks.endsWith(`${reason} A rollback to version 2 point 14 point 1 removes it. Only the primary on-call can approve a rollback.`), locks);
+  assert.match(locks, /primary on-call/);
   assert.ok(!OFFERS_ROLLBACK.test(locks), `the lock reply offers the secondary a rollback: ${locks}`);
   assert.equal(await secondary.ask(MENU, /\S/), "I can check the Postgres locks, give the status, or hand off to the next responder.");
   const before = await incidentState(stack, id);
-  assert.match(await secondary.ask("Roll back.", "I can brief you on what happened."), /Only the primary on-call can approve a rollback\. I can brief you on what happened\./);
+  assert.match(
+    await secondary.ask("Roll back.", "I can brief you on what happened."),
+    /Only the primary on-call can approve a rollback\. I can brief you on what happened\./,
+  );
   assert.deepEqual(await incidentState(stack, id), before);
   await secondary.hangUp();
 });

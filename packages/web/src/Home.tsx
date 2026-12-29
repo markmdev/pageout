@@ -255,6 +255,7 @@ function Feature({ title, body, children }: { title: string; body: string; child
 }
 
 export function Home({ data }: { data?: Workspace }) {
+  const start = data?.phone ? "/app#create" : "/app?sample=1#browser";
   return (
     <main className="site">
       <div className="night">
@@ -267,8 +268,8 @@ export function Home({ data }: { data?: Workspace }) {
               <em>Fix it on the call.</em>
             </h1>
             <p>
-              PageOut phones whoever’s on call, tells them what broke and what changed, and answers their questions. When they key in the code, it runs the fix your team already
-              approved.
+              PageOut phones whoever’s on call, tells them what broke and what changed, and answers their questions. When they key in the code,
+              it runs the fix your team already approved.
             </p>
             <Sample phone={data?.phone} />
           </div>
@@ -282,7 +283,10 @@ export function Home({ data }: { data?: Workspace }) {
             <br />
             Then what?
           </h2>
-          <p>Most pages read out an alert name and hang up. You still have to find the laptop and work out what changed. PageOut has already looked by the time you say hello.</p>
+          <p>
+            Most pages read out an alert name and hang up. You still have to find the laptop and work out what changed. PageOut has already
+            looked by the time you say hello.
+          </p>
           <div className="two">
             <article>
               <PhoneMissed />
@@ -292,8 +296,8 @@ export function Home({ data }: { data?: Workspace }) {
               <AudioLines />
               PageOut
               <blockquote>
-                “Hi Sam, it’s PageOut. Checkout is failing. 81 of the last 110 orders got an error, starting right after version 2.14.2 went out. Ask me anything, or say ‘roll
-                back’.”
+                “Hi Sam, it’s PageOut. Checkout is failing. 81 of the last 110 orders got an error, starting right after version 2.14.2 went out.
+                Ask me anything, or say ‘roll back’.”
               </blockquote>
             </article>
           </div>
@@ -390,8 +394,8 @@ export function Home({ data }: { data?: Workspace }) {
               </article>
             ))}
           </div>
-          <a className="btn dark" href="/app#create">
-            Create a workspace <ArrowRight />
+          <a className="btn dark" href={start}>
+            {data?.phone ? "Create a workspace" : "Try a browser call"} <ArrowRight />
           </a>
         </section>
         <section className="section" id="price">
@@ -408,8 +412,8 @@ export function Home({ data }: { data?: Workspace }) {
                     ? "Unlimited services and 60 call minutes per person, shared across the team. Extra minutes are $0.15."
                     : "One service, two people on call and 30 call minutes a month."}
                 </p>
-                <a className="btn dark" href="/app#create">
-                  {i ? "Create a workspace" : "Start free"} <ArrowRight />
+                <a className="btn dark" href={start}>
+                  {!data?.phone ? "Try a browser call" : i ? "Create a workspace" : "Start free"} <ArrowRight />
                 </a>
               </article>
             ))}
@@ -450,23 +454,29 @@ export function Privacy() {
         <h1>Privacy</h1>
         <h3>Sample calls</h3>
         <p>
-          We use your number to place the call you request. PageOut keeps a scrambled identifier for call limits. Press 9 at the start of a call and we keep that identifier to
-          prevent further calls.
+          We use your number to place the call you request. PageOut keeps a scrambled identifier for call limits. Press 9 at the start of a call
+          and we keep that identifier to prevent further calls.
         </p>
         <h3>Workspaces</h3>
         <p>
-          We store your team’s names, encrypted phone numbers, services, runbooks and incidents. People you invite can read and change workspace data. Invite links work once and
-          expire after a day. We use a first-party cookie to keep you signed in.
+          We store your team’s names, encrypted phone numbers, services, runbooks and incidents. People you invite can read and change workspace
+          data. Invite links work once and expire after a day. We use a first-party cookie to keep you signed in.
         </p>
         <h3>Calls</h3>
         <p>
-          We keep a written transcript with the incident. We don’t keep the audio. Approval codes are masked in the record. Keep private information out of your runbook and spoken
-          questions.
+          We keep a written transcript with the incident. We don’t keep the audio. Approval codes are masked in the record. Keep private
+          information out of your runbook and spoken questions.
+        </p>
+        <h3>Contact and deletion</h3>
+        <p>
+          To leave a workspace, ask a teammate to remove you under On call. This deletes your membership and ends your access. Incident records
+          stay with the team. For a copy or deletion of a record, contact the person who runs your PageOut installation and give them the
+          incident number.
         </p>
         <h3>Who else handles this</h3>
         <p>
-          Twilio carries calls and turns speech into text and back. Anthropic’s Claude model uses alert details, notes, check results and conversation text to answer questions.
-          Saved credentials are encrypted and used only when contacting the address you set.
+          Twilio carries calls and turns speech into text and back. Anthropic’s Claude model uses alert details, notes, check results and
+          conversation text to answer questions. Saved credentials are encrypted and used only when contacting the address you set.
         </p>
       </section>
       <Footer />

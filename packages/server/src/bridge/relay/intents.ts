@@ -28,9 +28,9 @@ const NAMED_NUMBERS = [
   /\b(?:did|was|is|does|deploy|build)\s+\d \d\d \d\b/g,
   /\b(?:[45]\d\d|200|201|204|301|302)s\b/g,
   /\b[1-5]xx\b/g,
-  /\b(pid|process)\s+\d+/g,
+  /\b(pid|process|worker|port|depth)\s+\d+/g,
   /\bp\s?(50|95|99)\b/g,
-  /\b\d+\s*(ms|milliseconds?|seconds?|minutes?|percent|%|checkouts?|requests?|failures?|errors?|windows?|locks?|of \d+)/g,
+  /\b\d+\s*(ms|milliseconds?|seconds?|minutes?|percent|%|workers?|checkouts?|requests?|failures?|errors?|windows?|locks?|of \d+)/g,
 ];
 
 function codeLikeDigits(text: string, proposalPending: boolean): string | null {

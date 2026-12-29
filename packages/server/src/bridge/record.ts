@@ -4,11 +4,12 @@ import type { RelayServer } from "./relay/server.ts";
 import type { Phones } from "./phones.ts";
 import type { RunReceipt } from "../probe/runs.ts";
 
+const sentence = (value: string) => value.trim().replace(/([^.!?])$/, "$1.");
 export function facts(history: TimelineEntry[]) {
   return history
     .filter((t) => ["fix", "check", "verify_failed", "health", "rollback_failed", "verified"].includes(t.kind))
     .slice(-4)
-    .map((t) => t.summary)
+    .map((t) => sentence(t.summary))
     .join(" ");
 }
 
@@ -50,31 +51,36 @@ export async function incidentRecord(incident: Incident, ledger: Ledger, keypad:
   const handoff = incident.response === "handoff_prepared";
   const stage = incident.stage;
   const slow = checks.some((t) => ((t.detail.window as { failures?: string[] })?.failures ?? []).some((f) => f.includes("p99")));
+  const closed = history.findLast((t) => t.kind === "closed");
   const status = recovered
     ? "Recovered"
-    : stage === "verifying"
-      ? "Checking"
-      : stage === "verify_failed"
-        ? slow
-          ? "Still slow"
-          : !checks.length || checks.at(-1)?.detail.passed === null
-            ? "Can’t tell yet"
-            : "Still failing"
-        : stage === "apply_failed"
-          ? "Fix incomplete"
-          : stage === "applying" || stage === "confirmed"
-            ? sample
-              ? "Rolling back"
-              : "Running fix"
-            : pending
-              ? "Waiting for the code"
-              : current
-                ? current + " is on the call"
-                : last?.kind === "dial" || last?.kind === "exhausted"
-                  ? last.summary
-                  : handoff
-                    ? "Ready for handoff"
-                    : "Open";
+    : closed
+      ? "Resolved"
+      : incident.superseded
+        ? "Call ended"
+        : stage === "verifying"
+          ? "Checking"
+          : stage === "verify_failed"
+            ? slow
+              ? "Still slow"
+              : history.findLast((t) => t.kind === "verify_failed")?.detail.uncertain || !checks.length || checks.at(-1)?.detail.passed === null
+                ? "Can’t tell yet"
+                : "Still failing"
+            : stage === "apply_failed"
+              ? "Fix incomplete"
+              : stage === "applying" || stage === "confirmed"
+                ? sample
+                  ? "Rolling back"
+                  : "Running fix"
+                : pending
+                  ? "Waiting for the code"
+                  : current
+                    ? current + " is on the call"
+                    : last?.kind === "dial" || last?.kind === "exhausted"
+                      ? last.summary
+                      : handoff
+                        ? "Ready for handoff"
+                        : "Open";
   const timeline = history.flatMap((t) => {
     let text = "";
     switch (t.kind) {
@@ -117,6 +123,7 @@ export async function incidentRecord(incident: Incident, ledger: Ledger, keypad:
       case "verify_failed":
         text = "Couldn’t confirm recovery";
         break;
+      case "closed":
       case "dial":
       case "answered":
       case "missed":
@@ -136,10 +143,16 @@ export async function incidentRecord(incident: Incident, ledger: Ledger, keypad:
     service + " alert at " + time(incident.openedAt) + ".",
     before ? before.errors + " of " + before.requests + " orders failed." : title.replace(/[.!?]?$/, "."),
     released ? "Latest release " + released + "." : "",
-    finding,
+    finding ? sentence(finding) : "",
     approval ? name(approval) + " approved the fix at " + time(approval.at) + "." : "",
-    applied?.kind === "rollback_applied" ? "Checkout rolled back to " + String(applied.detail.targetRelease).replace(/^v/, "") + "." : applied?.summary,
-    recovered && verify ? service + " recovered at " + time(verify.at) + " after three passing checks." : status,
+    applied?.kind === "rollback_applied"
+      ? "Checkout rolled back to " + String(applied.detail.targetRelease).replace(/^v/, "") + "."
+      : applied?.summary,
+    recovered && verify
+      ? service + " recovered at " + time(verify.at) + " after three passing checks."
+      : closed
+        ? closed.summary.replace(/[.]$/, "") + " at " + time(closed.at) + "."
+        : sentence(status),
     orders ? orders.errors + " of " + orders.requests + " orders failed after the rollback." : "",
   ]
     .filter(Boolean)

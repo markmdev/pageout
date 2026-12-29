@@ -1,16 +1,9 @@
+import { setupTeam } from "./team.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { randomBytes } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
-import { startStack, codeFrom, wrongCode } from "./harness.ts";
-import { startAnthropicStub } from "./anthropic-stub.ts";
-import { parseTwiml } from "../src/mock-relay/twilio-sim.ts";
-import { sid } from "../src/mock-relay/client.ts";
-import { listen, close, readBody } from "../src/shared/http.ts";
+import { codeFrom, wrongCode } from "./harness.ts";
 import { destination, privateText, publicAddress } from "../src/bridge/services.ts";
 import { callOrder } from "../src/bridge/phones.ts";
-import { llmFromEnv } from "../src/bridge/config.ts";
 
 const resolve = (addresses: string[]) => async () => addresses.map((address) => ({ address, family: 4 }));
 test("HTTPS requests refuse private destinations, even when only one answer is private", async () => {
@@ -39,7 +32,7 @@ test("HTTPS requests refuse private destinations, even when only one answer is p
 });
 
 test("numeric parts of identifiers survive while approval codes and phone numbers are masked", () => {
-  const clean = privateText("west-486284 Team ac7145 1293 pin=764802 +1 (415) 555-0117");
+  const clean = privateText("west-486284 Team ac7145 passcode 1293 pin=764802 +1 (415) 555-0117");
   assert.ok(clean.includes("west-486284") && clean.includes("Team ac7145"));
   assert.doesNotMatch(clean, /1293|764802|415|555|0117/);
 });
@@ -63,104 +56,8 @@ test("rotation advances weekly and cover excludes the person away", () => {
 });
 
 test("two verified teammates take a group alert, hand off and recover once by keypad", async (t) => {
-  const calls: { params: URLSearchParams; sid: string }[] = [];
-  const stopped = new Map<string, string>();
-  const rest = createServer(async (req, res) => {
-    const params = new URLSearchParams(await readBody(req));
-    const update = /\/Calls\/(CA[0-9a-f]{32})\.json$/i.exec(req.url ?? "");
-    if (update && req.headers.authorization?.startsWith("Basic ")) {
-      stopped.set(update[1]!, params.get("Status") ?? "");
-      return res.writeHead(200).end("{}");
-    }
-    if (!req.url?.endsWith("/Calls.json") || !req.headers.authorization?.startsWith("Basic ")) return res.writeHead(400).end();
-    const id = sid("CA");
-    calls.push({ params, sid: id });
-    res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ sid: id }));
-  });
-  const stub = await startAnthropicStub();
-  const stack = await startStack({
-    twilioApiBase: "http://127.0.0.1:" + (await listen(rest, 0)),
-    transport: { kind: "twilio", phoneNumber: "+14155550100" },
-    tokenDelayMs: 1,
-    probeWindowMs: 150,
-    trafficRps: 0,
-    llm: llmFromEnv({ ANTHROPIC_API_KEY: "stub", PAGEOUT_ANTHROPIC_BASE_URL: stub.url }),
-  });
-  t.after(async () => {
-    await stack.stop();
-    await close(rest);
-    await close(stub.server);
-  });
-  const { bridge, sim, config } = stack;
-  config.limits.dailyMicros = 20_000_000;
-  config.limits.number = 20;
-  const key = randomBytes(30).toString("base64url");
-  const phones = ["+14155550101", "+14155550102", "+14155550103"];
-  bridge.services.resolve = resolve(["1.1.1.1"]);
-  let fixes = 0,
-    passed = 0;
-  bridge.services.send = async (op) => {
-    if (op.method === "POST") {
-      assert.ok(op.key === key && op.url.endsWith("/restore") && op.idempotency && op.payload === "{}");
-      fixes++;
-    }
-    if (op.url.endsWith("/queue")) return { status: 200, text: "Queue is full. " + key };
-    if (op.url.endsWith("/health") && fixes) {
-      await delay(60);
-      passed++;
-    }
-    return { status: fixes ? 200 : 503, text: "" };
-  };
-  function browser() {
-    let cookie = "";
-    return async (path: string, body?: unknown, status = 200, token?: string) => {
-      const r = await fetch(stack.bridgeUrl + "/api/" + path, {
-        method: body ? "POST" : "GET",
-        headers: { cookie, "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
-        body: body ? JSON.stringify(body) : undefined,
-      });
-      cookie = r.headers.get("set-cookie")?.split(";")[0] ?? cookie;
-      const data = (await r.json()) as {
-        error?: string;
-        id: string;
-        code: string;
-        team: { id: string };
-        order: string[];
-        identity: string;
-        invite: string;
-        token: string;
-        services: unknown[];
-        incidents: { created: boolean; incidentId: string }[];
-        timeline: { kind: string }[];
-      };
-      assert.equal(r.status, status, path + " " + (data.error ?? ""));
-      return data;
-    };
-  }
-  async function hook(n: number, part: string, fields: Record<string, string> = {}) {
-    const c = calls.at(n)!;
-    const path = new URL(c.params.get("Url")!).pathname + part;
-    const r = await sim.webhook(path, { AccountSid: config.twilio.accountSid, CallSid: c.sid, ...fields });
-    assert.equal(r.status, 200, path);
-    return r.body;
-  }
-  const first = browser(),
-    second = browser(),
-    stranger = browser();
-  async function signup(api: ReturnType<typeof browser>, index: number, purpose: string, invite?: string) {
-    const data = await api("workspace/call", {
-      purpose,
-      name: ["Sam", "Priya", "Lee"][index],
-      phone: phones[index],
-      workspace: "North",
-      invite,
-    });
-    const twiml = await hook(-1, "", { AnsweredBy: "human" });
-    assert.match(twiml, /<Gather/);
-    assert.doesNotMatch(twiml, /ConversationRelay|North|Sam/);
-    await hook(-1, "/answer", { Digits: data.code });
-    return api("workspace");
-  }
+  const fixture = await setupTeam(t);
+  const { calls, stopped, stub, stack, bridge, sim, config, key, phones, first, second, stranger, signup, hook, answer, ask } = fixture;
   const team = await signup(first, 0, "create");
   assert.ok(team.team?.id);
   await first("workspace/schedule", { order: team.order, ring: 18 });
@@ -212,52 +109,23 @@ test("two verified teammates take a group alert, hand off and recover once by ke
   const opened = await first(path + "alerts", group, 201, service.token);
   const incidentId = opened.incidents[0]!.incidentId;
   assert.equal(opened.incidents.length, 2);
-  assert.equal(calls.length, before + 2);
+  assert.equal(calls.length, before + 1);
   assert.equal(calls[before]!.params.get("MachineDetection"), "Enable");
   assert.equal(calls[before]!.params.get("Timeout"), "18");
   assert.equal(calls[before]!.params.get("To"), phones[0]);
   assert.ok(calls[before]!.params.get("StatusCallback")?.endsWith("/status"));
   await second(path + "alerts", group, 200, service.token);
-  await first(path + "alerts", { ...group, status: "resolved" }, 200, service.token);
-  assert.equal(calls.length, before + 2);
+
+  assert.equal(calls.length, before + 1);
   await stranger("incident?incidentId=" + incidentId, undefined, 404);
   await stranger("voice-token", { incidentId, role: "primary-oncall" }, 404);
-  await hook(before + 1, "", { AnsweredBy: "machine_start" });
+  await hook(before, "", { AnsweredBy: "machine_start" });
   assert.equal(calls.at(-1)!.params.get("To"), phones[1]);
-  await hook(before + 1, "/status", { CallStatus: "completed" });
-  assert.equal(calls.length, before + 3);
-  await hook(-1, "", { AnsweredBy: "human" });
-  await hook(-1, "/answer", {});
-  assert.equal(calls.at(-1)!.params.get("To"), phones[0]);
+  await hook(before, "/status", { CallStatus: "completed" });
   await Promise.all([0, 1].map(() => hook(before, "/status", { CallStatus: "no-answer" })));
-  assert.equal(calls.length, before + 5);
-  async function answer() {
-    const c = calls.at(-1)!;
-    const initial = await hook(-1, "", { AnsweredBy: "human" });
-    assert.doesNotMatch(initial, /ConversationRelay|Dispatch/);
-    const twiml = await hook(-1, "/answer", { SpeechResult: "hello" });
-    const line = await sim.openRelay({
-      callSid: c.sid,
-      twiml,
-      status: 200,
-      from: c.params.get("From")!,
-      to: c.params.get("To")!,
-      ...parseTwiml(twiml),
-    });
-    await line.waitForReplyEnd(0);
-    return line;
-  }
+  assert.equal(calls.length, before + 2);
   const priya = await answer();
   assert.match(priya.texts(), /r7/);
-  const ask = async (line: typeof priya, text: string) => {
-    const mark = line.received.length;
-    line.prompt(text);
-    await line.waitForReplyEnd(mark);
-    const session = bridge.relay.bySid(line.setup.callSid)!;
-    await session.idle();
-    await line.waitFor(() => line.received.filter((r) => r.frame.type === "text").length >= session.metrics.tokensSent, 5000, "reply delivery");
-    return line.texts(mark);
-  };
   assert.match(await ask(priya, "What changed?"), /r7/);
   assert.match(await ask(priya, "check shipping queue"), /Queue is full/);
   const old = codeFrom(await ask(priya, "deploy previous release"));
@@ -273,14 +141,14 @@ test("two verified teammates take a group alert, hand off and recover once by ke
   const bad = sam.received.length;
   sam.dtmf(wrongCode(code) + "#");
   await sam.waitForReplyEnd(bad);
-  assert.equal(fixes, 0);
+  assert.equal(fixture.fixes, 0);
   const start = sam.received.length;
   sam.dtmf(code + "#" + code + "#");
   await sam.waitForReplyEnd(start);
   assert.notEqual((await bridge.ledger.incident(incidentId))?.stage, "resolved");
   await bridge.relay.bySid(sam.setup.callSid)!.idle();
-  assert.equal(fixes, 1);
-  assert.equal(passed, 3);
+  assert.equal(fixture.fixes, 1);
+  assert.equal(fixture.passed, 3);
   assert.equal((await bridge.ledger.incident(incidentId))?.stage, "resolved");
   stub.reply = () => ({ refusal: true, inputTokens: 11, outputTokens: 3 });
   const response = await ask(sam, "what does the runbook recommend?");

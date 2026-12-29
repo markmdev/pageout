@@ -34,12 +34,16 @@ await test("full incident: signed alert -> interrupt -> real pg_locks -> keypad 
   primary.prompt("Hold on, check the Postgres locks before rolling back");
   await primary.waitForText("Say roll back for a keypad code.", 10_000, interruptedAt);
   const diagnosis = primary.texts(interruptedAt);
-  assert.match(diagnosis, new RegExp(`Postgres process \\d+, checkout-reconciler from ${BAD_RELEASE.replaceAll(".", "\\.")}, holds share row exclusive on shop\\.products`));
+  assert.match(diagnosis, /locked the products table/i);
+  assert.doesNotMatch(diagnosis, /process \d+|exclusive/i);
   const session = stack.bridge.relay.bySid(dial.callSid)!;
   assert.equal(session.metrics.staleTokens, 0);
   assert.equal(session.metrics.interrupts[0]!.activeReply, true);
 
-  const blockerPid = Number(/Postgres process (\d+)/.exec(diagnosis)![1]);
+  const evidence = (await stack.bridge.ledger.timeline("INC-409")).findLast((event) => event.kind === "diagnostic")!;
+  const snapshot = evidence.detail.snapshot as { blockers: { pid: number; release: string }[] };
+  const blockerPid = snapshot.blockers[0]!.pid;
+  assert.equal(snapshot.blockers[0]!.release, BAD_RELEASE);
   const live = await stack.bridge.db.query("SELECT application_name FROM pg_stat_activity WHERE pid = $1", [blockerPid]);
   assert.equal(live.rows[0]?.application_name, RECONCILER_APP_NAME);
 

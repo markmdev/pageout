@@ -167,7 +167,7 @@ export function useCall({ data, initial, auto, reload }: PageProps & { initial?:
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [feed]);
+  }, [feed, pad]);
   const speak = (text: string) => void act("say", { text });
   const onCall = Boolean(sid);
 

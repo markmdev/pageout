@@ -226,7 +226,7 @@ await test("with a model configured, release and rotation answers and explicit e
   const before = stub.requests.length;
   for (const [question, answer] of [
     ["Which release is failing?", /version 2 point 14 point 2.*Checkout reports version 2 point 14 point 1/],
-    ["Who is on call after me?", /secondary responder is next/],
+    ["Who is on call after me?", /Priya.*next/],
     ["Which region is affected?", /doesn't include a region/],
   ] as const) {
     const start = primary.received.length;

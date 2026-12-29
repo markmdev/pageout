@@ -83,7 +83,11 @@ export function bridgeConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Bridg
     checkoutAdminSecret: requireEnv("CHECKOUT_ADMIN_SECRET", env),
     alertSecret: requireEnv("ALERT_HMAC_SECRET", env),
     transport: voice.transport,
-    limits:{ number:intEnv("PAGEOUT_CALLS_PER_NUMBER",6,env), visitor:intEnv("PAGEOUT_CALLS_PER_VISITOR",12,env), dailyMicros:dollars("PAGEOUT_DAILY_PHONE_USD",3) },
+    limits: {
+      number: intEnv("PAGEOUT_CALLS_PER_NUMBER", 6, env),
+      visitor: intEnv("PAGEOUT_CALLS_PER_VISITOR", 12, env),
+      dailyMicros: dollars("PAGEOUT_DAILY_PHONE_USD", 3),
+    },
     twilio: voice.twilio,
     llm: llmFromEnv(env),
     maxCallSeconds: intEnv("PAGEOUT_MAX_CALL_SECONDS", 240, env),
@@ -101,7 +105,7 @@ export function bridgeConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Bridg
       "primary-oncall": optionalEnv("PAGEOUT_PRIMARY_NUMBER", env) ?? "+15005550101",
       "secondary-responder": optionalEnv("PAGEOUT_SECONDARY_NUMBER", env) ?? "+15005550102",
     },
-    reservedCode: optionalEnv("PAGEOUT_RESERVED_CODE", env),
+    recoveryIntervalMs: Math.max(1000, intEnv("PAGEOUT_RECOVERY_INTERVAL_MS", 10000, env)),
     webDir: fileURLToPath(new URL("../../../web/dist/", import.meta.url)),
   };
 }

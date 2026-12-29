@@ -21,6 +21,7 @@ export type Turn = {
   role: Role;
   callSid: string;
   memory: ChatMessage[];
+  redact?: (value: string) => string;
   tools: Record<ToolName, () => Promise<ToolOutcome>>;
   scripted: { checkLocks(): Promise<void>; status(): Promise<void>; brief(): Promise<void>; repeat(): Promise<void>; menu(): Promise<void> };
   say(text: string): Promise<void>;

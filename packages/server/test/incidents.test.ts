@@ -1,3 +1,4 @@
+import { fixture } from "./alert-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, writeFile } from "node:fs/promises";
@@ -21,7 +22,7 @@ const request = (stack: Stack, path: string, cookie = "", body?: unknown) =>
   });
 const owner = async (stack: Stack) => (await request(stack, "incidents")).headers.get("set-cookie")!.split(";")[0]!;
 const create = async (stack: Stack, cookie: string, input: unknown = alert) => {
-  const response = await request(stack, "alerts/test", cookie, input);
+  const response = await fixture(stack, cookie, input);
   assert.equal(response.status, 201);
   return ((await response.json()) as { incidentId: string }).incidentId;
 };
@@ -385,10 +386,10 @@ await test("the five-open limit releases a slot only after the briefing and a ha
   const counts = async () => (await stack.bridge.db.query("SELECT (SELECT count(*) FROM pageout.admissions) AS calls, (SELECT count(*) FROM pageout.llm_calls) AS requests, (SELECT count(*) FROM pageout.incidents) AS alerts")).rows[0];
   const before = await counts();
   for (const input of [null, [], { ...alert, serviceName: "a/b" }, { ...alert, serviceName: 3 }, { ...alert, summary: "   " }, { ...alert, summary: "a\nb" }, { ...alert, summary: "x".repeat(201) }, { ...alert, severity: "critical" }]) {
-    assert.equal((await request(stack, "alerts/test", cookie, input)).status, 400);
+    assert.equal((await fixture(stack, cookie, input)).status, 400);
   }
   assert.deepEqual(await counts(), before);
-  const burst = await Promise.all(Array.from({ length: 9 }, () => request(stack, "alerts/test", cookie, alert)));
+  const burst = await Promise.all(Array.from({ length: 9 }, () => fixture(stack, cookie, alert)));
   assert.equal(burst.filter((r) => r.status === 201).length, 5);
   assert.equal(burst.filter((r) => r.status === 429).length, 4);
   const first = (await burst.find((r) => r.status === 201)!.json() as { incidentId: string }).incidentId;
@@ -398,7 +399,7 @@ await test("the five-open limit releases a slot only after the briefing and a ha
   const primary = await pickup(stack, cookie, first);
   await primary.ask("Hand off.");
   await primary.waitForHandoff();
-  assert.equal((await request(stack, "alerts/test", cookie, alert)).status, 429);
+  assert.equal((await fixture(stack, cookie, alert)).status, 429);
   const secondary = await pickup(stack, cookie, first, "secondary-responder");
   await secondary.hangUp();
   assert.notEqual(await create(stack, cookie), first);
@@ -446,20 +447,18 @@ await test("Voice SDK admission, capacity and deadline cleanup stay with the sel
   t.after(() => close(stub));
   const stack = await startStack({ transport: { kind: "twilio", phoneNumber: null }, twilioApiBase, trafficRps: 0, tokenDelayMs: 1 });
   t.after(() => stack.stop());
-  stack.config.reservedCode = randomUUID();
+
   const cookie = await owner(stack);
   const incidentId = await create(stack, cookie);
   const payload = { incidentId, role: "primary-oncall" };
   assert.equal((await request(stack, "voice-token", await owner(stack), payload)).status, 404);
-  const issue = await fetch(stack.bridgeUrl + "/api/voice-token", {
-    method: "POST", headers: { cookie, "content-type": "application/json", "x-reserved-code": stack.config.reservedCode }, body: JSON.stringify(payload),
-  });
+  const issue = await request(stack, "voice-token", cookie, payload);
   assert.equal(issue.status, 200);
   const issued = await issue.json() as { identity: string; pool: string };
   const later = await create(stack, cookie);
   const dial = await stack.sim.dialSdk(issued.identity);
   const admission = await stack.bridge.admissions.byCallSid(dial.callSid);
-  assert.deepEqual([admission?.incidentId, admission?.pool, issued.pool], [incidentId, "reserved", "reserved"]);
+  assert.deepEqual([admission?.incidentId, admission?.pool, issued.pool], [incidentId, "public", "public"]);
   const line = await stack.sim.openRelay(dial);
   await line.waitForReplyEnd(0);
   assert.ok(line.texts().includes(alert.summary));
@@ -524,7 +523,7 @@ await test("the caller can ask about private Alertmanager data and runbook notes
   const region = "west-" + randomUUID().slice(0, 2) + "6284";
   const payload = { version: "4", alerts: [{ status: "firing", labels: { service: "Media worker", alertname: "QueueHigh", severity: "critical", region }, annotations: { summary: "Backlog rising", description: "Drain offline workers." } }] };
   for (const context of ["{", "{}", JSON.stringify({ alerts: [...payload.alerts, ...payload.alerts] }), JSON.stringify({ ...payload, status: "resolved" }), "x".repeat(8001)]) {
-    assert.equal((await request(stack, "alerts/test", cookie, { context })).status, 400);
+    assert.equal((await fixture(stack, cookie, { context })).status, 400);
   }
   const id = await create(stack, cookie, { context: JSON.stringify(payload) });
   assert.equal((await request(stack, "incident?incidentId=" + id, other)).status, 404);

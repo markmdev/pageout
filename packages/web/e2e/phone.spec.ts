@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
-import { startStack, codeFrom } from "../../server/test/harness.ts";
+import { startStack, freshDatabase, codeFrom } from "../../server/test/harness.ts";
 import { readBody, listen, close } from "../../server/src/shared/http.ts";
 import { sid } from "../../server/src/mock-relay/client.ts";
 import { parseTwiml } from "../../server/src/mock-relay/twilio-sim.ts";
@@ -10,8 +10,10 @@ process.loadEnvFile(fileURLToPath(new URL("../../../.env", import.meta.url)));
 test("the same outbound phone call verifies the recipient and takes the checkout through recovery, and a dial-in starts fresh", async ({
   page,
 }) => {
+  await freshDatabase();
   const dials: URLSearchParams[] = [];
   const rest = createServer(async (req, res) => {
+    if (req.url?.includes("/Calls/")) return res.writeHead(200).end("{}");
     dials.push(new URLSearchParams(await readBody(req)));
     res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ sid: callSid }));
   });
@@ -77,7 +79,8 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     await page.locator("form button").click();
     await expect(page.locator(".confirm")).toBeVisible();
     await confirm();
-    await expect(page.locator("[name=ring]")).toBeVisible();
+    await expect(page.locator("[name=ring]")).toBeVisible({ timeout: 3500 });
+    await expect(page.locator(".switch")).toContainText("Flight Systems");
     const card = await page.request.get(bridgeUrl + "/api/contact.vcf");
     expect(await card.text()).toContain("TEL;TYPE=VOICE:" + from);
     await page.locator('a[href="#services"]').click();
@@ -119,6 +122,16 @@ test("the same outbound phone call verifies the recipient and takes the checkout
     await expect(page.getByTestId("edit-service")).toBeVisible();
     await expect(page.locator("input[name=description]")).toHaveCount(0);
     await expect(page.getByTestId("copy-token")).toHaveCount(0);
+    callSid = sid("CA");
+    bridge.services.send = async () => ({ status: 503, text: "" });
+    const created = await page.request.post(bridgeUrl + "/api/workspace/test", { data: { service: updated.services[0].id } });
+    const { incidentId } = await created.json();
+    await page.goto(bridgeUrl + "/app#incident/" + incidentId);
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByTestId("resolve").click();
+    await expect(page.getByTestId("state")).toHaveAttribute("data-stage", "resolved");
+    await expect(page.getByTestId("state")).toHaveAttribute("data-recovered", "false");
+    await expect(page.getByTestId("summary")).toBeVisible();
   } finally {
     await server.stop();
     await close(rest);

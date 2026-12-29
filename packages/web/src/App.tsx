@@ -66,7 +66,8 @@ export function App() {
         )}
       </div>
     );
-  if (["create", "join", "signin"].includes(section ?? "")) return <Account data={data} type={section!} invite={id} />;
+  const account = ["create", "join", "signin"].includes(section ?? "");
+  if (account && data.phone) return <Account type={section!} invite={id} />;
   const team = data.team;
   const members = data.members ?? sampleMembers;
   const person = members.find((p) => p.id === data.order?.[0]) ?? members[0];
@@ -101,11 +102,15 @@ export function App() {
                 {t.name}
               </button>
             ))}
-            <a href="/app#create">
-              <Plus />
-              Create a workspace
-            </a>
-            <a href="/app#signin">Sign in</a>
+            {data.phone && (
+              <>
+                <a href="/app#create">
+                  <Plus />
+                  Create a workspace
+                </a>
+                <a href="/app#signin">Sign in</a>
+              </>
+            )}
           </div>
         )}
         <nav>
@@ -116,7 +121,11 @@ export function App() {
               ["on-call", "On call", Users],
             ] as const
           ).map(([path, label, Icon]) => (
-            <a key={String(path)} href={"#" + String(path)} className={(section === "services" || section === "on-call" ? section : "incidents") === path ? "active" : ""}>
+            <a
+              key={String(path)}
+              href={"#" + String(path)}
+              className={(section === "services" || section === "on-call" ? section : "incidents") === path ? "active" : ""}
+            >
               <Icon />
               {String(label)}
             </a>
@@ -134,10 +143,12 @@ export function App() {
             </a>
           )}
           {!team ? (
-            <a href="/app#create">
-              <Plus />
-              Create a workspace
-            </a>
+            data.phone && (
+              <a href="/app#create">
+                <Plus />
+                Create a workspace
+              </a>
+            )
           ) : (
             <button
               onClick={async () => {
@@ -162,7 +173,7 @@ export function App() {
           <a href="#incidents">{team?.name ?? "Sample workspace"}</a>
           <ChevronRight />
           {section === "on-call" ? "On call" : section === "services" ? "Services" : "Incidents"}
-          {!team && <a href="/app#signin">Sign in</a>}
+          {!team && data.phone && <a href="/app#signin">Sign in</a>}
         </div>
         <main className="content">
           {error && (
@@ -174,10 +185,10 @@ export function App() {
             <Services {...props} services={services} id={id} />
           ) : section === "on-call" ? (
             <OnCall key={members.map((m) => m.id).join()} {...props} members={members} />
-          ) : section === "sample" ? (
+          ) : section === "sample" || account ? (
             <div className="narrow">
               <Back />
-              <h1>Where should we call you?</h1>
+              <h1>{data.phone ? "Where should we call you?" : "Take a sample call"}</h1>
               <p>We’ll break checkout in the sample workspace and walk you through the fix.</p>
               <Sample phone={data.phone} compact />
             </div>
@@ -194,7 +205,7 @@ export function App() {
   );
 }
 
-function Account({ type, invite, data }: { type: string; invite?: string; data: Workspace }) {
+function Account({ type, invite }: { type: string; invite?: string }) {
   const [dial, set] = useState<{ code: string; id: string }>(),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
@@ -222,7 +233,7 @@ function Account({ type, invite, data }: { type: string; invite?: string; data: 
           <div className="confirm">
             When you answer, key in <b>{dial.code.split("").join(" ")}</b>
           </div>
-        ) : data.phone ? (
+        ) : (
           <>
             <p>
               We’ll call you with an AI voice to check your number.{" "}
@@ -249,11 +260,6 @@ function Account({ type, invite, data }: { type: string; invite?: string; data: 
               Call me to confirm
             </button>
           </>
-        ) : (
-          <>
-            <p>Phone sign-in is unavailable right now. You can try the checkout call in your browser.</p>
-            <Jump href="/app?sample=1#browser">Talk in the browser</Jump>
-          </>
         )}
         {error && <div role="alert">{error}</div>}
         <Back href="/app">Back to app</Back>
@@ -263,8 +269,8 @@ function Account({ type, invite, data }: { type: string; invite?: string; data: 
 }
 
 function Incidents({ data }: { data: Workspace }) {
-  const active = data.incidents.filter((i) => !i.resolvedAt),
-    done = data.incidents.filter((i) => i.resolvedAt);
+  const active = data.incidents.filter((i) => !i.resolvedAt && !i.superseded),
+    done = data.incidents.filter((i) => i.resolvedAt || i.superseded);
   const team = data.team;
   const target = data.services?.[0];
   const [error, setError] = useState(""),
@@ -294,9 +300,9 @@ function Incidents({ data }: { data: Workspace }) {
             {target ? "Send a test page" : "Add a service"}
           </button>
         ) : (
-          <a className="btn dark" href="#sample">
+          <a className="btn dark" href={data.phone ? "#sample" : "/app?sample=1#browser"}>
             <BellRing />
-            Send me a sample page
+            {data.phone ? "Send me a sample page" : "Talk in the browser"}
           </a>
         )}
       </div>
@@ -305,25 +311,29 @@ function Incidents({ data }: { data: Workspace }) {
         Open <span>{active.length}</span>
       </div>
       {active.map((i) => (
-        <a className="incidentrow activeRow" key={i.id} href={team ? "#incident/" + i.id : "#sample"}>
+        <a className="incidentrow activeRow" key={i.id} href={"#incident/" + i.id}>
           <CircleDot />
           <div>
-            <strong>{team ? i.title : i.resolvedAt?"Checkout returned errors":"Checkout is returning errors"}</strong>
+            <strong>{team ? i.title : i.resolvedAt ? "Checkout returned errors" : "Checkout is returning errors"}</strong>
             <small>
-              {team ? i.service : "Checkout"} · Opened at {new Date(i.openedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
+              {team ? i.service : "Checkout"} · Opened at {i.openedAt.slice(11, 16) + " UTC"}
             </small>
           </div>
           <ChevronRight />
         </a>
       ))}
-      {!active.length && <p className="empty">{team && !done.length ? "No incidents yet. Send a test page to hear what your team will hear." : "Nothing’s broken right now."}</p>}
+      {!active.length && (
+        <p className="empty">
+          {team && !done.length ? "No incidents yet. Send a test page to hear what your team will hear." : "Nothing’s broken right now."}
+        </p>
+      )}
       {(done.length > 0 || !team) && <div className="group">Finished</div>}
       {done.map((i) => (
         <a className="incidentrow" key={i.id} href={"#incident/" + i.id}>
           <CircleCheck />
           <div>
-            <strong>{team ? i.title : i.resolvedAt?"Checkout returned errors":"Checkout is returning errors"}</strong>
-            <small>Recovered</small>
+            <strong>{team ? i.title : i.resolvedAt ? "Checkout returned errors" : "Checkout is returning errors"}</strong>
+            <small>{!i.resolvedAt ? "Call ended" : team ? "Resolved" : "Recovered"}</small>
           </div>
           <time>{new Date(i.openedAt).toLocaleDateString()}</time>
           <ChevronRight />

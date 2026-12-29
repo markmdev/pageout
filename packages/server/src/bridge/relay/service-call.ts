@@ -9,6 +9,8 @@ export async function teamGreeting(deps: RelayDeps, incidentId: string, callSid:
   const release = incident.suspectRelease ? " The latest release was " + incident.suspectRelease + "." : "";
   const previous = history.findLast((t) => t.kind === "handoff_prepared");
   const facts = briefingFacts(history);
+  const group = history.find((t) => t.kind === "alert_ingested")?.detail.group;
+  const related = Array.isArray(group) && group.length > 1 ? " There are " + group.length + " alerts in this group." : "";
   const intro = previous ? previous.actor + " asked me to bring you in. " : "";
   if (previous) await deps.ledger.record(incidentId, "handoff_briefed", speaker, intro + facts, {}, callSid);
   const names = service.requests.map((r) => r.name).join(", ");
@@ -19,6 +21,7 @@ export async function teamGreeting(deps: RelayDeps, incidentId: string, callSid:
       intro +
       incident.title +
       "." +
+      related +
       release +
       " " +
       facts +
@@ -47,7 +50,7 @@ export async function serviceTurn(
   const named = exact ?? (matches.length === 1 ? matches[0] : undefined);
   if (named?.kind === "check") {
     void turn.say("Checking now.");
-    return turn.say(await deps.services.check(incident, service, named));
+    return turn.say(await deps.services.check(incident, service, named, turn.redact));
   }
   if (!named && intent.kind === "repeat") return turn.scripted.repeat();
   if (!named && intent.kind === "handoff" && /hand ?off|escalate|hand it over/i.test(text)) {
@@ -90,7 +93,7 @@ export async function serviceTurn(
   const check = checks.length === 1 && /^run (the )?check/.test(normalized) ? checks[0] : null;
   if (check) {
     void turn.say("Checking now.");
-    return turn.say(await deps.services.check(incident, service, check));
+    return turn.say(await deps.services.check(incident, service, check, turn.redact));
   }
   if (intent.kind === "verify") {
     const ok = await deps.services.health(incident.id, service);

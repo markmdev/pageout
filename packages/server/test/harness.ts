@@ -32,7 +32,15 @@ export type Stack = {
 export type StackOptions = Partial<
   Pick<
     BridgeConfig,
-    "maxCallSeconds" | "softCutoffMs" | "proposalTtlMs" | "tokenDelayMs" | "watchdogGraceSeconds" | "pools" | "tokenTtlSeconds" | "llm"
+    | "maxCallSeconds"
+    | "softCutoffMs"
+    | "proposalTtlMs"
+    | "tokenDelayMs"
+    | "watchdogGraceSeconds"
+    | "pools"
+    | "tokenTtlSeconds"
+    | "llm"
+    | "recoveryIntervalMs"
   >
 > & {
   transport?: BridgeConfig["transport"];
@@ -100,6 +108,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     transport: options.transport ?? { kind: "local" },
     twilio: { ...localSandboxCredentials(PUBLIC_BASE_URL), apiBase: options.twilioApiBase ?? "" },
     llm: options.llm ?? null,
+    recoveryIntervalMs: options.recoveryIntervalMs ?? 35,
     tokenDelayMs: options.tokenDelayMs ?? 8,
     proposalTtlMs: options.proposalTtlMs ?? 60_000,
     maxCallSeconds: options.maxCallSeconds ?? 240,
@@ -166,7 +175,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
 }
 
 export async function sdkDial(stack: Stack, role: Role = "primary-oncall", id = "INC-409") {
-  const token = await stack.bridge.issueToken(id, role, null);
+  const token = await stack.bridge.issueToken(id, role, "public");
   if (!("identity" in token)) throw new Error("SDK admission refused");
   return stack.sim.dialSdk(token.identity);
 }

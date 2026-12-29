@@ -15,7 +15,7 @@ import { SIM_REST_PREFIX, TwilioSim } from "../mock-relay/twilio-sim.ts";
 import { HttpError, readBody, readJson, sendJson, sendXml } from "../shared/http.ts";
 import { RollbackActuator } from "./actuator.ts";
 import { Admissions, ROLES, type PoolConfig, type Role, type Pool, type Route } from "./admission.ts";
-import { parseAlert, signAlert, SIGNATURE_HEADER, testAlert, verifyAlertSignature } from "./alerts.ts";
+import { parseAlert, SIGNATURE_HEADER, verifyAlertSignature } from "./alerts.ts";
 import { buildBriefing, spokenBriefing } from "./briefing.ts";
 import { Bus, type BusEvent, type Listener } from "./bus.ts";
 import type { Transport } from "./config.ts";
@@ -63,7 +63,7 @@ export type BridgeConfig = {
   pools: PoolConfig[];
   reservedNumbers: string[];
   roster: Record<Role, string>;
-  reservedCode: string | null;
+  recoveryIntervalMs: number;
   webDir: string;
   log?: (line: string) => void;
 };
@@ -107,14 +107,14 @@ export function eventForViewers(event: BusEvent): BusEvent {
 
 function readAlert(body: string) {
   try {
-    return parseAlert(body).alerts;
+    return parseAlert(body).alerts.filter((a) => a.status === "firing");
   } catch (error) {
     throw new HttpError(400, `invalid_alert: ${(error as Error).message}`);
   }
 }
 
 function displayPool<T extends { pool: string }>(row: T) {
-  const pool = row.pool === "reserved" ? "Calls" : "Browser";
+  const pool = row.pool === "public" ? "Browser" : "Calls";
   return { ...row, pool };
 }
 
@@ -140,7 +140,7 @@ export async function createBridge(config: BridgeConfig) {
   const callControl = new CallControl(config.twilio);
   const vault = new Vault(config.alertSecret);
   const phones = new Phones(ledger, vault, config, callControl);
-  const services = new Services(ledger, vault);
+  const services = new Services(ledger, vault, config.recoveryIntervalMs);
   const workspace = new Workspace(services, phones);
   const sweep = setInterval(() => phones.sweep().catch((error:Error) => log("Dial cleanup failed: "+error.name)), 15000).unref();
   const llmBudget = config.llm ? new LlmBudget(db, config.llm) : null;
@@ -225,10 +225,9 @@ export async function createBridge(config: BridgeConfig) {
   async function issueToken(
     incidentId: string,
     role: Role,
-    reservedCode: string | null,
+    pool: Pool,
     owner?: string,
   ): Promise<{ token: string; identity: string; expiresIn: number; pool: Pool } | { rejected: string }> {
-    const pool: Pool = config.reservedCode && reservedCode === config.reservedCode ? "reserved" : "public";
     const admitted = await admissions.admit({
       incidentId,
       callSid: null,
@@ -283,6 +282,7 @@ export async function createBridge(config: BridgeConfig) {
 
   async function callable(owner: string | undefined, id: unknown): Promise<Incident> {
     const incident = await liveIncident(owner, id);
+    if (incident.serviceId && incident.resolvedAt) throw new HttpError(409, "incident_closed");
     if (incident.superseded) throw new HttpError(409, "not_current_checkout");
     if (incident.stage === "handed_off") throw new HttpError(409, "incident_handed_off");
     return incident;
@@ -414,11 +414,22 @@ export async function createBridge(config: BridgeConfig) {
     }
   }
 
+  const viewers = new Map<ServerResponse, string>();
+  phones.revoke = async (owners, sids) => {
+    for (const [response, owner] of viewers) if (owners.includes(owner)) response.end();
+    for (const sid of sids) {
+      const ended = await admissions.end(sid, "access_revoked");
+      relay.endCall(sid);
+      if (ended?.incidentId) await keypad.clearForCallEnded(ended.incidentId, sid);
+    }
+    await admissions.expireUnusedTokens();
+  };
   async function sse(req: IncomingMessage, res: ServerResponse, requestedId?: string): Promise<void> {
     const owner = local ? browserOwner(req, res) : callerCookie(req);
     let id = (await selected(owner, requestedId))?.id;
     if (res.destroyed) return;
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
+    if (owner) viewers.set(res, owner);
     res.write(": connected\n\n");
     const register = () => {
       if (!local || !owner || !id) return;
@@ -443,6 +454,7 @@ export async function createBridge(config: BridgeConfig) {
     const unsubscribe = bus.subscribe(write);
     const heartbeat = setInterval(() => res.write(": keepalive\n\n"), 15_000);
     res.on("close", () => {
+      viewers.delete(res);
       clearInterval(heartbeat);
       unsubscribe();
       unregister();
@@ -520,7 +532,7 @@ export async function createBridge(config: BridgeConfig) {
       if (body.route !== undefined && body.route !== "voice_sdk" && body.route !== "pstn") throw new HttpError(400, "unknown_route");
       const incident = await callable(owner, body.incidentId);
       const started = await driver.start(owner, incident.id, body.role, body.route ?? "voice_sdk", async (role) => {
-        const issued = await issueToken(incident.id, role, config.reservedCode, owner);
+        const issued = await issueToken(incident.id, role, incident.serviceId ? "reserved" : "public", owner);
         return "rejected" in issued ? issued : { identity: issued.identity };
       });
       return sendJson(res, "rejected" in started ? 429 : 201, started);
@@ -570,7 +582,9 @@ export async function createBridge(config: BridgeConfig) {
     const dial = /^\/twilio\/dials\/([a-f0-9-]+)(?:\/(answer|status))?$/.exec(path);
     if (method === "POST" && dial && phones.number) {
       const params = await twilioParams(req, path + url.search);
-      const xml = await phones.webhook(dial[1]!, dial[2] ?? "", params, (id) => connectPhone(id, params.CallSid!, "reserved"));
+      const xml = await phones.webhook(dial[1]!, dial[2] ?? "", params, (id, team) =>
+        connectPhone(id, params.CallSid!, team ? "reserved" : "public"),
+      );
       if (dial[2] === "status" && ["completed", "busy", "no-answer", "failed", "canceled"].includes(params.CallStatus!)) {
         const ended = await admissions.end(params.CallSid!, "status_callback");
         if (ended?.incidentId) await keypad.clearForCallEnded(ended.incidentId, params.CallSid!);
@@ -580,11 +594,6 @@ export async function createBridge(config: BridgeConfig) {
     }
     if (method === "POST" && path === "/api/alerts/ingest")
       return ingestAlert(res, await readBody(req), req.headers[SIGNATURE_HEADER]?.toString());
-    if (method === "POST" && path === "/api/alerts/test") {
-      const body = JSON.stringify(testAlert(await readJson(req)));
-      const signature = signAlert(config.alertSecret, body, Math.floor(Date.now() / 1000));
-      return ingestAlert(res, body, signature, browserOwner(req, res));
-    }
     if (method === "GET" && path === "/api/incidents") return sendJson(res, 200, await visible(browserOwner(req, res)));
     if (method === "GET" && path === "/api/config") {
       const callSettings = {
@@ -646,7 +655,7 @@ export async function createBridge(config: BridgeConfig) {
       const body = await readJson<{ role?: Role; incidentId?: string }>(req);
       if (!body?.role || !ROLES.includes(body.role)) throw new HttpError(400, "unknown_role");
       const incident = await callable(callerCookie(req), body.incidentId);
-      const issued = await issueToken(incident.id, body.role, req.headers["x-reserved-code"]?.toString() ?? null, callerCookie(req));
+      const issued = await issueToken(incident.id, body.role, incident.serviceId ? "reserved" : "public", callerCookie(req));
       return sendJson(
         res,
         "rejected" in issued ? 429 : 200,

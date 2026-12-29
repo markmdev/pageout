@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { parseInbound } from "../src/bridge/relay/protocol.ts";
 import { asksAboutNotes, classify, classifyAlert, spokenDigits } from "../src/bridge/relay/intents.ts";
 import { admissionIdFromClient, clientIdentity, relaySignatureUrl, relayTwiml, rejectTwiml, RELAY_ATTRIBUTES, signTwilioRequest, validateTwilioSignature } from "../src/bridge/twilio.ts";
-import { testAlert, verifyAlertSignature, signAlert } from "../src/bridge/alerts.ts";
+import { testAlert } from "./alert-fixture.ts";
+import { verifyAlertSignature, signAlert } from "../src/bridge/alerts.ts";
 import { assessWindow } from "../src/probe/runs.ts";
 import { percentile } from "../src/probe/load.ts";
 

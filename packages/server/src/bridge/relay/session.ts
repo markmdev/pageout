@@ -95,6 +95,7 @@ export class RelaySession {
   private stream: Stream | null = null;
   private lastReply = "";
   private lastPrivateDigits = "";
+  private readonly codes = new Set<string>();
   private lastTokenAt = 0;
   private agentQuietSince: number | null = null;
   private readonly memory: ChatMessage[] = [];
@@ -198,7 +199,7 @@ export class RelaySession {
 
   private transcript(actor: string, text: string) {
     if (!text.trim()) return;
-    this.background(() => this.deps.ledger.record(this.incidentId, "transcript", actor, privateText(text), {}, this.callSid));
+    this.background(() => this.deps.ledger.record(this.incidentId, "transcript", actor, privateText(text, this.codes), {}, this.callSid));
   }
 
   private async streamText(text: string, epoch: number, privateDigits: string): Promise<void> {
@@ -320,7 +321,8 @@ export class RelaySession {
       const masked = this.runbook || this.serviceId ? maskSpeech(message.voicePrompt) : message.voicePrompt;
       const checkProposal = (this.runbook || this.serviceId) && (message.last || masked !== message.voicePrompt);
       const proposal = checkProposal ? await this.deps.keypad.pending(this.incidentId) : null;
-      const text = proposal ? masked : privateText(message.voicePrompt);
+      const measured = message.last && /\b(?:port|worker|depth)\s+\d{4}\b|\b\d{4}\s*(?:ms|workers?|requests?)\b/i.test(message.voicePrompt);
+      const text = proposal && !measured ? masked : privateText(message.voicePrompt, this.codes);
       publish({ ...message, voicePrompt: text });
       if (!message.last) return;
       this.transcript(this.speaker, text);
@@ -463,6 +465,22 @@ export class RelaySession {
       const pendingHere = proposal?.callSid === this.callSid && proposal.sessionId === this.sessionId && proposal.expiresAt.getTime() > Date.now();
       return this.refuseSpoken(intent, text, pendingHere);
     }
+    if (this.serviceId) {
+      const command = raw
+        .trim()
+        .toLowerCase()
+        .replace(/[,!.]+/g, "")
+        .replace(/\s+/g, " ");
+      if (/^(?:please )?(?:i fixed it(?: (?:please )?(?:close|resolve) (?:the |this )?incident)?|(?:close|resolve) (?:the |this )?incident)$/.test(command)) {
+        await this.deps.phones.resolve(this.incidentId, this.speaker);
+        return this.say("I’ve marked this incident resolved.");
+      }
+      if (/^(?:goodbye|bye|hang up|that['’]s all|i(?:'ve|’ve| have)? got it)(?: thanks| thank you)?$/.test(command)) {
+        await this.deps.keypad.clearForCallEnded(this.incidentId, this.callSid);
+        await this.say("I’ve saved the call to the incident. Goodbye.");
+        return this.end({ reason: "completed", incidentId: this.incidentId });
+      }
+    }
     if (this.serviceId) return serviceTurn(this.deps, this.serviceId, this.turn(text, { kind: "unknown" }), intent, (fix) => this.propose(fix));
     if (/\b(lose|lost|loss|delete)\b.*\b(orders?|data)\b/i.test(raw)) return this.say("The runbook doesn’t say, and I don’t have a check for that. Want me to hand off?");
     if (intent.kind === "on_call" || intent.kind === "region") return this.answerQuestion(intent.kind);
@@ -479,7 +497,7 @@ export class RelaySession {
     const incident = (await this.deps.ledger.incident(this.incidentId))!;
     if (incident.stage === "handed_off") return this.say(`The secondary responder has taken the ${incident.service} handoff.`);
     if (this.role !== APPROVER_ROLE) return this.say("You're the secondary responder and there's no further responder listed.");
-    return this.say(`You're the primary on-call. The secondary responder is next on call for ${incident.service}. Say hand off or escalate to leave them a briefing.`);
+    return this.say(`You're the primary on-call. Priya is the secondary responder, next on call for ${incident.service}. Say hand off or escalate to leave them a briefing.`);
   }
 
   private async handleAlert(text: string): Promise<void> {
@@ -569,6 +587,7 @@ export class RelaySession {
       role: this.role,
       callSid: this.callSid,
       memory: this.memory,
+      redact: (value) => privateText(value, this.codes),
       tools: {
         inspect_locks: async () => ({ result: (await this.inspectLocks()).report, spoken: false }),
         get_incident_status: async () => ({ result: await this.incidentStatus(), spoken: false }),
@@ -648,7 +667,10 @@ export class RelaySession {
     }
     const offer = this.rollbackOffer((await this.standing()).standing);
     await this.say(
-      `${found.summary} That reconciler only ships in ${spokenRelease(BAD_RELEASE)}, so killing the process alone won't stick: it restarts. A rollback to ${spokenRelease(GOOD_RELEASE)} removes it${offer.open ? `, and I'll terminate process ${found.blockerPid} as part of the rollback. Say roll back for a keypad code.` : `. ${offer.why}`}`,
+      "Yes. A background job from release " +
+        spokenRelease(BAD_RELEASE) +
+        " locked the products table, so orders can’t go through. Stopping it alone won’t last. It restarts." +
+        (offer.open ? " Rolling back removes the job and releases the lock. Say roll back for a keypad code." : " " + offer.why),
     );
   }
 
@@ -672,6 +694,7 @@ export class RelaySession {
     });
     this.dtmfBuffer = "";
     const expiresInSeconds = Math.round(this.deps.keypad.ttlMs / 1000);
+    this.codes.add(code);
     const digits = code.split("").join(", ");
     this.note("proposal_created", {
       proposalId: proposal.id,
@@ -766,7 +789,14 @@ export class RelaySession {
   private async measureRecovery(targetRelease: string, opening?: (windowSeconds: number) => string): Promise<void> {
     try {
       if (!opening) {
-        await this.deps.ledger.record(this.incidentId, "verify_restarted", this.role, "The caller asked for the independent probe again. Nothing else changed.", {}, this.callSid);
+        await this.deps.ledger.record(
+          this.incidentId,
+          "verify_restarted",
+          this.role,
+          "The caller asked for the independent probe again. Nothing else changed.",
+          {},
+          this.callSid,
+        );
         this.note("verify_restarted");
       }
       const settings = await this.deps.probe.settings();
@@ -779,7 +809,14 @@ export class RelaySession {
       this.deps.log(`verification did not finish: ${(error as Error).stack}`);
       if ((await this.deps.ledger.incident(this.incidentId))?.stage !== "verifying") return;
       await this.deps.ledger.transition(this.incidentId, "verify_failed");
-      await this.deps.ledger.record(this.incidentId, "verify_failed", "probe", `The check did not finish: ${reason}. The rollback itself is applied.`, { reason }, this.callSid);
+      await this.deps.ledger.record(
+        this.incidentId,
+        "verify_failed",
+        "probe",
+        `The check did not finish: ${reason}. The rollback itself is applied.`,
+        { reason },
+        this.callSid,
+      );
       this.note("verify_failed", { failed: 0, reason });
       await this.say("The rollback is applied, but the check did not finish, so recovery is not verified yet. Say verify and I'll check again.");
     }

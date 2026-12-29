@@ -281,7 +281,7 @@ export function rejectionLine(reason: string, digits: string): string {
     case "wrong_length":
       return "That wasn't four digits. Nothing changed. Key all four, then pound.";
     case "expired":
-      return "That code expired. Nothing changed. Say roll back for a new one.";
+      return "That code expired. Nothing changed. Ask for the fix again to get a new code.";
     case "too_many_attempts":
       return "Too many wrong codes. I cancelled that fix. Ask for a new code to try again.";
     case "wrong_call":

@@ -20,7 +20,7 @@ Ask “What changed?”, “Is it the database?” and “Roll it back.” PageO
 2. PageOut checks health and calls the scheduled responder. It tries the next person on voicemail, silence or a missed call.
 3. The responder can ask about the runbook and releases or say the name of a saved read-only check.
 4. A saved fix requires a code on the same live call. The model has no way to supply that code.
-5. The incident stays open until three checks pass. A returning alert can page again.
+5. PageOut closes the incident after verified recovery or a matching Alertmanager resolution. A teammate can also choose **Resolve incident** or say “I fixed it” on the call. A returning alert can page again.
 6. Saying “hand off” starts another phone call with the recent findings and actions. The team keeps the timeline, masked transcript and summary.
 
 ## How Twilio powers it
@@ -69,7 +69,7 @@ Spoken numbers, a spoken “yes”, a caller-ID claim, a request to bypass appro
 
 ## Checking recovery
 
-Team services get an uncached health GET when the alert arrives and three consecutive successful GETs after the fix. A timeout, redirect or non-2xx response leaves the incident open. An endpoint can be healthy while customers still see errors. Choose a meaningful check.
+PageOut checks a service’s health when the group arrives and again immediately before requesting a fix. An accepted request can start asynchronous work. PageOut waits ten seconds between checks and looks for three consecutive successes within five attempts. Set `PAGEOUT_RECOVERY_INTERVAL_MS` to change the delay (minimum one second). A passing or unavailable pre-fix check leaves recovery unconfirmed even if every later check succeeds. Choose a URL that reflects the failure your users experience.
 
 For checkout, three consecutive 10-second windows must each contain at least 100 requests, fewer than 1% errors, p99 below 150 ms and the expected release before and after the window. The production thresholds are unchanged. Some isolated logic tests use shorter windows and a higher latency threshold to avoid testing runner load.
 
@@ -86,7 +86,7 @@ The prior hosted total was 6 passes in 14 runs. Connection warm-up has local evi
 ## When things fail
 
 - With `applicationReconnect`, a dropped socket can rejoin the same live session without extending the code deadline. A new call requires a new approval.
-- Voicemail and silence advance the call order. A connected browser call takes ownership of the team page and stops outstanding phone attempts. After up to three rounds the incident stays open. Call caps can stop the sequence earlier.
+- Voicemail and silence advance the call order. A connected browser call takes ownership of the team page and stops outstanding phone attempts. A single page runs for up to three rounds. A multi-alert notification creates distinct incidents and shares a single round of calls, with one attempt per responder. Call caps can stop the sequence earlier.
 - A lost fix response is ambiguous. PageOut leaves the incident open and avoids automatic replay. Check the service before intervening.
 - An interrupted verification is marked incomplete on restart. A failed verification can be retried on the call without repeating the fix.
 - If the service or Twilio is unavailable, escalation can fail. Keep another route for critical alerts.
@@ -110,7 +110,7 @@ receivers:
 
 The signed sample intake still checks a timestamped HMAC. Customer requests require public HTTPS on port 443, with no embedded credentials, query string or redirects. Every request validates all DNS answers and pins a validated address for the TLS connection. Use a read-only GET for checks and a JSON POST for fixes. Credentials, payloads and member phone numbers are encrypted with AES-256-GCM using a key derived from the installation secret. Keep `ALERT_HMAC_SECRET` stable. Replacing it without migrating stored credentials will invalidate them.
 
-A rolling 24-hour phone budget defaults to $3, six attempts per number and twelve per visitor. Set `PAGEOUT_DAILY_PHONE_USD`, `PAGEOUT_CALLS_PER_NUMBER` and `PAGEOUT_CALLS_PER_VISITOR` to change those bounds. The outbound allowlist covers US and Canadian standard numbers. The server reserves estimated maximum call cost before dialing. Provider charges and taxes may differ. Use a trusted reverse proxy that sets the forwarded address and protocol. A separate voice admission budget and model cap limit connected sessions.
+Sample and verification dials share a rolling 24-hour allowance. Team pages use a separate allowance. Each defaults to $3, six attempts per number and twelve per visitor. Busy, failed and unanswered calls release unused funds. Voicemail keeps a short call estimate. Every attempt still counts toward rate limits. Set `PAGEOUT_DAILY_PHONE_USD`, `PAGEOUT_CALLS_PER_NUMBER` and `PAGEOUT_CALLS_PER_VISITOR` to change those bounds. The outbound allowlist covers US and Canadian standard numbers. The server reserves estimated maximum call cost before dialing. Provider charges and taxes may differ. Use a trusted reverse proxy that sets the forwarded address and protocol. Voice admission pools count active holds plus charges settled in the past 24 hours. Team calls use the reserved pool and sample calls use the public pool. Model requests have their own cap.
 
 PageOut stores transcript text and incident events, not audio. Sample calls retain a keyed digest of the number for limits and opt-outs. The service stores team information until administrative removal. Read [Privacy](https://pageout.onrender.com/privacy) in the running app.
 
@@ -135,7 +135,9 @@ Open [the local app](http://127.0.0.1:4100/). With empty provider settings you c
 
 For Twilio, configure the account SID, auth token, API key SID and secret, TwiML application SID and public HTTPS origin using the names in `.env.example`. Set the TwiML application's voice URL to POST `/twilio/voice/sdk`. The browser works without a number. For PSTN, set `TWILIO_PHONE_NUMBER` to an owned E.164 number and set its incoming voice webhook to POST `/twilio/voice`. The Calls API receives callback URLs per call. Allow WebSocket upgrades on `/relay`. Optional model access uses `ANTHROPIC_API_KEY`. Check for old explicit model and pricing overrides on upgrades.
 
-Use an always-on server for paging. For the existing hosted stack, build with `npm ci --include=dev && npm run build` and run `npm run start:hosted`. Configure separate database URLs for the database owner, checkout and PageOut roles. **Set `RESET_IF_EMPTY=1` for the seeded installation or `SKIP_DB_RESET=1` for an initialized database before starting.** Back up first. Startup applies additive workspace schema changes and replaces the old all-time fingerprint constraint.
+Use an always-on server for paging. For the existing hosted stack, build with `npm ci --include=dev && npm run build` and run `npm run start:hosted`. Configure separate database URLs for the database owner, checkout and PageOut roles. **Set `RESET_IF_EMPTY=1` for the seeded installation or `SKIP_DB_RESET=1` for an initialized database before starting.** Back up first. Startup adds workspace tables, isolates checkout records that predate visitor IDs and replaces the all-time fingerprint constraint with a unique index on open incidents.
+
+**Fix forward after migration.** The previous server needs the old constraint to ingest alerts. Do not start it against the migrated database. To revert, restore the matching pre-upgrade backup and server together. Before restarting, transfer prior reserved-line settings to `PAGEOUT_RESERVED_NUMBERS`, `PAGEOUT_RESERVED_POOL_USD` and `PAGEOUT_RESERVED_CONCURRENCY`. Check explicit model and pricing overrides against the defaults above. Without `TWILIO_PHONE_NUMBER` the browser sample stays available and phone signup stays hidden.
 
 ## Tests
 
@@ -151,7 +153,7 @@ npm run e2e
 
 The suites check grouped alerts, retries, workspace isolation, voicemail, opt-out, handoff, the outbound and inbound phone paths, approval privacy, once-only execution, outage handling and recovery. Playwright operates the built app. No provider account is used by CI.
 
-## What’s new since December 1
+## Development history
 
 Repository history begins December 17, 2026. The checkout service, live voice transport, approval and recovery workflow, team paging, workspace and web app were built during December.
 

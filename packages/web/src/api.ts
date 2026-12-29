@@ -34,12 +34,14 @@ export type Incident = {
   service: string;
   openedAt: string;
   resolvedAt: string | null;
+  superseded?: boolean;
 };
 export type Workspace = {
   phone: string | null;
   local: boolean;
   team?: { name: string; id: string; rotation: string; ring: number; cover: string; cover_until: string };
   member?: string;
+  memberId?: string;
   teams?: Member[];
   members?: Member[];
   order?: string[];
@@ -72,7 +74,8 @@ const errors: Record<string, string> = {
   invalid_ring: "Choose between 10 and 60 seconds.",
   invalid_cover: "Choose a teammate and a future end time.",
   conflict: "That name is already in use.",
-  invalid_number: "Include your country code, like +1 415 555 0134.",
+  invalid_number: "Enter a complete US or Canadian phone number, like +1 415 555 0134.",
+  unsupported_number: "Use a standard US or Canadian phone number. We can’t call toll-free or premium numbers.",
   country: "We can call the US and Canada. Try a browser call instead.",
   phone_unavailable: "Phone calls are unavailable right now. Try the browser instead.",
   call_limit: "You’ve reached the call limit. Try tomorrow or talk in the browser.",
@@ -106,4 +109,4 @@ export async function api<T = void>(path: string, body?: unknown): Promise<T> {
   if (!res.ok || data.rejected) throw data.error || data.rejected;
   return data;
 }
-export const clock = (at: string) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+export const clock = (at: string) => new Date(at).toISOString().slice(11, 16);

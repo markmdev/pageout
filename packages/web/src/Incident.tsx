@@ -4,14 +4,39 @@ import { Back, Copy, type PageProps } from "./Controls.tsx";
 import { Wave } from "./Home.tsx";
 import { api, clock, problem } from "./api.ts";
 export function IncidentPage({ data, initial, auto, reload }: PageProps & { initial?: string; auto: boolean }) {
-  const { id, record, error, offline, connected, feed, busy, pad, toggle, mute, muteCall, voice, local, stage, start, act, remain, lines, log, speak, onCall, fail } = useCall({
+  const {
+    id,
+    record,
+    error,
+    offline,
+    connected,
+    feed,
+    busy,
+    pad,
+    toggle,
+    mute,
+    muteCall,
+    voice,
+    local,
+    stage,
+    start,
+    act,
+    remain,
+    lines,
+    log,
+    speak,
+    onCall,
+    fail,
+  } = useCall({
     data,
     initial,
     auto,
     reload,
   });
   const service = data.services?.find((s) => s.id === data.incidents.find((i) => i.id === id)?.serviceId);
-  const showCall = record?.stage !== "handed_off" && (!record?.recovered || (!data.team && record.handoff));
+  const closed = record?.stage === "resolved" || record?.stage === "handed_off";
+  const showCall =
+    (!closed || (!data.team && record?.handoff && record.stage !== "handed_off")) && !data.incidents.find((i) => i.id === id)?.superseded;
   const suggestions = data.team
     ? ["What changed?", ...(service?.requests.map((r) => r.name) ?? []), "Hand off"]
     : ["What changed?", "Is it the database?", "Roll it back.", "Hand off"];
@@ -21,6 +46,23 @@ export function IncidentPage({ data, initial, auto, reload }: PageProps & { init
       <div className="pagehead">
         <h1>{record?.title ?? "Opening call…"}</h1>
         <small>{id}</small>
+        {id && record && data.team && !closed && (
+          <button
+            data-testid="resolve"
+            onClick={async () => {
+              if (!confirm("Mark " + id + " resolved? This stops paging and cancels pending approvals.")) return;
+              try {
+                await api("workspace/resolve", { id });
+                reload();
+              } catch (error) {
+                fail(problem(error));
+              }
+            }}
+          >
+            <CircleCheck />
+            Resolve incident
+          </button>
+        )}
       </div>
       {!id && error && (
         <>
@@ -34,8 +76,13 @@ export function IncidentPage({ data, initial, auto, reload }: PageProps & { init
           <article className="record">
             {record && (
               <>
-                <div data-testid="state" data-stage={record.stage} data-recovered={record.recovered && !offline} className={"status " + (record.recovered ? "good" : "")}>
-                  {record.recovered ? <CircleCheck /> : <span className="dot" />}
+                <div
+                  data-testid="state"
+                  data-stage={record.stage}
+                  data-recovered={record.recovered && !offline}
+                  className={"status " + (closed ? "good" : "")}
+                >
+                  {closed ? <CircleCheck /> : <span className="dot" />}
                   {offline ? "Updating…" : record.status}
                 </div>
                 {record.recovered && (
@@ -75,9 +122,9 @@ export function IncidentPage({ data, initial, auto, reload }: PageProps & { init
                     {record.count} of 3 passed
                   </div>
                 )}
-                {record.stage === "verify_failed" && <p>The fix ran. Ask PageOut to check again or hand off.</p>}
+                {record.stage === "verify_failed" && <p>Recovery isn’t confirmed. Ask PageOut to check again or hand off.</p>}
                 {record.stage === "apply_failed" && <p>Check the service before trying another fix.</p>}
-                <div className="group">Timeline {!record.recovered && <Copy value={record.summary}>Copy summary</Copy>}</div>
+                <div className="group">Timeline · UTC {!closed && <Copy value={record.summary}>Copy summary</Copy>}</div>
                 {record.timeline.map((r, i) => (
                   <div className="event" key={i}>
                     <time>{clock(r.at)}</time>
@@ -184,8 +231,18 @@ export function IncidentPage({ data, initial, auto, reload }: PageProps & { init
               </>
             ) : record && showCall ? (
               <>
-                <h3>{record.handoff && !data.team ? "Take the next call as Priya" : record.current ? record.current + " is on the call" : "Take the call"}</h3>
-                <p>{record.handoff && !data.team ? "Hear the briefing from the other side." : "Ask what changed, run a check or hand off to a teammate."}</p>
+                <h3>
+                  {record.handoff && !data.team
+                    ? "Take the next call as Priya"
+                    : record.current
+                      ? record.current + " is on the call"
+                      : "Take the call"}
+                </h3>
+                <p>
+                  {record.handoff && !data.team
+                    ? "Hear the briefing from the other side."
+                    : "Ask what changed, run a check or hand off to a teammate."}
+                </p>
                 <button className="dark" data-testid="browser" onClick={start} disabled={busy}>
                   <Headphones />
                   {busy ? "Connecting…" : "Talk in the browser"}

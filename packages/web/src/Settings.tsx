@@ -16,10 +16,12 @@ export function Services(props: ServiceProps) {
       <>
         <div className="pagehead">
           <h1>Services</h1>
-          <a className="btn dark" href={team ? "#services/new" : "#create"}>
-            <Plus />
-            Add a service
-          </a>
+          {(team || data.phone) && (
+            <a className="btn dark" href={team ? "#services/new" : "#create"}>
+              <Plus />
+              Add a service
+            </a>
+          )}
         </div>
         {!services.length && <p>Add the service you’d least like to be woken up for.</p>}
         {services.map((s) => {
@@ -31,9 +33,7 @@ export function Services(props: ServiceProps) {
                 <strong>{s.name}</strong>
                 <small>{team ? (s.received ? "Alerts connected" : "Waiting for first alert") : s.runbook}</small>
               </div>
-              <span>
-                {incident && !incident.resolvedAt ? "Open incident" : team ? (incident ? "Recovered" : "No incidents") : "Healthy"}
-              </span>
+              <span>{incident && !incident.resolvedAt ? "Open incident" : team ? (incident ? "Resolved" : "No incidents") : "Healthy"}</span>
               <ChevronRight />
             </a>
           );
@@ -78,7 +78,8 @@ function ServicePage({
     void action(path, Object.fromEntries(new FormData(e.currentTarget)), done);
   };
   const errorLine = error && <p role="alert">{error}</p>;
-  if (!team && !service) return <Jump href="#create">Create a workspace</Jump>;
+  if (!team && !service)
+    return data.phone ? <Jump href="#create">Create a workspace</Jump> : <Jump href="/app?sample=1#browser">Try a browser call</Jump>;
   if (id === "new" || edit)
     return (
       <div className="narrow">
@@ -98,13 +99,7 @@ function ServicePage({
           </label>
           <label>
             Runbook
-            <textarea
-              name="runbook"
-              rows={6}
-              maxLength={8000}
-              placeholder="What should PageOut know at 3 AM?"
-              defaultValue={service?.runbook}
-            />
+            <textarea name="runbook" rows={6} maxLength={8000} placeholder="What should PageOut know at 3 AM?" defaultValue={service?.runbook} />
           </label>
           <label>
             Health check
@@ -252,16 +247,42 @@ function ServicePage({
           {service.requests
             .filter((r) => r.kind === kind)
             .map((r) => (
-              <button className="incidentrow" key={r.id} onClick={() => open(r)}>
-                <div>
-                  <strong>{r.name}</strong>
-                  <small>{r.description}</small>
-                </div>
-                Replace <ChevronRight />
-              </button>
+              <div className="requestrow" key={r.id}>
+                <button className="incidentrow" onClick={() => open(r)}>
+                  <div>
+                    <strong>{r.name}</strong>
+                    <small>{r.description}</small>
+                  </div>
+                  Replace <ChevronRight />
+                </button>
+                <button
+                  className="remove"
+                  aria-label={"Remove " + r.name}
+                  disabled={busy}
+                  onClick={() => {
+                    if (confirm("Remove " + r.name + " from " + service.name + "?")) void action("remove", { kind: "request", id: r.id });
+                  }}
+                >
+                  Remove
+                </button>
+              </div>
             ))}
         </div>
       ))}
+      <div className="group">Remove service</div>
+      <p>Stops new alerts and closes open incidents. Previous records stay in your workspace.</p>
+      <button
+        className="remove"
+        disabled={busy}
+        onClick={() => {
+          if (confirm("Remove " + service.name + " and all its checks and fixes?"))
+            void action("remove", { kind: "service", id }, () => {
+              location.hash = "services";
+            });
+        }}
+      >
+        Remove service
+      </button>
     </>
   );
 }
@@ -302,8 +323,10 @@ export function OnCall({ data, members, reload }: PageProps & { members: Roster 
             <UserPlus />
             Add someone
           </button>
-        ) : (
+        ) : data.phone ? (
           <Jump href="#create">Create a workspace</Jump>
+        ) : (
+          <Jump href="/app?sample=1#browser">Try a browser call</Jump>
         )}
       </div>
       {invite && (
@@ -352,6 +375,25 @@ export function OnCall({ data, members, reload }: PageProps & { members: Roster 
             <b>{m.name}</b>
             {team ? (
               <>
+                {data.memberId !== m.id && (
+                  <button
+                    className="remove"
+                    type="button"
+                    aria-label={"Remove " + m.name}
+                    onClick={async () => {
+                      if (!confirm("Remove " + m.name + " from the workspace and call order? Unused invites will expire.")) return;
+                      try {
+                        await api("workspace/remove", { kind: "member", id: m.id });
+                        setInvite("");
+                        reload();
+                      } catch (e) {
+                        fail(problem(e));
+                      }
+                    }}
+                  >
+                    Remove
+                  </button>
+                )}
                 <button type="button" aria-label="Move up" onClick={() => move(i, i - 1)} disabled={!i}>
                   <ArrowUp />
                 </button>

@@ -516,6 +516,43 @@
   padding: 11px;
   background: #ffffff20;
 }
+.workspace .callbuttons button:is(:hover, :focus-visible, :active, [aria-pressed="true"]) {
+  background: #edf1ee;
+  color: #17281d;
+}
+.workspace .callbuttons button {
+  width: 68px;
+  transition: none;
+}
+.callbox:has(.keypad) {
+  gap: 8px;
+  padding: 16px;
+}
+.callbox:has(.keypad) .calling {
+  margin: -16px -16px 0;
+  padding: 10px 0;
+}
+.callbox:has(.keypad) .calling > :is(.wave, b) {
+  display: none;
+}
+.callbox:has(.keypad) .livelog {
+  max-height: clamp(84px, 14dvh, 132px);
+}
+.workspace .keypad button {
+  min-height: 44px;
+}
+.workspace .remove {
+  color: #a42b24;
+}
+.requestrow {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.requestrow .incidentrow {
+  flex: 1;
+  min-width: 0;
+}
 .callbuttons button:hover svg,
 .callbuttons button[aria-pressed="true"] svg {
   background: white;
@@ -650,6 +687,15 @@ progress {
   .formgrid {
     grid-template-columns: 1fr;
     gap: 24px;
+  }
+  .workspace:has(.keypad) .content {
+    padding-top: 12px;
+  }
+  .callbox:has(.keypad) .calling {
+    padding: 8px 0;
+  }
+  .callbox:has(.keypad) .livelog {
+    max-height: min(126px, 15dvh);
   }
   .callbox {
     order: -1;

@@ -92,6 +92,7 @@ export type TimelineKind =
   | "rollback_applied"
   | "rollback_failed"
   | "probe_window"
+  | "closed"
   | "verified"
   | "verify_failed"
   | "verify_restarted"
@@ -206,15 +207,15 @@ export class Ledger {
     return row ? toIncident(row) : null;
   }
 
-  async visibleIncidents(owner?: string, id?: string): Promise<Incident[]> {
+  async visibleIncidents(owner?: string, id?: string, workspace = false): Promise<Incident[]> {
     const rows = await this.pool.query(
       INCIDENTS +
         ` WHERE (
-        (i.service_id IS NULL AND (i.owner_id IS NULL OR i.owner_id = $1) AND (i.visitor IS NULL OR i.visitor=$1))
+        (i.service_id IS NULL AND (i.owner_id IS NULL OR i.owner_id = $1) AND ((NOT $3 AND i.visitor IS NULL) OR i.visitor=$1))
         OR EXISTS (SELECT FROM pageout.services s JOIN pageout.members m ON m.team=s.team JOIN pageout.sessions a ON a.member=m.id
           WHERE s.id=i.service_id AND a.owner=$1 AND a.expires>now())
       ) AND ($2::text IS NULL OR i.id = $2) ORDER BY opened_at DESC, id DESC`,
-      [owner, id],
+      [owner, id, workspace],
     );
     return rows.rows.map(toIncident);
   }
@@ -238,10 +239,14 @@ export class Ledger {
     callSid: string | null = null,
     client: pg.PoolClient | pg.Pool = this.pool,
   ): Promise<void> {
-    await client.query(
-      "INSERT INTO pageout.timeline (incident_id, kind, actor, call_sid, summary, detail) VALUES ($1, $2, $3, $4, $5, $6)",
-      [incidentId, kind, actor, callSid, summary, detail],
-    );
+    await client.query("INSERT INTO pageout.timeline (incident_id, kind, actor, call_sid, summary, detail) VALUES ($1, $2, $3, $4, $5, $6)", [
+      incidentId,
+      kind,
+      actor,
+      callSid,
+      summary,
+      detail,
+    ]);
     if (client === this.pool) this.onChange(incidentId);
   }
 
@@ -253,8 +258,7 @@ export class Ledger {
       [incidentId, to, from],
     );
     if (updated.rowCount !== 1) {
-      const current = (await client.query<{ stage: string }>("SELECT stage FROM pageout.incidents WHERE id = $1", [incidentId])).rows[0]
-        ?.stage;
+      const current = (await client.query<{ stage: string }>("SELECT stage FROM pageout.incidents WHERE id = $1", [incidentId])).rows[0]?.stage;
       throw new StageConflict(`${incidentId} cannot move ${current} -> ${to}`);
     }
     if (client === this.pool) this.onChange(incidentId);
@@ -316,8 +320,7 @@ export class Ledger {
   }
 
   async probeReceipts(incidentId: string): Promise<{ id: string; kind: string; passed: boolean; receipt: unknown; recordedAt: string }[]> {
-    const rows = (await this.pool.query("SELECT * FROM pageout.probe_receipts WHERE incident_id = $1 ORDER BY recorded_at", [incidentId]))
-      .rows;
+    const rows = (await this.pool.query("SELECT * FROM pageout.probe_receipts WHERE incident_id = $1 ORDER BY recorded_at", [incidentId])).rows;
     return rows.map((r) => ({
       id: r.id,
       kind: r.kind,

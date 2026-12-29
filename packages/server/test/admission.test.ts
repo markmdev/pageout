@@ -35,7 +35,7 @@ await stack.fireAlert();
 await stack.bridge.settle();
 
 async function setPools(reserved: { cap: number; max: number }, pub: { cap: number; max: number }) {
-  await stack.bridge.db.query("UPDATE pageout.admissions SET status = 'ended' WHERE status <> 'ended'");
+  await stack.bridge.db.query("UPDATE pageout.admissions SET status='ended', ended_at=now()-interval '25 hours'");
   await stack.bridge.db.query("UPDATE pageout.budget_pools SET reserved_micros = 0, active = 0");
   await stack.bridge.admissions.configurePools([
     { pool: "reserved", capMicros: reserved.cap, maxConcurrent: reserved.max },
