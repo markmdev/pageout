@@ -118,7 +118,7 @@ test("an outage and a retry interrupted mid-check keep the incident open without
   });
   call.line.prompt("verify again");
   await expect(state(page)).toHaveAttribute("data-stage", "verifying");
-  await expect(page.locator("progress")).toHaveAttribute("value", "1");
+  await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "1");
   stack.probeServer.closeAllConnections();
   await expect(state(page)).toHaveAttribute("data-stage", "verify_failed");
   await expect(state(page)).toHaveAttribute("data-recovered", "false");
