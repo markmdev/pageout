@@ -26,40 +26,58 @@ export async function teamGreeting(deps: RelayDeps, incidentId: string, callSid:
   );
 }
 
-export async function serviceTurn(deps: RelayDeps, serviceId: string, turn: Turn, intent: ReturnType<typeof classify>, propose: (fix: Saved) => Promise<ToolOutcome>) {
+export async function serviceTurn(
+  deps: RelayDeps,
+  serviceId: string,
+  turn: Turn,
+  intent: ReturnType<typeof classify>,
+  propose: (fix: Saved) => Promise<ToolOutcome>,
+) {
   const { text, incidentId } = turn;
   const service = await deps.services.get(serviceId);
   const incident = (await deps.ledger.incident(incidentId))!;
-  if (intent.kind === "repeat") return turn.scripted.repeat();
-  if (intent.kind === "handoff" && /hand ?off|escalate|hand it over/i.test(text)) {
-    await turn.tools.prepare_handoff();
-    return;
-  }
-  if (intent.kind === "release" || /ship|what changed/i.test(text)) {
-    const release = service.releases[0];
-    return turn.say(release ? "The release log shows " + release.version + " at " + new Date(release.at).toISOString().slice(11, 16) + " UTC." : "The release log is empty.");
-  }
-  if (intent.kind === "on_call") {
-    const { order } = await deps.phones.roster(service.team);
-    return turn.say("The call order is " + order.map((m) => m.name).join(", ") + ".");
-  }
   const normalize = (value: string) =>
     value
       .toLowerCase()
-      .replace(/[^a-z0-9 ]/g, "")
+      .replace(/[^a-z0-9]+/g, " ")
       .trim();
   const normalized = normalize(text);
-  const matches = service.requests.filter((r) => normalize(r.name) && normalized.includes(normalize(r.name)));
+  const matches = service.requests.filter((r) => normalize(r.name) && (" " + normalized + " ").includes(" " + normalize(r.name) + " "));
+  const exact = matches.find((r) => normalize(r.name) === normalized);
+  const named = exact ?? (matches.length === 1 ? matches[0] : undefined);
+  if (named?.kind === "check") {
+    void turn.say("Checking now.");
+    return turn.say(await deps.services.check(incident, service, named));
+  }
+  if (!named && intent.kind === "repeat") return turn.scripted.repeat();
+  if (!named && intent.kind === "handoff" && /hand ?off|escalate|hand it over/i.test(text)) {
+    await turn.tools.prepare_handoff();
+    return;
+  }
+  if (!named && (intent.kind === "release" || /\bship(?:ped)?\b|what changed/i.test(text))) {
+    const release = service.releases[0];
+    return turn.say(
+      release
+        ? "The release log shows " + release.version + " at " + new Date(release.at).toISOString().slice(11, 16) + " UTC."
+        : "The release log is empty.",
+    );
+  }
+  if (!named && intent.kind === "on_call") {
+    const { order } = await deps.phones.roster(service.team);
+    return turn.say("The call order is " + order.map((m) => m.name).join(", ") + ".");
+  }
   const fixes = service.requests.filter((r) => r.kind === "fix");
   const checks = service.requests.filter((r) => r.kind === "check");
   const asksFix = intent.kind === "rollback" || /^(please )?(run (the )?)?fix( it)?$/.test(normalized);
-  const chosen = matches.length === 1 ? matches[0] : asksFix && fixes.length === 1 ? fixes[0] : undefined;
-  if (chosen?.kind === "fix" && !/\b(don[’']t|not|cancel|stop|before|wait|why|what|would)\b/i.test(text)) {
-    if (!["ingested", "diagnosing", "proposed", "verify_failed"].includes(incident.stage)) return turn.say("I can't run another fix right now. Check the incident first.");
+  const chosen = named ?? (asksFix && fixes.length === 1 ? fixes[0] : undefined);
+  if (chosen?.kind === "fix" && (exact || !/\b(don[’']t|not|cancel|stop|before|wait|why|what|would)\b/i.test(text))) {
+    if (!["ingested", "diagnosing", "proposed", "verify_failed"].includes(incident.stage))
+      return turn.say("I can't run another fix right now. Check the incident first.");
     await propose(chosen);
     return;
   }
-  if (asksFix) return turn.say(fixes.length ? "Say the name of the fix. " + fixes.map((f) => f.name).join(", ") : "There’s no fix set up for this service.");
+  if (asksFix)
+    return turn.say(fixes.length ? "Say the name of the fix. " + fixes.map((f) => f.name).join(", ") : "There’s no fix set up for this service.");
   if ((intent.kind === "verify" || /check again/i.test(text)) && incident.stage === "verify_failed") {
     await deps.services
       .verify(incident.id, service, (line) => turn.say(line))
@@ -69,7 +87,7 @@ export async function serviceTurn(deps: RelayDeps, serviceId: string, turn: Turn
       });
     return;
   }
-  const check = chosen?.kind === "check" ? chosen : checks.length === 1 && /^run (the )?check/.test(normalized) ? checks[0] : null;
+  const check = checks.length === 1 && /^run (the )?check/.test(normalized) ? checks[0] : null;
   if (check) {
     void turn.say("Checking now.");
     return turn.say(await deps.services.check(incident, service, check));

@@ -13,20 +13,15 @@ export function facts(history: TimelineEntry[]) {
 }
 
 export async function incidentRecord(incident: Incident, ledger: Ledger, keypad: KeypadConfirmations, relay: RelayServer, phones: Phones) {
-  const [history, pending, runs] = await Promise.all([
-    ledger.timeline(incident.id),
-    keypad.pending(incident.id),
-    ledger.probeReceipts(incident.id),
-  ]);
+  const [history, pending, runs] = await Promise.all([ledger.timeline(incident.id), keypad.pending(incident.id), ledger.probeReceipts(incident.id)]);
   const sample = incident.source === "public" && incident.service === "checkout-service";
-  const title = sample ? "Checkout is returning errors" : incident.title;
+
   const service = sample ? "Checkout" : incident.service;
   const released = incident.suspectRelease?.replace(/^v/, "");
   const calls = [...relay.sessions.values()].filter((s) => !s.ended && s.incidentId === incident.id);
   const names = new Map(history.filter((t) => t.kind === "answered").map((t) => [t.callSid, t.actor]));
   if (!sample)
-    for (const t of history)
-      if (t.kind === "call_started" && t.callSid && !names.has(t.callSid)) names.set(t.callSid, await phones.name(t.callSid));
+    for (const t of history) if (t.kind === "call_started" && t.callSid && !names.has(t.callSid)) names.set(t.callSid, await phones.name(t.callSid));
   const name = (t: TimelineEntry) => names.get(t.callSid) ?? (t.actor === "secondary-responder" ? "Priya" : sample ? "Sam" : "A teammate");
   const transcript = history.filter((t) => t.kind === "transcript").map(({ at, actor, summary }) => ({ at, actor, text: summary }));
   const last = history.findLast((t) => ["answered", "missed", "dial", "exhausted", "call_ended"].includes(t.kind));
@@ -42,10 +37,11 @@ export async function incidentRecord(incident: Incident, ledger: Ledger, keypad:
     .slice(-3);
   const count = checks.filter((t) => t.detail.passed || (t.detail.window as { passed: boolean } | undefined)?.passed).length;
   const recovered = Boolean(incident.resolvedAt && (sample ? after?.length === 3 && after.every((w) => w.passed) : count === 3) && verify);
+  const title = sample ? (recovered ? "Checkout returned errors" : "Checkout is returning errors") : incident.title;
   const cause = history.findLast((t) => t.kind === "diagnostic" || t.kind === "check");
   const locks = cause?.detail.snapshot as { blockers: unknown[]; waitingTotal: number } | undefined;
   const finding = locks?.blockers.length
-    ? "A job is locking the products table. " + locks.waitingTotal + " orders are waiting."
+    ? "A job locked the products table. " + locks.waitingTotal + (locks.waitingTotal === 1 ? " order was waiting." : " orders were waiting.")
     : cause?.kind === "check"
       ? cause.summary
       : null;
@@ -133,7 +129,21 @@ export async function incidentRecord(incident: Incident, ledger: Ledger, keypad:
     }
     return text ? [{ at: t.at, text }] : [];
   });
-  const summary = title + ".\n" + timeline.map((t) => t.at.slice(11, 16) + " UTC  " + t.text).join("\n");
+  const time = (at: string) => at.slice(11, 16) + " UTC";
+  const approval = history.findLast((t) => t.kind === "keypad_confirmed");
+  const applied = history.findLast((t) => t.kind === "rollback_applied" || t.kind === "fix");
+  const summary = [
+    service + " alert at " + time(incident.openedAt) + ".",
+    before ? before.errors + " of " + before.requests + " orders failed." : incident.title,
+    released ? "Latest release " + released + "." : "",
+    finding,
+    approval ? name(approval) + " approved the fix at " + time(approval.at) + "." : "",
+    applied?.kind === "rollback_applied" ? "Checkout rolled back to " + incident.targetRelease?.replace(/^v/, "") + "." : applied?.summary,
+    recovered && verify ? service + " recovered at " + time(verify.at) + " after three passing checks." : status,
+    orders ? orders.errors + " of " + orders.requests + " orders failed after the rollback." : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   return {
     title,
     service,

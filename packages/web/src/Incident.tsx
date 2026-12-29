@@ -209,9 +209,7 @@ export function IncidentPage({ data, initial, auto, reload }: PageProps & { init
             ) : record ? (
               <>
                 <h3>Summary</h3>
-                <p>
-                  {record.title}. {record.recovered ? "Three checks passed." : "The next person has the briefing."}
-                </p>
+                <p data-testid="summary">{record.summary}</p>
                 <Copy value={record.summary}>Copy summary</Copy>
                 {!data.team && (
                   <a href="#sample">

@@ -308,7 +308,7 @@ function Incidents({ data }: { data: Workspace }) {
         <a className="incidentrow activeRow" key={i.id} href={team ? "#incident/" + i.id : "#sample"}>
           <CircleDot />
           <div>
-            <strong>{team ? i.title : "Checkout is returning errors"}</strong>
+            <strong>{team ? i.title : i.resolvedAt?"Checkout returned errors":"Checkout is returning errors"}</strong>
             <small>
               {team ? i.service : "Checkout"} · Opened at {new Date(i.openedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
             </small>
@@ -322,7 +322,7 @@ function Incidents({ data }: { data: Workspace }) {
         <a className="incidentrow" key={i.id} href={"#incident/" + i.id}>
           <CircleCheck />
           <div>
-            <strong>{team ? i.title : "Checkout is returning errors"}</strong>
+            <strong>{team ? i.title : i.resolvedAt?"Checkout returned errors":"Checkout is returning errors"}</strong>
             <small>Recovered</small>
           </div>
           <time>{new Date(i.openedAt).toLocaleDateString()}</time>

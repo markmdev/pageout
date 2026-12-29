@@ -162,8 +162,8 @@ test("two verified teammates take a group alert, hand off and recover once by ke
   });
   const id = service.id;
   for (const [kind, name, endpoint] of [
-    ["fix", "Restore worker", "restore"],
-    ["check", "Inspect queue", "queue"],
+    ["fix", "Deploy previous release", "restore"],
+    ["check", "Check shipping queue", "queue"],
   ] as const) {
     await first("workspace/requests", {
       service: id,
@@ -241,14 +241,15 @@ test("two verified teammates take a group alert, hand off and recover once by ke
     await line.waitFor(() => line.received.filter((r) => r.frame.type === "text").length >= session.metrics.tokensSent, 5000, "reply delivery");
     return line.texts(mark);
   };
-  await ask(priya, "inspect queue");
-  const old = codeFrom(await ask(priya, "restore worker"));
+  assert.match(await ask(priya, "What changed?"), /r7/);
+  assert.match(await ask(priya, "check shipping queue"), /Queue is full/);
+  const old = codeFrom(await ask(priya, "deploy previous release"));
   priya.prompt("hand off");
   await priya.waitForEnd();
   assert.equal(calls.at(-1)!.params.get("To"), phones[0]);
   const sam = await answer();
   assert.match(sam.texts(), /Priya.*Queue is full/);
-  const code = codeFrom(await ask(sam, "restore worker"));
+  const code = codeFrom(await ask(sam, "deploy previous release"));
   await ask(sam, "yes");
   await ask(sam, code);
   await first("incidents/" + incidentId + "/approve", { code }, 403);
@@ -274,6 +275,8 @@ test("two verified teammates take a group alert, hand off and recover once by ke
   for (const value of [key, ...phones, code, old, service.token]) assert.ok(!request.raw.includes(value!));
   const cost = (await bridge.db.query("SELECT cost_micros FROM pageout.llm_calls")).rows[0];
   assert.equal(Number(cost.cost_micros), 2.6);
+  const report = await (await fetch(stack.bridgeUrl + "/api/record?incidentId=" + incidentId)).status;
+  assert.equal(report, 404);
   const log = (await second("incident?incidentId=" + incidentId)).timeline;
   assert.ok(log.some((e) => e.kind === "transcript") && log.some((e) => e.kind === "handoff_briefed"));
   assert.ok(!JSON.stringify(log).includes(key));

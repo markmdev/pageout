@@ -62,7 +62,11 @@ test("a failed start can be retried, a second browser cannot read the call, and 
   await expect(state(page)).toHaveAttribute("data-recovered", "true");
   await page.locator(".callbox button").click();
   const saved = await (await page.request.get(stack.bridgeUrl + "/api/record?incidentId=" + id)).json();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(saved.summary);
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toBe(saved.summary);
+  expect(await page.getByTestId("summary").innerText()).toBe(copied);
+  expect(copied).toContain(String(saved.after.requests));
+  expect(copied).toContain(GOOD_RELEASE.replace(/^v/, ""));
   expect(saved.transcript.some((t: { text: string }) => t.text.includes(code.split("").join(", ")))).toBe(false);
 });
 test("failed event streaming reconnects and preserves ownership during an overlapping call", async ({ page }) => {
