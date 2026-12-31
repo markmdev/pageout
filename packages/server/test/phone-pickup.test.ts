@@ -82,3 +82,23 @@ test("alert titles cannot break the pickup XML", async (t) => {
   assert.doesNotMatch(xml, /[\u0001\u000b\u001b\ufffe\uffff]/u);
   assert.match(xml, /disk .*full.* &amp; &lt;cache&gt; &quot;east&quot; 📦/);
 });
+
+test("an answered sample call explains the admission limit and closes the failed dial", async (t) => {
+  await freshDatabase();
+  const { first, phones, hook, bridge } = await setupTeam(t, false);
+  for (const { capMicros, message } of [
+    { capMicros: 0, message: /daily limit/i },
+    { capMicros: 6_510_000, message: /busy/i },
+  ]) {
+    await bridge.admissions.configurePools([{ pool: "public", capMicros, maxConcurrent: 1 }]);
+    const sample = await first("workspace/call", { purpose: "sample", phone: phones[0] });
+    if (capMicros) assert.ok("identity" in await bridge.issueToken(sample.incidentId, "primary-oncall", "public"));
+    const active = await bridge.admissions.liveCount(sample.incidentId);
+    await hook(-1, "", { AnsweredBy: "human" });
+    const reply = await hook(-1, "/answer", { Digits: sample.code });
+    assert.match(reply, /<Response><Say voice="[^"]+">[^<]+<\/Say><Hangup\/><\/Response>/);
+    assert.match(reply, message);
+    assert.equal((await bridge.db.query("SELECT state FROM pageout.dials WHERE id=$1", [sample.id])).rows[0].state, "failed");
+    assert.equal(await bridge.admissions.liveCount(sample.incidentId), active);
+  }
+});

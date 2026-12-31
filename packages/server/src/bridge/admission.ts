@@ -5,6 +5,7 @@ import type { Transport } from "./config.ts";
 export type Pool = "reserved" | "public";
 export type Route = "pstn" | "voice_sdk";
 export type Role = "primary-oncall" | "secondary-responder";
+export type AdmissionTarget = { incidentId: string } | { stage: () => Promise<{ incidentId: string }> };
 
 export const ROLES: Role[] = ["primary-oncall", "secondary-responder"];
 
@@ -61,8 +62,7 @@ export class Admissions {
     }
   }
 
-  async admit(input: {
-    incidentId: string;
+  async admit(input: AdmissionTarget & {
     callSid: string | null;
     pool: Pool;
     route: Route;
@@ -96,6 +96,7 @@ export class Admissions {
         await client.query("ROLLBACK");
         return { admitted: false, reason: "over_concurrency" };
       }
+      const { incidentId } = "stage" in input ? await input.stage() : input;
       await client.query("UPDATE pageout.budget_pools SET reserved_micros = $2, active = active + 1 WHERE pool = $1", [input.pool, spent + reserve]);
       const row = (
         await client.query(
@@ -110,7 +111,7 @@ export class Admissions {
             reserve,
             input.callSid ? "active" : "token_issued",
             input.holdSeconds ?? this.maxCallSeconds,
-            input.incidentId,
+            incidentId,
           ],
         )
       ).rows[0];

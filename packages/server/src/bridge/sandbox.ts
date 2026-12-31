@@ -16,8 +16,12 @@ export type FaultStager = {
   ingestUrl: () => string;
 };
 
-export async function stageFault(stager: FaultStager, expectedId?: string): Promise<{ incidentId: string }> {
-  return stager.ledger.runExclusive(CHECKOUT_SERVICE, "incident_in_progress", () => deployFault(stager, expectedId));
+export function withCheckout<T>(stager: FaultStager, use: (stage: (expectedId?: string) => Promise<{ incidentId: string }>) => Promise<T>) {
+  return stager.ledger.runExclusive(CHECKOUT_SERVICE, "incident_in_progress", () => use((expectedId) => deployFault(stager, expectedId)));
+}
+
+export function stageFault(stager: FaultStager, expectedId?: string) {
+  return withCheckout(stager, (stage) => stage(expectedId));
 }
 
 async function deployFault(stager: FaultStager, expectedId?: string): Promise<{ incidentId: string }> {

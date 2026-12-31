@@ -24,9 +24,9 @@ const twilioRest: { answer: { status: number; body: string }; requests: { method
 };
 const twilioApiBase = `http://127.0.0.1:${await listen(twilioRest.server, 0)}`;
 
-async function admit(from:string,to:string,callSid=sid("CA")){
-  const twiml=await stack.bridge.connectPhone("INC-409",callSid,to===PUBLIC_NUMBER?"public":"reserved");
-  return {twiml,callSid,rejected:twiml.includes("<Reject"),from,to};
+async function admit(from: string, to: string, callSid = sid("CA")) {
+  const twiml = await stack.bridge.connectPhone({ incidentId: "INC-409" }, callSid, to === PUBLIC_NUMBER ? "public" : "reserved");
+  return { twiml, callSid, rejected: twiml.includes("<Hangup"), from, to };
 }
 
 await freshDatabase();
@@ -50,14 +50,14 @@ await test("a 4-minute PSTN call reserves 5 billed minutes of Voice + Relay plus
   assert.equal(PER_CALL, 5 * (8_500 + 70_000) + 150_000);
 });
 
-await test("12 simultaneous calls against room for exactly 3: three get Relay TwiML, nine get <Reject reason=\"busy\"/> as the first verb", async () => {
+await test("12 answered calls with budget for three connect three and tell nine about the daily limit", async () => {
   await setPools({ cap: 3 * PER_CALL + PER_CALL - 1, max: 50 }, { cap: 0, max: 0 });
   const dials = await Promise.all(Array.from({ length: 12 }, () => admit("+15005550199", stack.config.reservedNumbers[0]!)));
   const admitted = dials.filter((d) => !d.rejected);
   const rejected = dials.filter((d) => d.rejected);
   assert.equal(admitted.length, 3);
   assert.equal(rejected.length, 9);
-  for (const d of rejected) assert.equal(d.twiml, '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>');
+  for (const d of rejected) assert.match(d.twiml, /<Say [^>]+>[^<]*daily limit[^<]*<\/Say><Hangup\/>/i);
   for (const d of admitted) assert.match(d.twiml, /<Response><Connect action=/);
   const reserved = await pool("reserved");
   assert.equal(reserved.reservedMicros, 3 * PER_CALL);
@@ -68,6 +68,7 @@ await test("the concurrency bound holds under a burst even with budget to spare"
   await setPools({ cap: 0, max: 0 }, { cap: 100 * PER_CALL, max: 2 });
   const dials = await Promise.all(Array.from({ length: 8 }, () => admit("+15005550199", PUBLIC_NUMBER)));
   assert.equal(dials.filter((d) => !d.rejected).length, 2);
+  for (const d of dials.filter((d) => d.rejected)) assert.match(d.twiml, /<Say [^>]+>[^<]*busy[^<]*<\/Say><Hangup\/>/i);
   assert.equal((await pool("public")).active, 2);
 });
 
@@ -206,6 +207,58 @@ await test("the watchdog frees the line when Twilio says the call already ended 
   assert.equal((await pool("reserved")).active, 0);
   assert.equal(twilioRest.requests.length, 3);
   assert.ok(twilioRest.requests.every((r) => r.method === "POST" && r.status === "completed" && /\/Calls\/CA\w+\.json$/.test(r.path)));
+});
+
+function dialIn(callSid = sid("CA")) {
+  return stack.sim.webhook("/twilio/voice", {
+    AccountSid: stack.config.twilio.accountSid,
+    CallSid: callSid,
+    To: stack.config.reservedNumbers[0]!,
+    From: PUBLIC_NUMBER,
+    Digits: "1",
+  });
+}
+
+for (const { reason, cap, max, message } of [
+  { reason: "over_budget", cap: PER_CALL - 1, max: 2, message: /daily limit/i },
+  { reason: "over_concurrency", cap: 2 * PER_CALL, max: 1, message: /busy/i },
+]) {
+  await test(`dial-in after pressing one explains ${reason} without staging a fault or opening an incident`, async () => {
+    await setPools({ cap: 0, max: 0 }, { cap, max });
+    if (reason === "over_concurrency") assert.ok("identity" in await stack.bridge.issueToken("INC-409", "primary-oncall", "public"));
+    const capacity = await pool("public");
+    const version = () => fetch(stack.checkoutUrl + "/version").then((res) => res.json());
+    const before = await version();
+    const incident = await stack.bridge.ledger.latestIncident();
+    const callSid = sid("CA");
+    const { status, body } = await dialIn(callSid);
+    assert.equal(status, 200);
+    assert.match(body, /<Response><Say voice="[^"]+">[^<]+<\/Say><Hangup\/><\/Response>/);
+    assert.match(body, message);
+    assert.deepEqual(await version(), before);
+    assert.deepEqual(await stack.bridge.ledger.latestIncident(), incident);
+    assert.equal(await stack.bridge.admissions.byCallSid(callSid), null);
+    assert.deepEqual(await pool("public"), capacity);
+  });
+}
+
+await test("a burst of dial-ins starts one sample and a retry reuses its incident", async () => {
+  await setPools({ cap: 0, max: 0 }, { cap: 2 * PER_CALL, max: 2 });
+  const attempts = await Promise.all(Array.from({ length: 25 }, async () => {
+    const callSid = sid("CA");
+    const { body } = await dialIn(callSid);
+    return { callSid, body };
+  }));
+  const connected = attempts.filter((d) => d.body.includes("<ConversationRelay"));
+  assert.equal(connected.length, 1);
+  assert.equal(attempts.filter((d) => /<Say [^>]+>[^<]+<\/Say><Hangup\/>/.test(d.body)).length, 24);
+  const { callSid, body } = connected[0]!;
+  const incident = await stack.bridge.ledger.latestIncident();
+  assert.equal(incident?.id, (await stack.bridge.admissions.byCallSid(callSid))?.incidentId);
+  assert.equal((await dialIn(callSid)).body, body);
+  assert.match((await dialIn()).body, /<Say [^>]+>[^<]+<\/Say><Hangup\/>/);
+  assert.equal((await stack.bridge.ledger.latestIncident())?.id, incident?.id);
+  assert.equal((await pool("public")).active, 1);
 });
 
 await stack.stop();

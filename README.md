@@ -6,11 +6,11 @@ PageOut phones the engineer on call, explains what broke, answers questions and 
 
 ![PageOut and a sample call about checkout](docs/pageout.png)
 
-The hosted link points to the existing release. This branch has been exercised locally with generated data. The public dial-in number and film are pending. Live phone calls and live Claude Haiku 5.5 performance have yet to be measured.
+The [hosted app](https://pageout.onrender.com) runs `main`. Dial **+1 775-264-7889** and press **1**, or choose **Talk in the browser**. We haven’t yet measured live phone calls or Claude Haiku 5.5 performance on the hosted app.
 
 ## Try it
 
-Open **Talk in the browser**. On a phone-enabled installation you can instead select **Call my phone**, then enter the four digits shown on screen. That first code verifies your number. The same call continues into checkout. Calling the configured number and pressing 1 also starts a sample.
+To have PageOut call you, select **Call my phone**, then enter the four digits shown on screen. That first code verifies your number. The same call continues into checkout.
 
 Ask “What changed?”, “Is it the database?” and “Roll it back.” PageOut reads a new code. Enter it on the keypad followed by #. You can interrupt, ask it to repeat or say “hand off”. When the checks finish, copy the summary from the incident.
 
@@ -110,11 +110,19 @@ receivers:
 
 The signed sample intake still checks a timestamped HMAC. Customer requests require public HTTPS on port 443, with no embedded credentials, query string or redirects. Every request validates all DNS answers and pins a validated address for the TLS connection. Use a read-only GET for checks and a JSON POST for fixes. Credentials, payloads and member phone numbers are encrypted with AES-256-GCM using a key derived from the installation secret. Keep `ALERT_HMAC_SECRET` stable. Replacing it without migrating stored credentials will invalidate them.
 
-Sample and verification dials share a rolling 24-hour allowance. Team pages use a separate allowance. Each defaults to $3, six attempts per number and twelve per visitor. Busy, failed and unanswered calls release unused funds. Voicemail keeps a short call estimate. Every attempt still counts toward rate limits. Set `PAGEOUT_DAILY_PHONE_USD`, `PAGEOUT_CALLS_PER_NUMBER` and `PAGEOUT_CALLS_PER_VISITOR` to change those bounds. The outbound allowlist covers US and Canadian standard numbers. The server reserves estimated maximum call cost before dialing. Provider charges and taxes may differ. Use a trusted reverse proxy that sets the forwarded address and protocol. Voice admission pools count active holds plus charges settled in the past 24 hours. Team calls use the reserved pool and sample calls use the public pool. Model requests have their own cap.
+Outbound calls are limited to standard US and Canadian numbers. Use a trusted reverse proxy that sets the forwarded address and protocol.
 
 PageOut stores transcript text and incident events, not audio. Sample and verification calls retain a keyed digest of the number for limits and opt-outs. A verified team page is exempt from that opt-out. The service stores team information until administrative removal. Read [Privacy](https://pageout.onrender.com/privacy) in the running app.
 
 ## Cost
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `PAGEOUT_DAILY_PHONE_USD` | $3 | Outbound calls over a rolling 24 hours. **Call my phone** and verification calls share one allowance. Team pages have a separate allowance of the same size. |
+| `PAGEOUT_PUBLIC_POOL_USD` | $6.51 | Active reservations plus charges settled in the past 24 hours for browser samples, dial-ins and **Call my phone** samples that connect to Conversation Relay. |
+| `PAGEOUT_PUBLIC_CONCURRENCY` | 2 | Simultaneous public call reservations, including unused browser tokens until they expire. The sample checkout itself runs one incident at a time. |
+
+PageOut reserves the estimated maximum cost before dialing. Busy, failed and unanswered calls release unused funds. Voicemail keeps a short call estimate. Every outbound attempt counts toward the 24-hour limits of six per number (`PAGEOUT_CALLS_PER_NUMBER`) and twelve per visitor (`PAGEOUT_CALLS_PER_VISITOR`). Provider charges and taxes may differ. Team calls use the reserved pool for voice admission. Model requests have their own cap.
 
 Estimated US rates in December 2026 from [Twilio Voice pricing](https://www.twilio.com/en-us/voice/pricing/us) are $0.014 per outbound minute, $0.0085 inbound, $0.004 browser and $0.07 for Conversation Relay. Answering machine detection adds $0.0075 per call. Three outbound minutes with Relay and detection cost about $0.26 before model use and taxes. [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing) for Haiku 5.5 is $0.10 per million input tokens through 100,000 prompt tokens and $0.50 per million output tokens. Accounting keeps fractional microdollars.
 
