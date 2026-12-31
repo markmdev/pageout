@@ -102,3 +102,53 @@ test("an answered sample call explains the admission limit and closes the failed
     assert.equal(await bridge.admissions.liveCount(sample.incidentId), active);
   }
 });
+
+test("a dial-in staging checkout leaves the bridge responsive to 40 concurrent browser token requests", async (t) => {
+  await freshDatabase();
+  const { stack, bridge, sim, config, phones } = await setupTeam(t, false);
+  const sample = await fetch(stack.bridgeUrl + "/api/workspace/sample", { method: "POST" });
+  assert.equal(sample.status, 200);
+  const cookie = sample.headers.get("set-cookie")!.split(";")[0]!;
+  const { incidentId } = (await sample.json()) as { incidentId: string };
+  await bridge.settle();
+  await bridge.db.query("UPDATE pageout.incidents SET opened_at=now()-interval '1 minute' WHERE id=$1", [incidentId]);
+
+  const staging = Promise.withResolvers<() => void>();
+  stack.checkout.server.prependOnceListener("request", (_req, res) => {
+    const end = res.end.bind(res);
+    res.end = (body?: unknown) => {
+      staging.resolve(() => end(body));
+      return res;
+    };
+  });
+  const dial = sim.webhook("/twilio/voice", {
+    AccountSid: config.twilio.accountSid,
+    To: "+14155550100",
+    From: phones[0]!,
+    CallSid: sid("CA"),
+    Digits: "1",
+  });
+  const resume = await Promise.race([staging.promise, dial.then(() => null)]);
+  assert.ok(resume, "Dial-in never staged checkout");
+  const checkedOut = bridge.db.totalCount - bridge.db.idleCount;
+  const signal = AbortSignal.timeout(3500);
+  const requestToken = async () => {
+    const response = await fetch(stack.bridgeUrl + "/api/voice-token", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ role: "primary-oncall", incidentId }),
+      signal,
+    });
+    await response.text();
+    return response.status;
+  };
+  const tokens = await Promise.all(Array.from({ length: 40 }, requestToken)).finally(resume);
+  const reply = await dial;
+  assert.equal(reply.status, 200);
+  assert.match(reply.body, /<ConversationRelay /);
+  assert.equal(tokens.filter((status) => status === 409 || status === 429).length, 40);
+  assert.equal(checkedOut, 0);
+  const page = await fetch(stack.bridgeUrl + "/api/incidents", { signal: AbortSignal.timeout(2000) });
+  assert.equal(page.status, 200);
+  assert.ok(Array.isArray(await page.json()));
+});

@@ -681,7 +681,9 @@ export async function createBridge(config: BridgeConfig) {
             )}</Gather><Hangup/></Response>`,
           );
         try {
-          const xml = await withCheckout(sampleConfig(randomUUID()), (stage) => connectPhone({ stage }, params.CallSid!, "public"));
+          const xml = await withCheckout(sampleConfig(randomUUID()), (stage, checkoutUntil) =>
+            connectPhone({ stage, checkoutUntil }, params.CallSid!, "public"),
+          );
           return sendXml(res, 200, xml);
         } catch (error) {
           if (!(error instanceof HttpError) || error.status !== 409) throw error;

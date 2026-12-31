@@ -5,7 +5,9 @@ import type { Transport } from "./config.ts";
 export type Pool = "reserved" | "public";
 export type Route = "pstn" | "voice_sdk";
 export type Role = "primary-oncall" | "secondary-responder";
-export type AdmissionTarget = { incidentId: string } | { stage: () => Promise<{ incidentId: string }> };
+export type AdmissionTarget =
+  | { incidentId: string; checkoutUntil?: string }
+  | { stage: () => Promise<{ incidentId: string }>; checkoutUntil: string };
 
 export const ROLES: Role[] = ["primary-oncall", "secondary-responder"];
 
@@ -72,7 +74,14 @@ export class Admissions {
     const client = await this.db.connect();
     try {
       await client.query("BEGIN");
-      const poolRow = (await client.query("SELECT * FROM pageout.budget_pools WHERE pool = $1 FOR UPDATE", [input.pool])).rows[0];
+      const poolRow = (
+        await client.query(
+          `SELECT *, (CASE WHEN checkout_until > clock_timestamp() THEN checkout_until END)
+             IS NOT DISTINCT FROM $2::timestamptz AS checkout_available
+           FROM pageout.budget_pools WHERE pool = $1 FOR UPDATE`,
+          [input.pool, input.checkoutUntil],
+        )
+      ).rows[0];
       if (!poolRow) {
         await client.query("ROLLBACK");
         return { admitted: false, reason: "unknown_pool" };
@@ -92,37 +101,42 @@ export class Admissions {
         await client.query("ROLLBACK");
         return { admitted: false, reason: "over_budget" };
       }
-      if (poolRow.active >= poolRow.max_concurrent) {
+      if (poolRow.active >= poolRow.max_concurrent || !poolRow.checkout_available) {
         await client.query("ROLLBACK");
         return { admitted: false, reason: "over_concurrency" };
       }
-      const { incidentId } = "stage" in input ? await input.stage() : input;
-      await client.query("UPDATE pageout.budget_pools SET reserved_micros = $2, active = active + 1 WHERE pool = $1", [input.pool, spent + reserve]);
-      const row = (
-        await client.query(
-          `INSERT INTO pageout.admissions (admission_id, call_sid, pool, route, role, reserved_micros, status, deadline_at, incident_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + make_interval(secs => $8), $9) RETURNING *`,
-          [
-            randomUUID(),
-            input.callSid,
-            input.pool,
-            input.route,
-            input.role,
-            reserve,
-            input.callSid ? "active" : "token_issued",
-            input.holdSeconds ?? this.maxCallSeconds,
-            incidentId,
-          ],
-        )
-      ).rows[0];
-      await client.query("COMMIT");
-      return { admitted: true, admission: toAdmission(row), duplicate: false };
+      if ("incidentId" in input) {
+        await client.query("UPDATE pageout.budget_pools SET reserved_micros = $2, active = active + 1 WHERE pool = $1", [input.pool, spent + reserve]);
+        const row = (
+          await client.query(
+            `INSERT INTO pageout.admissions (admission_id, call_sid, pool, route, role, reserved_micros, status, deadline_at, incident_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + make_interval(secs => $8), $9) RETURNING *`,
+            [
+              randomUUID(),
+              input.callSid,
+              input.pool,
+              input.route,
+              input.role,
+              reserve,
+              input.callSid ? "active" : "token_issued",
+              input.holdSeconds ?? this.maxCallSeconds,
+              input.incidentId,
+            ],
+          )
+        ).rows[0];
+        await client.query("COMMIT");
+        return { admitted: true, admission: toAdmission(row), duplicate: false };
+      }
+      await client.query("ROLLBACK");
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
     } finally {
       client.release();
     }
+    const { stage, ...request } = input;
+    const { incidentId } = await stage();
+    return this.admit({ ...request, incidentId });
   }
 
   async bindToken(admissionId: string, callSid: string): Promise<Admission | null> {
