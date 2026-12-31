@@ -14,7 +14,7 @@ import { MockCallDriver } from "./mock-driver.ts";
 import { SIM_REST_PREFIX, TwilioSim } from "../mock-relay/twilio-sim.ts";
 import { HttpError, readBody, readJson, sendJson, sendXml } from "../shared/http.ts";
 import { RollbackActuator } from "./actuator.ts";
-import { Admissions, ROLES, type PoolConfig, type Role, type Pool, type Route } from "./admission.ts";
+import { Admissions, ROLES, type AdmissionTarget, type PoolConfig, type Role, type Pool, type Route } from "./admission.ts";
 import { parseAlert, SIGNATURE_HEADER, verifyAlertSignature } from "./alerts.ts";
 import { buildBriefing, spokenBriefing } from "./briefing.ts";
 import { Bus, type BusEvent, type Listener } from "./bus.ts";
@@ -28,7 +28,7 @@ import { DeterministicPlanner, type Planner } from "./planner/planner.ts";
 import { ProbeClient, ProbeSuperseded } from "./probe-client.ts";
 import { readLedger, type Receipt } from "./receipt.ts";
 import { RelayServer } from "./relay/server.ts";
-import { stageFault } from "./sandbox.ts";
+import { stageFault, withCheckout } from "./sandbox.ts";
 import {
   admissionIdFromClient,
   CallControl,
@@ -218,9 +218,15 @@ export async function createBridge(config: BridgeConfig) {
   const connectTwiml = (role: Role, pool: Pool) =>
     relayTwiml({ actionUrl: `${config.twilio.publicBaseUrl}/twilio/connect-action`, relayUrl: publicRelayUrl, parameters: { role, pool } });
 
-  async function connectPhone(incidentId: string, callSid: string, pool: Pool, role: Role = "primary-oncall") {
-    const entry = await admissions.admit({ incidentId, callSid, role, route: "pstn", pool });
-    return entry.admitted && entry.admission.status === "active" ? connectTwiml(role, pool) : rejectTwiml();
+  async function connectPhone(target: AdmissionTarget, callSid: string, pool: Pool, role: Role = "primary-oncall") {
+    const entry = await admissions.admit({ ...target, callSid, role, route: "pstn", pool });
+    if (!entry.admitted) {
+      if (entry.reason === "over_budget") return hangupTwiml("PageOut has reached its daily limit for calls. Please try again later.");
+      if (entry.reason === "over_concurrency") return hangupTwiml("All lines are busy. Please try again shortly.");
+      return hangupTwiml("PageOut is unavailable. Please try again later.");
+    }
+    if (entry.admission.status !== "active") return hangupTwiml("This call has ended.");
+    return connectTwiml(entry.admission.role, entry.admission.pool);
   }
 
   async function issueToken(
@@ -569,25 +575,24 @@ export async function createBridge(config: BridgeConfig) {
       res.end(["BEGIN:VCARD", "VERSION:3.0", "FN:PageOut", "TEL;TYPE=VOICE:" + phones.number, "END:VCARD", ""].join("\r\n"));
       return;
     }
-    const sample = (visitor: string) =>
-      stageFault({
-        visitor,
-        checkoutUrl: config.checkoutUrl,
-        checkoutAdminSecret: config.checkoutAdminSecret,
-        alertSecret: config.alertSecret,
-        ledger,
-        admissions,
-        ingestUrl: () => localUrl + "/api/alerts/ingest",
-      });
+    const sampleConfig = (visitor?: string) => ({
+      visitor,
+      checkoutUrl: config.checkoutUrl,
+      checkoutAdminSecret: config.checkoutAdminSecret,
+      alertSecret: config.alertSecret,
+      ledger,
+      admissions,
+      ingestUrl: () => localUrl + "/api/alerts/ingest",
+    });
     if (path.startsWith("/api/workspace") || path.startsWith("/api/hooks/")) {
       const owner = browserOwner(req, res);
-      return workspace.route(req, res, url, owner, () => sample(owner));
+      return workspace.route(req, res, url, owner, () => stageFault(sampleConfig(owner)));
     }
     const dial = /^\/twilio\/dials\/([a-f0-9-]+)(?:\/(answer|status))?$/.exec(path);
     if (method === "POST" && dial && phones.number) {
       const params = await twilioParams(req, path + url.search);
       const xml = await phones.webhook(dial[1]!, dial[2] ?? "", params, (id, team) =>
-        connectPhone(id, params.CallSid!, team ? "reserved" : "public"),
+        connectPhone({ incidentId: id }, params.CallSid!, team ? "reserved" : "public"),
       );
       if (dial[2] === "status" && ["completed", "busy", "no-answer", "failed", "canceled"].includes(params.CallStatus!)) {
         const ended = await admissions.end(params.CallSid!, "status_callback");
@@ -641,17 +646,7 @@ export async function createBridge(config: BridgeConfig) {
       const body = await readJson<{ incidentId?: string }>(req);
       const requested = body?.incidentId ?? incidentId;
       if (requested !== undefined) await liveIncident(callerCookie(req), requested);
-      const staged = await stageFault(
-        {
-          checkoutUrl: config.checkoutUrl,
-          checkoutAdminSecret: config.checkoutAdminSecret,
-          alertSecret: config.alertSecret,
-          ledger,
-          admissions,
-          ingestUrl: () => `${localUrl}/api/alerts/ingest`,
-        },
-        requested,
-      );
+      const staged = await stageFault(sampleConfig(), requested);
       return sendJson(res, 201, staged);
     }
     if (method === "POST" && path === "/api/voice-token") {
@@ -686,15 +681,10 @@ export async function createBridge(config: BridgeConfig) {
             )}</Gather><Hangup/></Response>`,
           );
         try {
-          const staged = await sample(randomUUID());
-          const entry = await admissions.admit({
-            incidentId: staged.incidentId,
-            callSid: params.CallSid!,
-            pool: "public",
-            route: "pstn",
-            role: "primary-oncall",
-          });
-          return sendXml(res, 200, entry.admitted ? connectTwiml(entry.admission.role, entry.admission.pool) : hangupTwiml());
+          const xml = await withCheckout(sampleConfig(randomUUID()), (stage, checkoutUntil) =>
+            connectPhone({ stage, checkoutUntil }, params.CallSid!, "public"),
+          );
+          return sendXml(res, 200, xml);
         } catch (error) {
           if (!(error instanceof HttpError) || error.status !== 409) throw error;
           return sendXml(res, 200, hangupTwiml("Another call is running. Please try again shortly."));

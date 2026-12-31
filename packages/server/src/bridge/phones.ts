@@ -533,7 +533,7 @@ export class Phones {
     if (!xml.includes("<ConversationRelay")) {
       await this.db.query("UPDATE pageout.dials SET state='waiting' WHERE id=$1", [id]);
       await this.finish(id, "failed");
-      return hangupTwiml("We couldn't start the call. Try the browser instead.");
+      return xml;
     }
     const name = await this.name(sid);
     await this.ledger.record(incident, "answered", name, name + " answered.", {}, sid);

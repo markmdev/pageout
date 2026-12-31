@@ -3,7 +3,7 @@ import { BAD_RELEASE } from "../checkout/releases.ts";
 import { HttpError } from "../shared/http.ts";
 import type { Admissions } from "./admission.ts";
 import { CHECKOUT_ALERT_FINGERPRINT, checkoutAlert, signAlert, SIGNATURE_HEADER } from "./alerts.ts";
-import { CHECKOUT_SERVICE, type Ledger } from "./ledger.ts";
+import type { Ledger } from "./ledger.ts";
 import { canRestage } from "./standing.ts";
 
 export type FaultStager = {
@@ -16,8 +16,27 @@ export type FaultStager = {
   ingestUrl: () => string;
 };
 
-export async function stageFault(stager: FaultStager, expectedId?: string): Promise<{ incidentId: string }> {
-  return stager.ledger.runExclusive(CHECKOUT_SERVICE, "incident_in_progress", () => deployFault(stager, expectedId));
+export async function withCheckout<T>(
+  stager: FaultStager,
+  use: (stage: (expectedId?: string) => Promise<{ incidentId: string }>, checkoutUntil: string) => Promise<T>,
+) {
+  const db = stager.ledger.pool;
+  const claim = await db.query<{ deadline: string }>(
+    `UPDATE pageout.budget_pools SET checkout_until = clock_timestamp() + interval '30 seconds'
+     WHERE pool = 'public' AND (checkout_until IS NULL OR checkout_until <= clock_timestamp())
+     RETURNING checkout_until::text AS deadline`,
+  );
+  const deadline = claim.rows[0]?.deadline;
+  if (!deadline) throw new HttpError(409, "incident_in_progress");
+  try {
+    return await use((expectedId) => deployFault(stager, expectedId), deadline);
+  } finally {
+    await db.query("UPDATE pageout.budget_pools SET checkout_until = NULL WHERE pool = 'public' AND checkout_until = $1", [deadline]);
+  }
+}
+
+export function stageFault(stager: FaultStager, expectedId?: string) {
+  return withCheckout(stager, (stage) => stage(expectedId));
 }
 
 async function deployFault(stager: FaultStager, expectedId?: string): Promise<{ incidentId: string }> {

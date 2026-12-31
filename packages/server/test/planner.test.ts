@@ -30,7 +30,7 @@ const calls = async () => (await stack.bridge.db.query("SELECT outcome, input_to
 const committed = async () => Number((await stack.bridge.db.query("SELECT committed_micros FROM pageout.llm_budget")).rows[0].committed_micros);
 const session = () => stack.bridge.relay.bySid(dial.callSid)!;
 
-await test("the planner is off without ANTHROPIC_API_KEY and defaults to Haiku 4.5 under a $10 cap with one", () => {
+await test("the planner is off without ANTHROPIC_API_KEY and defaults to Haiku 5.5 under a $10 cap with one", () => {
   assert.equal(llmFromEnv({}), null);
   assert.equal(llmFromEnv({ ANTHROPIC_API_KEY: "" }), null);
   assert.deepEqual(llmFromEnv({ ANTHROPIC_API_KEY: "k" }), { apiKey: "k", model: "claude-haiku-5-5", baseUrl: "https://api.anthropic.com", capMicros: 10_000_000, inputMicrosPerToken: 0.1, outputMicrosPerToken: 0.5 });

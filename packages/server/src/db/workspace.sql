@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS pageout.members (
  UNIQUE(team, contact)
 );
 ALTER TABLE pageout.admissions ADD COLUMN IF NOT EXISTS member uuid REFERENCES pageout.members;
+ALTER TABLE pageout.budget_pools ADD COLUMN IF NOT EXISTS checkout_until timestamptz;
 CREATE TABLE IF NOT EXISTS pageout.sessions (
  owner uuid PRIMARY KEY, member uuid NOT NULL REFERENCES pageout.members, expires timestamptz NOT NULL
 );
